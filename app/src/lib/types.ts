@@ -992,6 +992,7 @@ export type OperationKind = "merge" | "squash" | "rebase" | "cherryPick" | "reve
 export type ConflictSide = "ours" | "theirs";
 export type ConflictRevision = { rev: string; path: string };
 export type ConflictHistory = { entries: [CommitBrief, Hunk[]][]; more: boolean };
+export type ConflictDiff = { beforeExists: boolean; afterExists: boolean; hunks: Hunk[] };
 export type Pick = "base" | "ours" | "theirs" | "oursThenTheirs" | "theirsThenOurs";
 /** What replaces one conflict: a side, or lines written by hand (none: the conflict goes). */
 export type Resolution = Pick | { lines: string[] };

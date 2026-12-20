@@ -313,6 +313,23 @@ mod tests {
     }
 
     #[test]
+    fn signing_in_again_keeps_the_server_path_and_case() {
+        for typed in ["https://git.corp:8443/GitLab/", "http://git.corp/Team/Forge/"] {
+            let saved = Server::parse(typed).unwrap();
+            let again = Server::parse(&format!("{}/", saved.web)).unwrap();
+            assert_eq!(again, saved);
+            assert_eq!(again.web, typed.trim_end_matches('/'));
+            assert!(again.new_token_url().starts_with(&format!("{typed}-/")));
+            let client = crate::gitlab_api::Client::new(again);
+            assert!(client.user_request().display().contains(&format!("{typed}api/v4/user")));
+        }
+        assert_eq!(
+            Server::parse("https://git.corp/team/app").unwrap().web,
+            "https://git.corp"
+        );
+    }
+
+    #[test]
     fn old_servers_and_tokens_without_api_are_refused() {
         let me = |version: &str, scopes: Option<&[&str]>| Me {
             user: User {

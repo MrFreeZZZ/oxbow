@@ -1,10 +1,17 @@
 import { rowsOf } from "./diffRows.ts";
 import type { ConflictRow } from "./conflictRows";
-import type { ConflictSide, FileDiff, Hunk } from "./types";
+import type { ConflictDiff, ConflictSide, FileDiff, Hunk } from "./types";
 
 export type Version = "base" | ConflictSide;
 export type Inspector = { side: Version; view: "History" | "Blame"; direct?: boolean };
 export type LineRange = { start: number; end: number };
+
+export function emptyComparison(diff: ConflictDiff, subject: string, match = "No changes in this range.") {
+  if (diff.beforeExists === diff.afterExists) return match;
+  return diff.afterExists
+    ? subject + " keeps an empty file that is missing on this side."
+    : subject + " deletes the empty file.";
+}
 
 export function versionRange(row: ConflictRow | undefined, side: Version, numbers: (number | null)[]): LineRange | null {
   if (!row || row.k === null) return null;

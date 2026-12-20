@@ -658,7 +658,7 @@ fn the_last_selected_stage_controls_its_own_final_lf() {
         let diff = repo
             .conflict_review("a", &file.stages, side, &[pick.into()], None)
             .unwrap();
-        assert!(diff.is_empty());
+        assert!(diff.before_exists && diff.after_exists && diff.hunks.is_empty());
     }
 }
 
@@ -974,11 +974,13 @@ fn review_compares_the_live_resolution_without_writing_the_worktree_or_index() {
     let index = fx.git(&["ls-files", "--stage"]);
     let review = |side, picks: &[Resolution], text| repo.conflict_review("a.txt", &file.stages, side, picks, text);
     let ours = Some(ConflictSide::Ours);
-    assert!(review(ours, &[Pick::Ours.into()], None).unwrap().is_empty());
-    let both = review(None, &[Pick::TheirsThenOurs.into()], None).unwrap();
+    assert!(review(ours, &[Pick::Ours.into()], None).unwrap().hunks.is_empty());
+    let both = review(None, &[Pick::TheirsThenOurs.into()], None).unwrap().hunks;
     let lines: Vec<_> = both[0].lines.iter().map(|l| l.text.as_str()).collect();
     assert_eq!(lines, ["one", "two", "TWO on feature", "2 on main", "three"]);
-    let typed = review(Some(ConflictSide::Theirs), &[], Some("one\nmanual")).unwrap();
+    let typed = review(Some(ConflictSide::Theirs), &[], Some("one\nmanual"))
+        .unwrap()
+        .hunks;
     assert_eq!(typed[0].lines.last().unwrap().text, "manual");
     assert!(typed[0].lines.last().unwrap().no_eol);
     assert_eq!(file.worktree.unwrap(), read(&fx, "a.txt"));
@@ -992,7 +994,7 @@ fn review_compares_the_live_resolution_without_writing_the_worktree_or_index() {
     let mixed = repo
         .conflict_review("a.txt", &version, ours, &[], Some(external))
         .unwrap();
-    let result: Vec<_> = mixed[0].lines.iter().filter(|l| l.new_line.is_some()).collect();
+    let result: Vec<_> = mixed.hunks[0].lines.iter().filter(|l| l.new_line.is_some()).collect();
     assert!(result[0].cr && !result[1].cr && result[2].no_eol);
 }
 
@@ -1018,7 +1020,7 @@ fn analysis_reads_exact_versions_and_the_selected_line_range() {
         (ConflictSide::Ours, "2 on main"),
         (ConflictSide::Theirs, "TWO on feature"),
     ] {
-        let diff = repo.conflict_comparison("a.txt", &file.stages, side).unwrap();
+        let diff = repo.conflict_comparison("a.txt", &file.stages, side).unwrap().hunks;
         assert_eq!(diff[0].lines[0].text, "one");
         assert_eq!(diff[0].lines[1].text, "two");
         assert_eq!(diff[0].lines[2].text, expected);
@@ -1629,6 +1631,42 @@ fn base_is_unavailable_for_add_add_and_does_not_change_the_index() {
 }
 
 #[test]
+fn review_distinguishes_an_empty_file_from_a_deletion_in_both_directions() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "base\n", "Root");
+    fx.commit("b", "", "Empty ancestor");
+    fx.git(&["switch", "-q", "-c", "feature"]);
+    fx.git(&["rm", "a", "b"]);
+    fx.git(&["commit", "-qm", "Remove"]);
+    fx.git(&["switch", "-q", "main"]);
+    fx.commit("a", "", "Empty");
+    fx.commit("b", "new\n", "Fill");
+    let repo = Repo::open(fx.path()).unwrap();
+    repo.perform(&merge("feature", MergeMethod::Merge, None)).unwrap_err();
+    let file = repo.conflict_file("a").unwrap();
+    let index = fx.git(&["ls-files", "-u"]);
+    for (side, pick, before, after) in [
+        (ConflictSide::Ours, Pick::Theirs, true, false),
+        (ConflictSide::Theirs, Pick::Ours, false, true),
+        (ConflictSide::Ours, Pick::Ours, true, true),
+        (ConflictSide::Theirs, Pick::Theirs, false, false),
+    ] {
+        let diff = repo
+            .conflict_review("a", &file.stages, Some(side), &[pick.into()], None)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(diff).unwrap(),
+            serde_json::json!({ "beforeExists": before, "afterExists": after, "hunks": [] })
+        );
+    }
+    let b = repo.conflict_file("b").unwrap();
+    let removed = repo.conflict_comparison("b", &b.stages, ConflictSide::Theirs).unwrap();
+    assert!(removed.before_exists && !removed.after_exists && removed.hunks.is_empty());
+    assert_eq!(fx.git(&["ls-files", "-u"]), index);
+    assert_eq!(read(&fx, "a"), "");
+}
+
+#[test]
 fn base_restores_a_modified_deleted_file_byte_for_byte() {
     let mut fx = Fixture::new();
     fx.commit("a", "old\r\ncontent", "Root");
@@ -1651,10 +1689,12 @@ fn base_restores_a_modified_deleted_file_byte_for_byte() {
             None,
         )
         .unwrap();
-    assert_eq!(deletion[0].new_lines, 0);
+    assert!(deletion.before_exists && !deletion.after_exists);
+    assert_eq!(deletion.hunks[0].new_lines, 0);
     assert!(
         repo.conflict_review("a", &file.stages, None, &[Pick::Base.into()], None)
             .unwrap()
+            .hunks
             .is_empty()
     );
     repo.perform(&Action::Resolve {

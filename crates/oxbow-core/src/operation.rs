@@ -4,7 +4,7 @@
 
 mod analysis;
 mod conflicts_parse;
-pub use analysis::{ConflictHistory, ConflictRevision};
+pub use analysis::{ConflictDiff, ConflictHistory, ConflictRevision};
 
 use conflicts_parse::{RawChunk, bare, crlf, ends_open, marker_size, parse_merged};
 

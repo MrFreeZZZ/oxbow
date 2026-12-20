@@ -51,3 +51,26 @@ test("entering a swatch group focuses the checked color or the first choice", as
     assert.equal(selected, checked ? 'button[aria-checked="true"]' : "button");
   }
 });
+
+test("Show More keeps an upward menu above its anchor when only height changes", async () => {
+  const { readFileSync } = await import("node:fs");
+  const ts = await import("typescript");
+  const source = readFileSync(new URL("../src/lib/Menu.svelte", import.meta.url), "utf8");
+  const behavior = source.slice(source.indexOf("const element = box;"), source.indexOf("observer.observe(element"));
+  const mount = Function("box", "anchor", "window", "ResizeObserver", "anchoredMenuPosition",
+    "let left, top;" + ts.transpile(behavior));
+  let resize!: ResizeObserverCallback;
+  class Observer {
+    constructor(callback: ResizeObserverCallback) { resize = callback; }
+  }
+  const box = {
+    style: { top: "" }, scrollHeight: 320, offsetHeight: 320, clientHeight: 320,
+    getBoundingClientRect() { return { width: 230, height: this.offsetHeight }; },
+  };
+  mount(box, { getBoundingClientRect: () => ({ top: 600, bottom: 624, right: 320 }) },
+    { innerWidth: 800, innerHeight: 700 }, Observer, anchoredMenuPosition);
+  assert.equal(box.style.top, "276px");
+  box.scrollHeight = box.offsetHeight = box.clientHeight = 500;
+  resize([{ borderBoxSize: [{ inlineSize: 230, blockSize: 500 }] } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+  assert.equal(box.style.top, "96px");
+});

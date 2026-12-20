@@ -224,7 +224,8 @@
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated file navigation) -->
         <div class="files expanded-capsule active" role="group" aria-label="Files" bind:clientWidth={listWidth} use:registerHistoryFiles={viewport.view}
           style:--file-deletion-width={deletionWidth} onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
-          <FileList bind:this={list} variant="summary" {total} source={groups.flatMap(group => group.files)} noMatches={!blocks.length} {filter} onFilter={filterFiles} onFilterCleared={restore}
+          <FileList bind:this={list} variant="summary" {total} partial={summary.binaryIncomplete ? "Binary counts may be incomplete." : undefined}
+            source={groups.flatMap(group => group.files)} noMatches={!blocks.length} {filter} onFilter={filterFiles} onFilterCleared={restore}
             onkeydown={event => {
               const by = fileFocusDirection(event);
               if (!by || !(event.target instanceof HTMLElement)) return;

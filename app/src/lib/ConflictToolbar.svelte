@@ -154,7 +154,7 @@
             <button
               class="toolbar-control"
               aria-label={remove ? "Delete File" : "Keep File"} data-tooltip={remove ? "Delete File" : "Keep File"}
-              disabled={!picked.includes(null)}
+              disabled={busy || !picked.includes(null)}
               onclick={() => apply(side as ConflictSide)}
             >
               <Icon name={remove ? "trash-2" : "file"} size={18} />
@@ -171,8 +171,8 @@
           {/if}
         {/if}
         <span class="divider"></span>
-        <button class="toolbar-control" aria-label="Undo" data-tooltip="Undo" disabled={!past} onclick={() => undo(false)}><Icon name="undo-2" size={18} /></button>
-        <button class="toolbar-control" aria-label="Redo" data-tooltip="Redo" disabled={!future} onclick={() => undo(true)}
+        <button class="toolbar-control" aria-label="Undo" data-tooltip="Undo" disabled={busy || !past} onclick={() => undo(false)}><Icon name="undo-2" size={18} /></button>
+        <button class="toolbar-control" aria-label="Redo" data-tooltip="Redo" disabled={busy || !future} onclick={() => undo(true)}
           ><span class="flip"><Icon name="undo-2" size={18} /></span></button
         >
         <span class="divider"></span>
@@ -180,7 +180,7 @@
           class="toolbar-control"
           data-tooltip="Reset File — restore the original conflicts and automatic changes"
           aria-label="Reset File"
-          disabled={!dirty}
+          disabled={busy || !dirty}
           onclick={reset}><Icon name="rotate-ccw" size={18} /></button
         >
       {/if}

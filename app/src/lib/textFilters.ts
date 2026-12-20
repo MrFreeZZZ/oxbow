@@ -4,6 +4,16 @@ export type TextRule = { id?: string; name: string; pattern: string; replacement
 export const builtIns = ["Normalize JSON", "Normalize Embedded JSON", "Ignore Timestamps", "Ignore UUIDs"];
 export const ignoreSpaces = "Ignore Whitespace";
 export const showMarks = "Show Invisible Characters";
+// Bound the extra DOM for one logical line before syntax, word and Find runs split it.
+export function markWhitespace(text: string) {
+  if (text.length > 4096) return false;
+  let marks = 0;
+  for (const char of text) {
+    if ((char === " " || char === "\t") && ++marks > 256) return false;
+  }
+  return marks > 0;
+}
+
 export const whitespace = [ignoreSpaces, showMarks];
 export const reservedNames = [...builtIns, ...whitespace];
 export type TextOptions = {

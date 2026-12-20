@@ -113,7 +113,7 @@
   import { Keymap, accelerator, bindingsOf, combo, commandOf, isImeEscape, pressed, type ShortcutId } from "./lib/shortcuts";
   import { menuBar, menuKey, type Available } from "./lib/appMenu";
   import { stepChange } from "./lib/diffRows";
-  import { conflictSteps, KEPT_CONFLICTS } from "./lib/conflicts";
+  import { KEPT_CONFLICTS } from "./lib/conflicts";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { compareRef } from "./lib/compareRefs";
   import type { CompareMode } from "./lib/types";
@@ -1836,8 +1836,7 @@
     if (saving) add("savePatches", () => void run(savePatchesRequest(saving)), "Save as Patch…");
     if (!busy) add("applyPatches", () => void applyPatches());
     if (operation?.conflicted) add("resolve", () => (resolving = true));
-    const applyAll = showConflicts ? conflictSteps.applyAll : null;
-    if (applyAll) add("applyNonConflicting", applyAll);
+    if (showConflicts && conflictView) add("applyNonConflicting", () => void conflictView?.applyAll());
     add("undo", () => void undoLatest());
     add("redo", () => void redoLatest());
     add("fixMistake", () => void openFixes());
@@ -2024,7 +2023,7 @@
 
   /** The next change of a diff, or on the Conflicts screen its next conflict. */
   function stepAnyChange(by: 1 | -1): boolean {
-    if (showConflicts && conflictSteps.step) return conflictSteps.step(by);
+    if (showConflicts) return conflictView?.stepConflict(by) ?? false;
     return stepChange(by);
   }
 

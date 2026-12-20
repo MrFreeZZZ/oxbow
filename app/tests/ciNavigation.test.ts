@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { ciPanels } from "../src/lib/ci/view.ts";
 import { sourceLocation, reviewRuns, historyRuns } from "../src/lib/ci/navigation.ts";
 import { githubRun, gitlabRun } from "./fixtures/ci.ts";
 
@@ -20,4 +21,11 @@ test("reject source traversal and URI, preserve line 48 and full SHA", () => {
   assert.equal(sourceLocation("file", 48, "HEAD"), null);
   assert.deepEqual(sourceLocation("test/integration/retry.test.ts:48", 48, sha),
     { rev: sha, path: "test/integration/retry.test.ts", line: 48, label: null });
+});
+
+test("an expanded job log stays mounted across compact mode until Escape", () => {
+  assert.deepEqual(ciPanels(false, false, true), { list: true, detail: true });
+  assert.deepEqual(ciPanels(true, false, true), { list: false, detail: true });
+  assert.deepEqual(ciPanels(true, false, false), { list: true, detail: false });
+  assert.deepEqual(ciPanels(true, true, false), { list: false, detail: true });
 });

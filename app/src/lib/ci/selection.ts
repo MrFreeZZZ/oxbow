@@ -20,12 +20,22 @@ export function revealStage(collapsed: string[], job: CiJob | null) {
   return job?.stage ? collapsed.filter(stage => stage !== job.stage) : collapsed;
 }
 
-export function mergePage(rows: RunSummary[], page: RunSummary[], older: boolean): RunSummary[] {
+// A direct link or a running-only page can arrive before intervening history pages.
+// The provider's decimal IDs break same-second ties without losing precision.
+function newestFirst(a: RunSummary, b: RunSummary) {
+  if (a.createdAt !== null && b.createdAt !== null && a.createdAt !== b.createdAt) return b.createdAt - a.createdAt;
+  const left = a.key.id, right = b.key.id;
+  if (!/^\d+$/.test(left) || !/^\d+$/.test(right)) return 0;
+  return right.length - left.length || right.localeCompare(left);
+}
+
+// An active snapshot updates existing IDs while retaining the rest of the history.
+export function mergePage(rows: RunSummary[], page: RunSummary[], mode: boolean | "active"): RunSummary[] {
   const prior = new Map(rows.map(row => [row.key.id, row]));
-  const next = new Map(older ? prior : []);
+  const next = new Map(mode === false ? [] : prior);
   for (const row of page) {
     const old = prior.get(row.key.id);
-    if (older && old) continue;
+    if (mode === true && old) continue;
     // GitLab omits review links, actor and warning details in its list response.
     const value = old && row.key.target.provider === "gitlab" && old.sha === row.sha && old.rawStatus === row.rawStatus
       ? { ...row, reviews: old.reviews, actor: row.actor ?? old.actor,
@@ -35,6 +45,6 @@ export function mergePage(rows: RunSummary[], page: RunSummary[], older: boolean
       : row;
     next.set(row.key.id, old && JSON.stringify(old) === JSON.stringify(value) ? old : value);
   }
-  const result = [...next.values()];
+  const result = [...next.values()].sort(newestFirst);
   return rows.length === result.length && result.every((row, i) => row === rows[i]) ? rows : result;
 }

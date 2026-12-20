@@ -27,8 +27,9 @@
           <strong>This tab</strong> · {tab.active.map(c => c.label).join(" · ")}
           {#if tab.active.some(c => c.id !== showMarks)}
             <small>Filters may hide differences. Line numbers refer to the displayed text.</small>
-          {:else}
-            <small>Spaces, tabs and line endings are marked for display only.</small>
+          {/if}
+          {#if tab.active.some(c => c.id === showMarks)}
+            <small>Spaces, tabs and line endings are marked for display only. Very long lines may omit space and tab markers.</small>
           {/if}
         </div>
       {:else}

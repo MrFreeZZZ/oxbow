@@ -21,7 +21,6 @@
   import { hasWork, makeDraft, mergedCount, readDraft, takeDraft, type Draft, type DraftState, type DraftText, type OldDraft } from "./drafts";
   import {
     conflictGroups,
-    conflictSteps,
     clearConflictScans,
     KEPT_CONFLICTS,
     kindOf,
@@ -44,7 +43,7 @@
     type Decision,
     conflictSides,
   } from "./conflicts";
-  import type { Chunk, ConflictFile, ConflictSide, History, MergeTool, Operation, WorkingTree } from "./types";
+  import type { Chunk, ConflictFile, ConflictSide, ConflictSource, History, MergeTool, Operation, WorkingTree } from "./types";
   import { NO_BRANCH_COLOR, relativeTime, shortId, splitPath, tint } from "./format";
 
   const scope = useRepoScope();
@@ -172,8 +171,10 @@
 
   const conflicted = $derived(tree?.conflicted.map((f) => f.path) ?? []);
   let preview = $state.raw<{ path: string; text: string | null }>();
-  let saving = $state(false);
-  let nextPath: string | undefined;
+  let submitting = $state(false);
+  // The confirmation closes before the refreshed working tree arrives.
+  let nextPath = $state<string>();
+  const saving = $derived(submitting || nextPath !== undefined);
   const groups = $derived(
     conflictGroups(tree?.conflicted ?? [], seen, tree?.staged ?? []).map((group, i) =>
       i ? { ...group, disabled: false, label: i === 1 ? "Staged" : group.label } : group,
@@ -197,6 +198,7 @@
   }
 
   async function selectFile(path: string) {
+    if (saving) return;
     if (drawer) closeDrawer();
     if (conflicted.includes(path)) return open(path);
     flushEditors();
@@ -216,7 +218,7 @@
 
   async function save(request: Request) {
     if (saving || !current) return;
-    saving = true;
+    submitting = true;
     const at = conflicted.indexOf(current);
     const next = conflicted[(at + 1) % conflicted.length];
     const path = current;
@@ -228,7 +230,7 @@
         },
       });
     } finally {
-      saving = false;
+      submitting = false;
     }
   }
 
@@ -253,6 +255,8 @@
     try {
       const next = await api.workingTree();
       if (ticket !== reloadTicket) return;
+      const following = nextPath;
+      nextPath = undefined;
       tree = next;
       error = null;
       const key = `${op.kind}:${op.commit?.id ?? ""}:${history.head.commit ?? ""}`;
@@ -290,11 +294,13 @@
         (seen.includes(current) || next.staged.some((f) => f.path === current))
       )
         return selectFile(current);
-      const path = current && paths.includes(current) ? current : nextPath && paths.includes(nextPath) ? nextPath : (paths[0] ?? null);
-      nextPath = undefined;
+      const path = current && paths.includes(current) ? current : following && paths.includes(following) ? following : (paths[0] ?? null);
       await open(path, true);
     } catch (err) {
-      if (ticket === reloadTicket) error = String(err);
+      if (ticket === reloadTicket) {
+        nextPath = undefined;
+        error = String(err);
+      }
     }
   }
 
@@ -407,7 +413,7 @@
     // The open file's result, when its decisions were made for the versions on screen.
     if (file && current === file.path && stages.get(current) === file.stages) {
       const [of, path, decisions, text, by] = [file, current, picked, asText, sides];
-      const original = deleted && decisions[0] === "base" ? highlightedSides.base?.source.text : undefined;
+      const original = deleted && decisions[0] === "base" ? stageSources.base?.text : undefined;
       unwritten = () => {
         const first = decisions[0];
         if (!of.chunks.length && first === "base") {
@@ -440,14 +446,10 @@
       .mergeTool()
       .then((found) => (tool = found))
       .catch(() => (tool = null));
-    conflictSteps.step = stepConflict;
-    conflictSteps.applyAll = applyAll;
     window.addEventListener("beforeunload", flush);
     return () => {
       reloadTicket++;
       openTicket++;
-      if (conflictSteps.step === stepConflict) conflictSteps.step = null;
-      if (conflictSteps.applyAll === applyAll) conflictSteps.applyAll = null;
       window.removeEventListener("beforeunload", flush);
       writeResult();
       flush();
@@ -466,8 +468,8 @@
 
   /** Apply Non-Conflicting Changes in every conflicted file not being written as text. */
   let applying = $state(false);
-  async function applyAll() {
-    if (applying || reviewing || !step) return;
+  export async function applyAll() {
+    if (!scope.isActive() || applying || reviewing || saving || !step) return;
     applying = true;
     try {
       let count = 0;
@@ -478,7 +480,7 @@
       for (const path of conflicted) {
         if (texts.has(path)) continue;
         const f = path === current && file?.path === path ? file : await api.conflictFile(path);
-        if (operation !== step || ticket !== reloadTicket) return;
+        if (operation !== step || ticket !== reloadTicket || saving) return;
         if (!conflicted.includes(path) || texts.has(path) || f.path !== path) continue;
         // Decisions made for other versions of the file are the file's own to sort out on opening.
         const was = stages.get(path);
@@ -549,11 +551,12 @@
   }
 
   function typedText(value: string) {
-    if (!current || !asText || !file) return;
+    if (saving || !current || !asText || !file) return;
     texts = new Map(texts).set(current, { ...asText, text: value, stray: strayMarkers(value, file.chunks) });
   }
 
-  function stepConflict(by: 1 | -1) {
+  export function stepConflict(by: 1 | -1) {
+    if (!scope.isActive() || saving) return false;
     return reviewing ? (reviewPanel?.move(by) ?? false) : (grid?.move(by) ?? false);
   }
 
@@ -615,12 +618,13 @@
     };
   }
   type SyntaxLayer = ReturnType<typeof syntaxLayer>;
-  type SideSyntax = SyntaxLayer & { lines: number[] };
+  // Keep the text and alignment independent of the active tab's syntax workers.
+  let stageSources = $state.raw<Partial<Record<Stage, ConflictSource>>>({});
   type SideLoad = { key: string; snapshot: ConflictFile; requested: Set<Stage>; alive: boolean };
   let loadedKey = $state("");
   let baseLoaded = $state(false);
   let sideLoad = $state.raw<SideLoad>();
-  let highlightedSides = $state.raw<Partial<Record<Stage, SideSyntax>>>({});
+  let highlightedSides = $state.raw<Partial<Record<Stage, SyntaxLayer>>>({});
   const syntaxKey = $derived(file ? step + "\0" + file.path + "\0" + file.stages : "");
   const syntaxPathFor = (file: ConflictFile, stage: Stage) =>
     file.renamed && file.renamed.side !== stage ? file.renamed.from : file.path;
@@ -638,12 +642,17 @@
       const sources = await api.conflictSyntax(snapshot.path, snapshot.stages, wanted);
       if (!load.alive) return;
       const next = { ...highlightedSides };
+      const texts = { ...stageSources };
       const theme = diffSyntaxTheme();
       syntaxStages.forEach((stage, i) => {
         const data = sources[i];
         const source = data && indexedSyntaxText(data.text);
-        if (source && data) next[stage] = { ...syntaxLayer(syntaxPathFor(snapshot, stage), source, theme), lines: data.lines };
+        if (source && data) {
+          texts[stage] = data;
+          next[stage] = syntaxLayer(syntaxPathFor(snapshot, stage), source, theme);
+        }
       });
+      stageSources = texts;
       highlightedSides = next;
     } catch {
       // A newer conflict or an unreadable source leaves its text available.
@@ -652,6 +661,15 @@
       if (load.alive && (wanted[1] || wanted[2])) loadedKey = load.key;
     }
   }
+
+  $effect(() => {
+    syntaxKey;
+    return () => {
+      loadedKey = "";
+      baseLoaded = false;
+      stageSources = {};
+    };
+  });
 
   $effect(() => {
     const key = syntaxKey;
@@ -663,8 +681,6 @@
     void loadSides(load, untrack(() => showBase || (snapshot.ours !== snapshot.theirs && picked[0] === "base")));
     return () => {
       load.alive = false;
-      loadedKey = "";
-      baseLoaded = false;
       for (const stage of Object.values(highlightedSides)) stage.viewport.dispose();
       highlightedSides = {};
       sideLoad = undefined;
@@ -800,22 +816,21 @@
 
   let grid = $state<ReturnType<typeof ConflictGrid>>();
   let gridBase = $state(false);
-  const sourceOf = (syntax: SideSyntax) => ({ text: syntax.source.text, lines: syntax.lines });
   const deleted = $derived<ConflictSide | null>(file && file.base && file.ours !== file.theirs ? (file.ours ? "theirs" : "ours") : null);
   const mapped = $derived.by(() => {
     if (deleted && file) {
-      const kept = highlightedSides[deleted === "ours" ? "theirs" : "ours"];
-      if (!kept || (picked[0] === "base" && !highlightedSides.base)) return null;
-      const row = deletionRow(deleted, kept.source.text, highlightedSides.base?.source.text ?? "", file.worktree);
+      const kept = stageSources[deleted === "ours" ? "theirs" : "ours"];
+      if (!kept || (picked[0] === "base" && !stageSources.base)) return null;
+      const row = deletionRow(deleted, kept.text, stageSources.base?.text ?? "", file.worktree);
       return row ? [row] : null;
     }
-    const { ours, theirs } = highlightedSides;
+    const { ours, theirs } = stageSources;
     if (!file || file.worktree == null || !ours || !theirs || !file.text) return null;
-    return buildConflictRows(file.chunks, sourceOf(ours), sourceOf(theirs));
+    return buildConflictRows(file.chunks, ours, theirs);
   });
   const loadingSides = $derived(file?.text && (lineByLine || deleted) && loadedKey !== syntaxKey);
   const rows = $derived(mapped ?? (file && lineByLine ? partialRows(file.chunks) : null));
-  const baseLines = $derived(deleted ? [1] : file && highlightedSides.base ? baseNumbers(file.chunks, sourceOf(highlightedSides.base)) : []);
+  const baseLines = $derived(deleted ? [1] : file && stageSources.base ? baseNumbers(file.chunks, stageSources.base) : []);
   const head = $derived(history.rows.find((row) => row.id === history.head.commit));
   const gridReady = $derived(
     rows &&
@@ -831,7 +846,7 @@
   });
 
   function changeGrid(state: Snapshot) {
-    if (!current || !file || !rows) return;
+    if (saving || !current || !file || !rows) return;
     choices = new Map(choices).set(current, state.choices);
     const next = new Map(texts);
     const complete = !state.choices.some(unresolved);
@@ -1132,7 +1147,7 @@
     </div>
     <div class="track"><span class="fill" style:width="{seen.length ? (resolved.length / seen.length) * 100 : 0}%"></span></div>
     {#if step && conflicted.length}
-      <button class="button small apply-all" disabled={applying || reviewing} data-tooltip="In every conflicted file, merge the conflicts where the sides changed different lines; the others stay for you" onclick={applyAll}>
+      <button class="button small apply-all" disabled={applying || reviewing || saving} data-tooltip="In every conflicted file, merge the conflicts where the sides changed different lines; the others stay for you" onclick={applyAll}>
         {applying ? "Merging…" : "Apply Non-Conflicting Changes"}
       </button>
     {/if}
@@ -1183,7 +1198,7 @@
     {:else if file}
       {#key syntaxKey}
         <!-- Keep the three editors and their selection, scroll and undo stack alive. -->
-        <div class="editing" class:hidden={reviewing} inert={reviewing}>
+        <div class="editing" class:hidden={reviewing} inert={reviewing || saving}>
         {#if oldDraft}
           <div class="olddraft">
             Previous draft · {oldWhen}
@@ -1216,7 +1231,7 @@
           reviewValue={asText?.text} review={!gridReady && asText && !wholeOnly ? reviewText : undefined}
           whole={wholeOnly ? wholeFile : undefined} countText={open_} textAt={at} {moveText}
           {picked} {deleted} edits={asText?.edits ?? {}} change={changeGrid} stage={markResolved} busy={saving || !!waiting}
-          baseText={baseLoaded ? highlightedSides.base?.source.text ?? null : undefined}
+          baseText={baseLoaded ? stageSources.base?.text ?? null : undefined}
           base={file.base} {loadBase} numbers={baseLines} bind:showBase={gridBase} ink={gridInk} draw={drawGrid}>
           {#snippet extras()}
             {#if draftNote?.kind === "failed"}<span class="orange" data-tooltip={draftNote.why}>Draft not saved</span>

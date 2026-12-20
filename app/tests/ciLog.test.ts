@@ -74,3 +74,11 @@ test("log wrapping measures visible ASCII cells and defers variable widths to Co
   assert.equal(decodeLog("あ",sha).maxColumns,Infinity);
   assert.equal(decodeLog("short\n"+"x".repeat(300),sha).maxColumns,300);
 });
+
+test("log links use the shared tooltip for both files and commits", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../src/lib/ci/LogViewer.svelte", import.meta.url), "utf8");
+  const attributes = source.slice(source.indexOf('class:"log-link"'), source.indexOf("if (paintState.pattern)"));
+  assert.match(attributes, /"data-tooltip":\s*link\.line/);
+  assert.doesNotMatch(attributes, /\btitle\s*:/);
+});

@@ -3,7 +3,7 @@
   import type { CiState } from "./state.svelte";
   import type { CiIntent, CiStatus, RunSummary } from "./types";
   import type { Navigation, Popup, RequestAction } from "./view";
-  import { runUrl } from "./view";
+  import { ciPanels, runUrl } from "./view";
   import { statusPresentation } from "./status";
   import { isImeEscape } from "../shortcuts";
   import { resizeSplitter } from "../resizeSplitter";
@@ -28,6 +28,8 @@
   let list = $state<RunList>();
   let windowWidth = $state(window.innerWidth);
   const compact = $derived(width < 690 || windowWidth < 770);
+  const expanded = $derived(full && !!ci.job);
+  const panels = $derived(ciPanels(compact, ci.compactDetail, expanded));
   const lab = $derived(ci.target?.provider === "gitlab");
   const provider = $derived(lab ? "GitLab" : "GitHub");
   const noun = $derived(lab ? "pipelines" : "runs");
@@ -139,7 +141,7 @@
 </script>
 
 <svelte:window bind:innerWidth={windowWidth} onkeydown={escape}/>
-<section class="ci-view" class:expanded={full && !!ci.job} aria-label={ci.label} bind:clientWidth={width}>
+<section class="ci-view" class:expanded aria-label={ci.label} bind:clientWidth={width}>
   <div class="ci-shell">
     <div class="header">
       <Icon name={lab ? "git-graph" : "square-play"} size={17}/><h1>{ci.label}</h1>
@@ -221,10 +223,10 @@
       </div>
     {:else}
       <div class="panes" class:compact style:--ratio={ratio+"%"}>
-        {#if !compact || !ci.compactDetail}
+        {#if panels.list}
           <RunList bind:this={list} {ci} {now} {compact} {popup} {request} {busy}/>
         {/if}
-        {#if !compact || ci.compactDetail}
+        {#if panels.detail}
           <div class="detail">
             {#if !compact}
               <button class="vertical-splitter" aria-label="Resize run list" onpointerdown={split} onkeydown={split} ondblclick={()=>ratio=41.4}></button>

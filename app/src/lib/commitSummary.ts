@@ -26,6 +26,7 @@ export interface CommitSummary {
   author: string;
   date: string;
   groups: { name: GroupName; files: SummaryFile[] }[];
+  binaryIncomplete: boolean;
   empty: string;
 }
 
@@ -37,11 +38,13 @@ export function commitSummary(
   trunk: string | null,
 ): CommitSummary {
   const groups: Record<GroupName, SummaryFile[]> = { Added: [], Modified: [], Deleted: [] };
+  let binaryIncomplete = false;
   for (const [index, file] of detail.files.entries()) {
     const { path, oldPath, status } = file;
     const group = status === "added" || status === "copied" ? "Added" : status === "deleted" ? "Deleted" : "Modified";
     const origin = status === "renamed" ? "Renamed from" : status === "copied" ? "Copied from" : "";
     const counted = detail.counted && index >= detail.countedFrom ? file : loaded.get(path);
+    if (!counted) binaryIncomplete = true;
     groups[group].push({
       path, oldPath, status,
       ...(counted?.binary && { binary: true }),
@@ -59,6 +62,7 @@ export function commitSummary(
     author: detail.author.email ? `${detail.author.name} <${detail.author.email}>` : detail.author.name,
     date,
     groups: groupNames.filter((name) => groups[name].length).map((name) => ({ name, files: groups[name] })),
+    binaryIncomplete,
     empty: detail.shallowEnd ? "The full file list is unavailable in this shallow clone." : "No changes.",
   };
 }

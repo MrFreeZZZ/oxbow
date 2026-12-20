@@ -320,10 +320,6 @@ export function kindOf(file: ConflictFile, labelOf: (side: ConflictSide) => stri
  *  operation is in progress, so a later one never starts from them. */
 export const KEPT_CONFLICTS = "conflicts";
 
-/** The Conflicts screen, while it is open, takes ⌥F5 and ⇧⌥F5 to step through its conflicts,
- *  and Apply Non-Conflicting Changes from the palette and the Git menu. */
-export const conflictSteps: { step: ((by: 1 | -1) => boolean) | null; applyAll: (() => void) | null } = { step: null, applyAll: null };
-
 // --- Simple conflicts -------------------------------------------------------------------------
 // git marks a conflict wherever both sides changed lines next to each other, even when they
 // changed different lines. Those can be merged line by line, the way PyCharm's Resolve Simple

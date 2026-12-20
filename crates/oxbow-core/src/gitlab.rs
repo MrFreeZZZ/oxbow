@@ -100,22 +100,34 @@ fn bare_host(host: &str) -> &str {
     host.split(':').next().unwrap_or(host)
 }
 
-fn signed_project<'a>(remote: &str, servers: &'a [Server]) -> Option<(&'a Server, String)> {
-    let (host, path) = project_url(remote)?;
-    if remote.starts_with("https://") || remote.starts_with("http://") {
-        let url = url::Url::parse(remote).ok()?;
-        let origin = url.origin().ascii_serialization();
-        let server = servers
-            .iter()
-            .find(|s| s.web == origin || s.web.starts_with(&format!("{origin}/")))?;
-        let prefix = server.web.strip_prefix(&origin)?.trim_matches('/');
-        let relative = if prefix.is_empty() {
-            &path
-        } else {
-            path.strip_prefix(prefix)?.strip_prefix('/')?
-        };
-        return Some((server, relative.to_owned()));
+/// Keep the path for GitLab installations mounted below the server root. Never pass
+/// user info or query parameters to account lookup or the credential helper.
+pub(crate) fn web_remote(remote: &str) -> Option<String> {
+    let url = url::Url::parse(remote).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || remote.contains('\\') {
+        return None;
     }
+    let path = url.path().trim_end_matches('/');
+    Some(format!("{}{path}", url.origin().ascii_serialization()))
+}
+
+impl Server {
+    /// The project below this server's root, shared by discovery and Git authentication.
+    pub fn project_path<'a>(&self, remote: &'a str) -> Option<&'a str> {
+        let path = remote.strip_prefix(&self.web)?.strip_prefix('/')?;
+        let path = path.strip_suffix(".git").unwrap_or(path);
+        (path.contains('/') && path.split('/').all(|segment| !segment.is_empty())).then_some(path)
+    }
+}
+
+fn signed_project<'a>(remote: &str, servers: &'a [Server]) -> Option<(&'a Server, String)> {
+    if remote.starts_with("https://") || remote.starts_with("http://") {
+        let remote = web_remote(remote)?;
+        return servers
+            .iter()
+            .find_map(|server| server.project_path(&remote).map(|path| (server, path.to_owned())));
+    }
+    let (host, path) = project_url(remote)?;
     // An SSH port does not identify the web server. Do not silently choose between accounts.
     let mut matching = servers.iter().filter(|s| bare_host(&s.host) == bare_host(&host));
     let server = matching.next()?;

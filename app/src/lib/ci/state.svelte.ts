@@ -76,12 +76,14 @@ export class CiState {
   #reading?: Promise<void>;
   #discovering?: Promise<void>;
   #etag?: string;
+  #firstRunning = 0;
   #older = false;
   #explicit = false;
   #workflowsRead = false;
   #backoff = 0;
   #watching = new Set<string>();
-  #stages = $state.raw(new Map<string, { row: RunSummary; jobs: CiJob[] }>());
+  #stagePoll = 0;
+  #stages = $state.raw(new Map<string, { row: RunSummary; jobs: CiJob[]; poll: number }>());
   #pendingStage = false;
 
   /** Only the tab holding this generation can publish private data. */
@@ -95,6 +97,7 @@ export class CiState {
     this.#reading = this.#discovering = undefined;
     this.restoredLog = this.captureLog = undefined;
     this.#etag = undefined;
+    this.#firstRunning = 0;
     this.#older = this.#workflowsRead = this.#pendingStage = this.#explicit = false;
     this.#watching.clear();
     this.#stages = new Map();
@@ -225,8 +228,10 @@ export class CiState {
       const page = await this.api.ciRuns(target, {}, null, force ? undefined : this.#etag);
       if (generation !== this.#generation) return;
       budget.update(target, page.rateLimit);
+      this.#stagePoll++;
       if (!page.unchanged) {
         this.#etag = page.etag ?? undefined;
+        this.#firstRunning = page.items.filter(row => row.status === "running").length;
         const older = this.#older ? this.runs : this.runs.filter(row => row.key.id === this.#run);
         let rows = mergePage(this.runs, page.items, false);
         if (older.length) rows = mergePage(rows, older, true);
@@ -234,9 +239,9 @@ export class CiState {
         this.runs = rows;
       }
     }
-    // The running badge covers the entire project. Fetch active rows outside the history window.
+    // Equal totals do not identify which runs are active outside the refreshed first page.
     if (this.#shown && summary.complete && summary.running !== null && !budget.wait(target) &&
-        this.runs.filter(r => r.status === "running").length !== summary.running) {
+        (this.#firstRunning !== summary.running || this.runs.filter(r => r.status === "running").length !== summary.running)) {
       let active: RunSummary[] = [];
       let cursor: string | null = null;
       for (let n = 0; n < 10 && active.length < summary.running && !budget.wait(target); n++) {
@@ -251,7 +256,7 @@ export class CiState {
         const ids = new Set(active.map(r=>r.key.id));
         // Keep the watched row until its detail supplies the terminal status.
         const retained = this.runs.filter(r => r.key.id === this.#run || r.status !== "running" || ids.has(r.key.id));
-        this.runs = mergePage(retained, active, true);
+        this.runs = mergePage(retained, active, "active");
       }
     }
     this.error = "";
@@ -259,12 +264,15 @@ export class CiState {
     this.updatedAt = Date.now();
     if (!this.#shown || budget.wait(target)) return;
     const detail = this.#syncSelection(force);
-    if (target.provider === "github" && !this.#workflowsRead) {
+    if (target.provider === "github" && (force || !this.#workflowsRead)) {
       try {
         const workflows = await this.api.ciWorkflows(target);
         if (generation !== this.#generation) return;
         this.workflows = workflows;
         this.#workflowsRead = true;
+        if (this.filters.workflowId && !workflows.some(w => w.id === this.filters.workflowId)) {
+          this.setFilters({ workflowId: "" });
+        }
       } catch (err) {
         if (generation === this.#generation && (force || err === "stale")) this.error = this.#problem(err);
       }
@@ -509,10 +517,14 @@ export class CiState {
       for (const id of this.#watching) {
         if (generation !== this.#generation || !this.#shown || budget.wait(target)) return;
         const row = this.runs.find(r => r.key.id === id);
-        if (!row || row === this.#stages.get(id)?.row || id === this.#run) continue;
+        if (!row || id === this.#run) continue;
+        const cached = this.#stages.get(id);
+        const poll = this.#stagePoll;
+        const live = busy(row) || row.status === "manual" || row.status === "waiting";
+        if (cached?.row === row && (!live || cached.poll === poll)) continue;
         const jobs = await this.api.ciStageJobs(row.key);
         if (generation !== this.#generation) return;
-        this.#stages = new Map(this.#stages).set(id, { row, jobs });
+        this.#stages = new Map(this.#stages).set(id, { row, jobs, poll });
       }
     } catch (err) {
       if (generation === this.#generation && err !== "canceled") this.error = this.#problem(err);

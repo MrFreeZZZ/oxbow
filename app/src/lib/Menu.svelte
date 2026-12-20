@@ -126,10 +126,8 @@
   $effect(() => {
     if (!box || onBack) return;
     const element = box;
-    let menuWidth: number;
     const position = () => {
       const { width, height } = element.getBoundingClientRect();
-      menuWidth = width;
       let menuLeft: number;
       let menuTop: number;
       if (anchor) {
@@ -150,10 +148,8 @@
       top = menuTop;
     };
     position();
-    // Applying max-height changes the observed height without changing placement.
-    const observer = new ResizeObserver(([entry]) => {
-      if (!anchor || entry.borderBoxSize?.[0]?.inlineSize !== menuWidth) position();
-    });
+    // Show More can grow an upward-opening menu without changing its width.
+    const observer = new ResizeObserver(position);
     observer.observe(element, { box: "border-box" });
     window.addEventListener("resize", position);
     const input = box.querySelector("input");

@@ -5,6 +5,7 @@
   // Oxbow keeps it in the computer's credential store; the requests show in the terminal block.
 
   import { useRepoScope } from "./repoScope";
+  import { signInServer } from "./gitlab";
   import { modal } from "./modal";
   import { onDestroy, onMount } from "svelte";
   import { prefs } from "./prefs.svelte";
@@ -17,7 +18,7 @@
   let { server: start = "gitlab.com", onDone, onClose }: { server?: string; onDone: (account: GitLabAccount) => void; onClose: () => void } = $props();
 
   // svelte-ignore state_referenced_locally
-  let server = $state(start.replace(/^https:\/\//, ""));
+  let server = $state(signInServer(start));
   let token = $state("");
   let setup = $state<GitLabSignInSetup | null>(null);
   /** The server typed isn't an address. */

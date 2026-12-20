@@ -23,6 +23,15 @@ pub struct ConflictHistory {
     pub more: bool,
 }
 
+/// An empty file and a deletion have the same lines but different index entries.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictDiff {
+    pub before_exists: bool,
+    pub after_exists: bool,
+    pub hunks: Vec<Hunk>,
+}
+
 enum CompareWith<'a> {
     Side(ConflictSide),
     Draft(&'a [Resolution], Option<&'a str>),
@@ -88,7 +97,7 @@ impl Repo {
         Ok(result)
     }
 
-    pub fn conflict_comparison(&self, path: &str, expected: &str, side: ConflictSide) -> Result<Vec<Hunk>> {
+    pub fn conflict_comparison(&self, path: &str, expected: &str, side: ConflictSide) -> Result<ConflictDiff> {
         self.compare_conflict(path, expected, None, CompareWith::Side(side))
     }
 
@@ -100,7 +109,7 @@ impl Repo {
         side: Option<ConflictSide>,
         picks: &[Resolution],
         text: Option<&str>,
-    ) -> Result<Vec<Hunk>> {
+    ) -> Result<ConflictDiff> {
         self.compare_conflict(path, expected, side, CompareWith::Draft(picks, text))
     }
 
@@ -110,7 +119,7 @@ impl Repo {
         expected: &str,
         source: Option<ConflictSide>,
         destination: CompareWith<'_>,
-    ) -> Result<Vec<Hunk>> {
+    ) -> Result<ConflictDiff> {
         let repo = self.local();
         let entries = conflict_entries(&repo, path)?;
         self.check_conflict_index(path, &conflict_ids(&entries), Some(expected))?;
@@ -129,20 +138,20 @@ impl Repo {
             }
             Ok(text)
         };
-        let load = |side: Option<ConflictSide>| -> Result<String> {
+        let load = |side: Option<ConflictSide>| -> Result<Option<String>> {
             let i = match side {
                 None => 0,
                 Some(ConflictSide::Ours) => 1,
                 Some(ConflictSide::Theirs) => 2,
             };
             let Some((_, id)) = entries[i] else {
-                return Ok(String::new());
+                return Ok(None);
             };
             if repo.find_header(id).map_err(Error::git)?.size() > MAX_CONFLICT_CODE_BYTES as u64 {
                 return Err(large());
             }
             let bytes = repo.find_object(id).map_err(Error::git)?.detach().data;
-            validate(String::from_utf8(bytes).map_err(Error::git)?)
+            validate(String::from_utf8(bytes).map_err(Error::git)?).map(Some)
         };
         let before = load(source)?;
         let after = match destination {
@@ -158,7 +167,7 @@ impl Repo {
                         ([Resolution::Pick(Pick::Ours)], None) => load(Some(ConflictSide::Ours))?,
                         ([Resolution::Pick(Pick::Theirs)], None) => load(Some(ConflictSide::Theirs))?,
                         ([Resolution::Pick(Pick::Base)], None) => load(None)?,
-                        ([], Some(value)) => validate(value.to_owned())?,
+                        ([], Some(value)) => Some(validate(value.to_owned())?),
                         _ => return Err(Error::Git("Choose a version to review".into())),
                     }
                 } else if let Some(value) = text
@@ -166,16 +175,16 @@ impl Repo {
                     && std::fs::read(self.workdir().join(path)).is_ok_and(|bytes| bytes == value.as_bytes())
                 {
                     // An untouched external result is staged verbatim, even with mixed endings.
-                    validate(value.to_owned())?
+                    Some(validate(value.to_owned())?)
                 } else {
                     let bytes = self.resolved_text(path, picks, text)?;
-                    validate(String::from_utf8(bytes).map_err(Error::git)?)?
+                    Some(validate(String::from_utf8(bytes).map_err(Error::git)?)?)
                 }
             }
         };
         let hunks = diff_text_within(
-            &before,
-            &after,
+            before.as_deref().unwrap_or_default(),
+            after.as_deref().unwrap_or_default(),
             DiffContext::WholeFile,
             true,
             false,
@@ -183,7 +192,11 @@ impl Repo {
         )
         .map_err(|_| large())?;
         self.verify_conflict(path, Some(expected))?;
-        Ok(hunks)
+        Ok(ConflictDiff {
+            before_exists: before.is_some(),
+            after_exists: after.is_some(),
+            hunks,
+        })
     }
 
     /// Keep the patch from -L with the commit. This follows the range across

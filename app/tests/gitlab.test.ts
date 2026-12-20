@@ -1,4 +1,4 @@
-import { mergeRequestLink, mergeRequestTitle, newMergeRequestUrl, tokenExpiry } from "../src/lib/gitlab.ts";
+import { signInServer, mergeRequestLink, mergeRequestTitle, newMergeRequestUrl, tokenExpiry } from "../src/lib/gitlab.ts";
 import type { GitLabProject } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
 
@@ -50,3 +50,8 @@ const project: GitLabProject = { remote: "origin", host: "gitlab.com", path: "ac
   assert.deepEqual(tokenExpiry("2026-11-05", now), { text: "token until 5 Nov 2026", soon: true, expired: false });
   assert.deepEqual(tokenExpiry("2026-10-28", now), { text: "token expired on 28 Oct 2026", soon: true, expired: true });
 }
+
+assert.equal(signInServer("https://git.example/Group/Lab"), "https://git.example/Group/Lab/");
+assert.equal(signInServer("http://git.example:8080/lab/"), "http://git.example:8080/lab/");
+assert.equal(signInServer("https://gitlab.com"), "gitlab.com");
+assert.equal(signInServer(""), "");

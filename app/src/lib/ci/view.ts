@@ -1,5 +1,10 @@
 import type { MenuEntry } from "../Menu.svelte";
 import type { RunSummary, CiTarget, CiJob, RunKey } from "./types";
+export function ciPanels(compact: boolean, compactDetail: boolean, expanded: boolean) {
+  const detail = compactDetail || expanded;
+  return { list: !compact || !detail, detail: !compact || detail };
+}
+
 export type Popup = (anchor: HTMLElement, label: string, entries: MenuEntry[]) => void;
 export type Navigation = {
   openHistory: (sha: string) => void;

@@ -31,3 +31,11 @@ test("identical refresh keeps rows, pagination deduplicates on ID", () => {
   assert.deepEqual(mergePage(rows, [githubRun, next], true), [githubRun, next]);
   assert.deepEqual(mergePage(rows, [next], false), [next]);
 });
+
+test("same-second runs from different pages use the full provider ID for latest failures", () => {
+  const older = { ...githubRun, key: { ...githubRun.key, id: "9007199254740992" } };
+  const passed = { ...githubRun, status: "passed" as const };
+  const rows = mergePage([older], [passed], true);
+  assert.deepEqual(rows, [passed, older]);
+  assert.deepEqual(filterRuns(rows, { ...emptyFilters(), status: "latest" }), []);
+});

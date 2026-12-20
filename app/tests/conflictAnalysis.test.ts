@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { analysisDiff, comparisonRows, versionRange } from "../src/lib/conflictAnalysis.ts";
+import { analysisDiff, comparisonRows, emptyComparison, versionRange } from "../src/lib/conflictAnalysis.ts";
 import { conflictSides, toResolution } from "../src/lib/conflicts.ts";
 import { changeMarks, markLabel } from "../src/lib/conflictNavigation.ts";
 import { choose, documentText, record, travel } from "../src/lib/conflictSession.ts";
@@ -8,6 +8,18 @@ import { makeDraft, takeDraft, readDraft } from "../src/lib/drafts.ts";
 import type { Hunk } from "../src/lib/types";
 
 const row = { k: 0, first: { ours: 4, theirs: 7 }, base: ["old"], ours: ["left"], theirs: ["right"], result: [] };
+
+test("Review and Base distinguish an empty file from a missing one even without changed lines", () => {
+  const removed = { beforeExists: true, afterExists: false, hunks: [] };
+  const kept = { beforeExists: false, afterExists: true, hunks: [] };
+  assert.equal(emptyComparison(removed, "Result"), "Result deletes the empty file.");
+  assert.equal(emptyComparison(removed, "Incoming"), "Incoming deletes the empty file.");
+  assert.equal(emptyComparison(kept, "Result"), "Result keeps an empty file that is missing on this side.");
+  for (const exists of [true, false]) {
+    const same = { beforeExists: exists, afterExists: exists, hunks: [] };
+    assert.equal(emptyComparison(same, "Result", "Result matches Current."), "Result matches Current.");
+  }
+});
 const hunk: Hunk = {
   header: "", oldStart: 2, newStart: 7, oldLines: 2, newLines: 2,
   lines: [

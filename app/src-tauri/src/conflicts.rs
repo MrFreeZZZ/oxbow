@@ -72,7 +72,7 @@ pub(crate) async fn conflict_comparison(
     path: String,
     stages: String,
     side: oxbow_core::ConflictSide,
-) -> CommandResult<Vec<oxbow_core::Hunk>> {
+) -> CommandResult<oxbow_core::ConflictDiff> {
     let repo = current(&session, &window)?;
     read(&window, at(&repo), "Compare with the common ancestor", move || {
         repo.conflict_comparison(&path, &stages, side)
@@ -89,7 +89,7 @@ pub(crate) async fn conflict_review(
     side: Option<oxbow_core::ConflictSide>,
     picks: Vec<oxbow_core::Resolution>,
     text: Option<String>,
-) -> CommandResult<Vec<oxbow_core::Hunk>> {
+) -> CommandResult<oxbow_core::ConflictDiff> {
     let repo = current(&session, &window)?;
     read(&window, at(&repo), "Review conflict result", move || {
         repo.conflict_review(&path, &stages, side, &picks, text.as_deref())

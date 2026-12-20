@@ -218,6 +218,7 @@
   });
 
   function update(now: Snapshot, typing = false) {
+    if (busy && !typing) return;
     if (!typing) editing = -1;
     where = "end";
     session = record(session, now);
@@ -233,6 +234,7 @@
   }
 
   function undo(redo: boolean) {
+    if (busy) return;
     editing = -1;
     clearAnchor();
     clearChecks();

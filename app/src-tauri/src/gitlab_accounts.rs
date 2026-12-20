@@ -139,9 +139,12 @@ pub fn servers(app: &AppHandle) -> Vec<Server> {
 /// needs one.
 pub fn lend_to_git(app: &AppHandle) {
     let app = app.clone();
-    oxbow_core::config::set_gitlab_tokens(Some(Box::new(move |base: &str| {
-        let account = saved(&app).into_iter().find(|a| a.web.eq_ignore_ascii_case(base))?;
-        app.state::<GitLabTokens>().token(&account)
+    oxbow_core::config::set_gitlab_tokens(Some(Box::new(move |remote: &str| {
+        let account = saved(&app)
+            .into_iter()
+            .find(|a| a.server().project_path(remote).is_some())?;
+        let token = app.state::<GitLabTokens>().token(&account)?;
+        Some((account.web, token))
     })));
 }
 

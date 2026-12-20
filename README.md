@@ -73,7 +73,7 @@ Each file’s diff header stays visible as you scroll through its changes. Expan
 
 In History, Compare and File History, open **Text** to compare committed versions. **Normalize JSON** sorts object keys in documents and JSON Lines while preserving array order and exact numbers. **Normalize Embedded JSON** handles objects and arrays within a log line. Ignore timestamps or UUIDs, or add patterns under **Settings → Diff & Text → Custom Filters**. Choose **Original** to see what the filters hid. Files, patches and Git statistics stay unchanged.
 
-The selection applies to this repository tab. **Save as Default** starts new tabs with these filters. **Disable All Filters** turns them off in this tab, and **Reset to Defaults** restores the saved selection. **Clear Default Filters** leaves open tabs alone. Under **Text → Whitespace**, **Ignore Whitespace** changes the comparison and **Show Invisible Characters** marks spaces, tabs and line endings. Both count toward the active filters in this tab. The space button in Stashes and other comparisons shares the same **Ignore Whitespace** choice. Changes always shows whitespace edits, and Blame has its own setting. Choose **Save as Default** to include them in new tabs.
+The selection applies to this repository tab. **Save as Default** starts new tabs with these filters. **Disable All Filters** turns them off in this tab, and **Reset to Defaults** restores the saved selection. **Clear Default Filters** leaves open tabs alone. Under **Text → Whitespace**, **Ignore Whitespace** changes the comparison and **Show Invisible Characters** marks spaces, tabs and line endings. On very long lines or lines with many spaces or tabs, only the line ending is marked. Both count toward the active filters in this tab. The space button in Stashes and other comparisons shares the same **Ignore Whitespace** choice. Changes always shows whitespace edits, and Blame has its own setting. Choose **Save as Default** to include them in new tabs.
 
 ## Compare branches and commits
 
@@ -127,7 +127,7 @@ In **Uncommitted changes**, click **Commit…** or press Command+Shift+Enter on 
 
 **Edit a stack.** Reorder, reword, edit, squash, fix up or drop commits across branches built on one another. Move a commit to another branch in the stack, split it in two or move the stack onto the latest trunk commit. Oxbow previews the rewrite and reports the first conflict, commits that would become empty and branches that would need a force push.
 
-**Review on GitHub and GitLab.** Sign in to GitHub or connect GitLab with a personal access token. Review a pull request or merge request alongside its diff, comments and CI status. Mark files as viewed, draft a review or use **Apply Suggestion** to replace the lines a comment refers to.
+**Review on GitHub and GitLab.** Sign in to GitHub or connect GitLab with a personal access token. If your GitLab server uses a path prefix, include the full address with a trailing slash, such as `https://git.example.com/forge/`. Review a pull request or merge request alongside its diff, comments and CI status. Mark files as viewed, draft a review or use **Apply Suggestion** to replace the lines a comment refers to.
 
 **GitHub Actions and GitLab Pipelines.** Open **Actions** or **Pipelines** in the sidebar. The count shows running workflows or pipelines across the project. Select it to filter the list. **Latest failures** checks the newest run for each ref in the loaded history, separately for each GitHub workflow.
 

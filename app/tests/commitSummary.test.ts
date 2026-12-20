@@ -28,6 +28,12 @@ const context = {
 const trunk = { color: 0, branch: null };
 const summary = commitSummary(detail, loaded, date, trunk, "master");
 const complete = commitSummary({ ...detail, countedFrom: 0 }, loaded, date, trunk, "master");
+assert.equal(summary.binaryIncomplete, true);
+assert.equal(complete.binaryIncomplete, false);
+const quick = { ...detail, counted: false };
+assert.equal(commitSummary(quick, loaded, date, trunk, "master").binaryIncomplete, true);
+const allLoaded = new Map(detail.files.map(file => [file.path, file]));
+assert.equal(commitSummary(quick, allLoaded, date, trunk, "master").binaryIncomplete, false);
 assert.equal(complete.groups[0].files[0].binary, true);
 assert.equal(summary.groups[0].files[0].binary, undefined);
 assert.equal(commitSummary(detail, loaded, date, { color: 4, branch: "topic" }, "master").branch, "topic");

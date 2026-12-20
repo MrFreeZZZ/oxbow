@@ -5,11 +5,11 @@
   import BrowseCode from "./BrowseCode.svelte";
   import Comparison from "./ConflictComparison.svelte";
   import Origins from "./ConflictOrigins.svelte";
-  import { versionRange, type Inspector, type Version } from "./conflictAnalysis";
+  import { emptyComparison, versionRange, type Inspector, type Version } from "./conflictAnalysis";
   import type { BrowseJump } from "./browseTree";
   import type { Decision } from "./conflicts";
   import type { ConflictRow } from "./conflictRows";
-  import type { ConflictRevision, ConflictSide, Hunk } from "./types";
+  import type { ConflictDiff, ConflictRevision, ConflictSide } from "./types";
   import { shortId } from "./format";
 
   const { api } = useRepoScope();
@@ -57,7 +57,7 @@
   let panel: HTMLDivElement;
   let revisions = $state.raw<Record<Version, ConflictRevision | null>>();
   let problem = $state("");
-  let hunks = $state.raw<Hunk[]>();
+  let diff = $state.raw<ConflictDiff>();
   let error = $state("");
 
   $effect(() => {
@@ -80,10 +80,10 @@
   $effect(() => {
     if (side === "base" || !base) return;
     let live = true;
-    hunks = undefined;
+    diff = undefined;
     error = "";
     api.conflictComparison(path, stages, side).then(
-      (data) => { if (live) hunks = data; },
+      (data) => { if (live) diff = data; },
       (err) => { if (live) error = String(err); },
     );
     return () => { live = false; };
@@ -209,8 +209,9 @@
       {:else}
         <BrowseCode {path} {text} {highlightedLines} {jump} matches={null} at={0} scrollToFind={false} />
       {/if}
-    {:else if hunks}
-      <Comparison {hunks} {path} before={range("base")} after={range(side)} />
+    {:else if diff}
+      <Comparison hunks={diff.hunks} {path} before={range("base")} after={range(side)}
+        empty={emptyComparison(diff, roles[side === "ours" ? 0 : 1])} />
     {:else}
       <p>{error || "Comparing versions…"}</p>
     {/if}

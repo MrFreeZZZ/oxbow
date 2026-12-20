@@ -71,9 +71,37 @@ for (const resolved of [false, true]) {
   assert.equal(l.value.current, resolved ? null : "a.txt");
 }
 
-test("conflict syntax keeps a matching result while editing and reloads current sides after reactivation", async () => {
+test("the palette and change shortcuts target this tab even when a later tab also has conflicts", () => {
+  const app = fs.readFileSync(new URL("../src/App.svelte", import.meta.url), "utf8");
+  const palette = app.slice(app.indexOf("    if (operation?.conflicted) add("), app.indexOf('    add("undo",'));
+  const step = app.slice(app.indexOf("  function stepAnyChange("), app.indexOf("  /** The answer a key gives"));
+  const compile = ts.transpile(`
+    const operation = { conflicted: 1 }, showConflicts = true;
+    const commands = new Map(), add = (name, action) => commands.set(name, action);
+    ${palette}
+    ${step}
+    return { apply: commands.get("applyNonConflicting"), step: stepAnyChange };
+  `, { target: ts.ScriptTarget.ES2022 });
+  const mount = Function("conflictView", "conflictSteps", compile);
+  const calls: string[] = [];
+  const editor = (id: string) => ({
+    applyAll: () => calls.push(id + ":apply"),
+    stepConflict: (by: number) => calls.push(id + ":" + by),
+  });
+  const a = editor("a"), b = editor("b");
+  const last = { applyAll: b.applyAll, step: b.stepConflict };
+  for (const tab of [a, b, a]) {
+    const commands = mount(tab, last);
+    commands.apply();
+    commands.step(1);
+  }
+  assert.deepEqual(calls, ["a:apply", "a:1", "b:apply", "b:1", "a:apply", "a:1"]);
+});
+
+test("deactivating a tab releases syntax without unmounting the editor and its undo stack", async () => {
   const view = fs.readFileSync(new URL("../src/lib/ConflictsView.svelte", import.meta.url), "utf8");
-  const loadSides = view.slice(view.indexOf("  type SideSyntax"), view.indexOf("  function sideRanges("));
+  const loadSides = view.slice(view.indexOf("  let stageSources ="), view.indexOf("  function sideRanges("));
+  const loading = view.slice(view.indexOf("  const loadingSides ="), view.indexOf("  const rows = $derived(mapped"));
   const script = view.slice(view.indexOf("  type ResultSyntax"), view.indexOf("  function resultRanges("));
   const ranges = view.slice(view.indexOf("  function resultRanges("), view.indexOf("  /** Tints of the text"));
   const file = {
@@ -120,7 +148,7 @@ test("conflict syntax keeps a matching result while editing and reloads current 
   const js = ts.transpile(`
     function mount() {
       const syntaxStages = ["base", "ours", "theirs"];
-      const showBase = false, step="merge";
+      const showBase = false, step="merge", lineByLine=true, deleted=null;
       const starts = [1, 2];
       const sides = { left: "ours", right: "theirs" };
       let picked = $state.raw(["left"]);
@@ -130,6 +158,7 @@ test("conflict syntax keeps a matching result while editing and reloads current 
       const asText = false, comparing = false;
       const scope = { isActive: () => active };
       ${loadSides}
+      ${loading}
       ${script}
       ${ranges}
       return {
@@ -138,6 +167,8 @@ test("conflict syntax keeps a matching result while editing and reloads current 
         change: (choice) => { picked = [choice]; },
         show: (value) => { active = value; },
         get sideLoad() { return sideLoad; },
+        get loading() { return loadingSides; },
+        get sources() { return stageSources; },
         get highlighted() { return highlightedSides; },
         get current() { return resultCode; },
         get previous() { return previousResult; },
@@ -157,11 +188,13 @@ test("conflict syntax keeps a matching result while editing and reloads current 
   try {
     runtime.flush();
     assert.equal(state.resultRanges("let old", 1, 0).length, 1);
+    assert.equal(state.loading, true);
     assert.deepEqual(requests[0].wanted, [false, true, true]);
     const initialLoad = state.sideLoad;
     requests[0].data.resolve(sources("initial"));
     await Promise.resolve();
     assert.equal(state.highlighted.ours.source.text, "side ours initial");
+    assert.equal(state.loading, false);
     state.change("right");
     runtime.flush();
     assert.equal(runs[0].disposed, true);
@@ -180,11 +213,14 @@ test("conflict syntax keeps a matching result while editing and reloads current 
     assert.equal(state.current, undefined);
     assert.equal(initialLoad.alive, false);
     assert.equal(state.sideLoad, undefined);
+    assert.equal(state.loading, false, "Reading conflict would destroy the local editor session");
+    assert.equal(state.sources.ours.text, "side ours initial");
     assert.deepEqual(state.highlighted, {});
     assert.ok(sideRuns.every(({ disposed }) => disposed));
 
     state.show(true);
     runtime.flush();
+    assert.equal(state.loading, false, "the current snapshot remains usable while syntax reloads");
     assert.equal(state.current.source.text, "let keep\nvar new\n");
     assert.deepEqual(requests[1].wanted, [false, true, true]);
     state.show(false);
@@ -211,11 +247,54 @@ test("conflict syntax keeps a matching result while editing and reloads current 
   } finally { close(); dispose(); }
 });
 
+test("the editor stays locked after Save and Stage until the next conflict is selected", async () => {
+  const view = fs.readFileSync(new URL("../src/lib/ConflictsView.svelte", import.meta.url), "utf8");
+  const fields = view.slice(view.indexOf("  let preview ="), view.indexOf("  const groups ="));
+  const save = view.slice(view.indexOf("  async function save("), view.indexOf("  const resolved ="));
+  const reload = view.slice(view.indexOf("  async function reload("), view.indexOf("  async function loadDraft("));
+  const inert = view.match(/<div class="editing"[^>]* inert=\{([^}]+)\}/)![1];
+  const js = ts.transpile(`
+    function mount(run, api) {
+      const conflicted = ["a", "b", "c"], reviewing = false;
+      const history = { head: {} }, op = { kind: "merge" }, flushEditors = () => {};
+      let current = "b", seen = conflicted, tree, error, step = "merge::", openTicket = 0, reloadTicket = 0;
+      const open = path => { current = path; };
+      ${fields}
+      ${save}
+      ${reload}
+      return { save, reload, get inert() { return ${inert}; }, get current() { return current; } };
+    }
+  `, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+  const compiled = compileModule(js, { filename: "conflictSave.svelte.js" }).js.code
+    .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
+  const mount = Function("$", compiled + "\nreturn mount;")(runtime);
+  for (const success of [true, false]) {
+    const done = deferred<boolean>();
+    const tree = deferred<{ conflicted: { path: string }[] }>();
+    const state = mount(async (request: { after: () => void }) => {
+      const ok = await done.promise;
+      if (ok) request.after();
+      return ok;
+    }, { workingTree: () => tree.promise });
+    const result = state.save({});
+    assert.equal(state.inert, true);
+    done.resolve(success);
+    await result;
+    assert.equal(state.inert, success, "only a successful stage waits for the file list");
+    const refresh = state.reload();
+    assert.equal(state.inert, success);
+    tree.resolve({ conflicted: (success ? ["a", "c"] : ["a", "b", "c"]).map(path => ({ path })) });
+    await refresh;
+    assert.equal(state.current, success ? "c" : "b");
+    assert.equal(state.inert, false);
+  }
+});
+
 test("applyAll keeps input made while reading another path", async () => {
   const view = fs.readFileSync(new URL("../src/lib/ConflictsView.svelte", import.meta.url), "utf8");
   const source = view.slice(
-    view.indexOf("  async function applyAll("),
-    view.indexOf("  /** How many conflicts of", view.indexOf("  async function applyAll(")),
+    view.indexOf("async function applyAll("),
+    view.indexOf("  /** How many conflicts of", view.indexOf("async function applyAll(")),
   );
   const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022 });
   const load = deferred<ConflictFile>();
@@ -223,6 +302,7 @@ test("applyAll keeps input made while reading another path", async () => {
     "load",
     `
     let applying=false,reviewing=false,step="merge",current="a",file=null,choices=new Map(),texts=new Map(),stages=new Map(),results=new Map();
+    const scope={isActive:()=>true},saving=false;
     const conflicted=["b"],api={conflictFile:()=>load.promise},confirm={say(){},fail(e){throw e}},reloadTicket=1;
     ${js}
     const pending=applyAll();

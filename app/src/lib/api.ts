@@ -52,6 +52,7 @@ import type {
   ConflictSource,
   ConflictRevision,
   ConflictHistory,
+  ConflictDiff,
   ConflictSide,
   Resolution,
   MergeTool,
@@ -399,9 +400,9 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   conflictRevisions: (path: string, stages: string) =>
     invoke<(ConflictRevision | null)[]>("conflict_revisions", { path, stages }),
   conflictReview: (path: string, stages: string, side: ConflictSide | null, picks: Resolution[], text: string | null) =>
-    invoke<Hunk[]>("conflict_review", { path, stages, side, picks, text }),
+    invoke<ConflictDiff>("conflict_review", { path, stages, side, picks, text }),
   conflictComparison: (path: string, stages: string, side: ConflictSide) =>
-    invoke<Hunk[]>("conflict_comparison", { path, stages, side }),
+    invoke<ConflictDiff>("conflict_comparison", { path, stages, side }),
   conflictHistory: (path: string, rev: string, start: number, end: number, lane: string) =>
     invoke<ConflictHistory>("conflict_history", { path, rev, start, end, lane }),
   conflictSyntax: (path: string, stages: string, wanted: [boolean, boolean, boolean]) =>

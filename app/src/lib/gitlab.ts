@@ -4,6 +4,11 @@
 
 import type { GitLabProject } from "./types";
 
+/** A trailing slash distinguishes a saved server prefix from a pasted project URL. */
+export function signInServer(web: string) {
+  return /^https?:\/\/[^/]+\//.test(web) ? web.replace(/\/?$/, "/") : web.replace(/^https:\/\//, "");
+}
+
 /** The merge request GitLab printed the link of after the push: `!12` and its page. */
 export function mergeRequestLink(output: string, project: GitLabProject): { url: string; number: number } | null {
   const start = `${project.webUrl}/-/merge_requests/`;

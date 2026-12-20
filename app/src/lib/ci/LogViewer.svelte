@@ -55,7 +55,7 @@
           mark(start + link.from, start + link.to, {
             class:"log-link", tagName:"a", attributes:{
               "data-target":link.target, "data-line":String(link.line ?? ""), role:"link", tabindex:"0",
-              title:link.line ? "Open " + link.target + ":" + link.line : "Show commit in History"
+              "data-tooltip":link.line ? "Open " + link.target + ":" + link.line : "Show commit in History"
             }
           });
         }

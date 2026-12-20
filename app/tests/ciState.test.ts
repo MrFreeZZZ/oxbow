@@ -210,6 +210,106 @@ test("the running filter can reveal a run older than the first page",async()=>{
   ci.clear();
 });
 
+test("active pages replace older failures and follow a change of IDs at the same running count", async t => {
+  const first: RunSummary = { ...githubRun, status: "passed", refName: "main" };
+  const old = (id: string): RunSummary => ({ ...githubRun, key: { ...githubRun.key, id }, refName: id });
+  let running: string[] = [];
+  const activeCalls: (string | null)[] = [];
+  const ci = fixture(first, {
+    ciSummary: async () => ({ ...counts, running: running.length }),
+    ciRuns: async (_: unknown, q: { status?: string }, cursor: string | null, tag?: string) => {
+      if (q.status) {
+        activeCalls.push(cursor);
+        const index = cursor ? 1 : 0;
+        const row = { ...old(running[index]), status: "running", attempt: 2, rawStatus: "in_progress" };
+        return { items: [row], nextCursor: cursor ? null : "active2" };
+      }
+      if (cursor) return { items: [old("71"), old("70")], nextCursor: null };
+      return { items: tag ? [] : [first], nextCursor: "2", etag: "first", unchanged: !!tag };
+    },
+  });
+  t.after(() => ci.clear());
+  await ci.discover();
+  await settle();
+  await ci.loadOlder();
+  assert.equal(ci.failures.length, 2);
+  running = ["71", "69"];
+  await ci.refresh();
+  assert.deepEqual(ci.failures.map(r => r.key.id), ["70"]);
+  assert.equal(ci.runs.find(r => r.key.id === "71")?.attempt, 2);
+  running = ["70", "69"];
+  await ci.refresh(false);
+  assert.equal(ci.selected?.key.id, first.key.id);
+  assert.deepEqual(ci.runs.filter(r => r.status === "running").map(r => r.key.id), running);
+  assert.equal(ci.failures.length, 0);
+  assert.deepEqual(activeCalls, [null, "active2", null, "active2"]);
+});
+
+test("a run opened from History cannot outrank newer runs on a later page", async t => {
+  const first = { ...githubRun, refName: "main" };
+  const old = { ...githubRun, key: { ...githubRun.key, id: "71" }, createdAt: 1 };
+  const pass = { ...old, key: { ...old.key, id: "72" }, createdAt: 2, status: "passed" };
+  const ci = fixture(first, {
+    ciRuns: async (_: unknown, _q: unknown, cursor: string | null) =>
+      cursor ? { items: [pass, old], nextCursor: null } : { items: [first], nextCursor: "2" },
+    ciDetail: async (key: RunKey) => ({ summary: key.id === "71" ? old : first, jobs: [] }),
+  });
+  t.after(() => ci.clear());
+  await ci.discover();
+  await settle();
+  await ci.openRun(old.key);
+  await ci.loadOlder();
+  assert.deepEqual(ci.failures, [first]);
+  assert.deepEqual(ci.runs.map(r => r.key.id), [first.key.id, "72", "71"]);
+  assert.equal(ci.selected?.key.id, old.key.id);
+});
+
+test("manual refresh reloads GitHub workflows and retires a removed filter without polling workflows", async t => {
+  let workflows = [githubRun.workflow!];
+  let reads = 0;
+  const ci = fixture(githubRun, { ciWorkflows: async () => { reads++; return workflows; } });
+  t.after(() => ci.clear());
+  await ci.discover();
+  await settle();
+  ci.setFilters({ workflowId: workflows[0].id, branch: githubRun.refName });
+  workflows = [{ id: "112", name: "Build", path: ".github/workflows/build.yml" }];
+  await ci.refresh(false);
+  assert.equal(reads, 1);
+  await ci.refresh();
+  assert.equal(reads, 2);
+  assert.deepEqual(ci.workflows, workflows);
+  assert.equal(ci.filters.workflowId, "");
+  assert.equal(ci.filters.branch, githubRun.refName);
+});
+
+test("visible GitLab stages advance on polling without a pipeline status change", async t => {
+  const run: RunSummary = { ...gitlabRun, status: "running", rawStatus: "running", key: { ...gitlabRun.key, id: "71" } };
+  const done = { ...gitlabRun, key: { ...gitlabRun.key, id: "70" } };
+  const calls: string[] = [];
+  let completed = 1;
+  const ci = fixture(gitlabRun, {
+    ciSummary: async () => ({ ...counts, running: 1 }),
+    ciRuns: async () => ({ items: [gitlabRun, run, done], nextCursor: null }),
+    ciStageJobs: async (key: RunKey) => { calls.push(key.id); return failedJobs(run).slice(0, completed); },
+  });
+  t.after(() => ci.clear());
+  await ci.discover();
+  await settle();
+  ci.watchStages(gitlabRun);
+  const hide = ci.watchStages(run);
+  ci.watchStages(done);
+  await settle();
+  assert.equal(ci.stagesFor(run)?.jobs.length, 1);
+  completed = 2;
+  await ci.refresh(false);
+  await settle();
+  assert.equal(ci.stagesFor(run)?.jobs.length, 2);
+  hide();
+  await ci.refresh(false);
+  await settle();
+  assert.deepEqual(calls, ["71", "70", "71"]);
+});
+
 test("a sidebar filter drops even a pinned detail before the tab is visible",async()=>{
   const ci = fixture({...githubRun,attempt:2});
   await ci.discover();

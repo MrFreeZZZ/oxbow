@@ -4,12 +4,12 @@
   import Icon from "./LucideIcon.svelte";
   import HistoryIcon from "./HistoryIcon.svelte";
   import PathName from "./PathName.svelte";
-  import { analysisDiff, type Version } from "./conflictAnalysis";
+  import { analysisDiff, emptyComparison, type Version } from "./conflictAnalysis";
   import { changeRanges, type Origin, type ReviewDraft } from "./conflictReview";
   import { useRepoScope } from "./repoScope";
   import { withKeys } from "./keys";
   import { combo, pressed, saveResolution } from "./shortcuts";
-  import type { Hunk } from "./types";
+  import type { ConflictDiff } from "./types";
 
   let { path, stages, roles, ours, theirs, target, base, draft, pending, busy, stage, back }: {
     path: string;
@@ -38,9 +38,10 @@
   let side = $state<Version>("ours");
   let current = $state(0);
   let controls: HTMLDivElement;
-  let loaded = $state.raw<{ draft: ReviewDraft; side: Version; hunks: Hunk[] }>();
+  let loaded = $state.raw<{ draft: ReviewDraft; side: Version; diff: ConflictDiff }>();
   let error = $state("");
-  const hunks = $derived(loaded?.draft === draft && loaded.side === side ? loaded.hunks : undefined);
+  const diff = $derived(loaded?.draft === draft && loaded.side === side ? loaded.diff : undefined);
+  const hunks = $derived(diff?.hunks);
   const stats = $derived(hunks && analysisDiff(path, hunks).file);
   const ranges = $derived(changeRanges(hunks?.[0]));
   const total = $derived(ranges.length);
@@ -58,7 +59,7 @@
     error = "";
     loaded = undefined;
     scope.api.conflictReview(path, stages, version === "base" ? null : version, snapshot.picks, snapshot.text).then(
-      hunks => { if (live) loaded = { draft: snapshot, side: version, hunks }; },
+      diff => { if (live) loaded = { draft: snapshot, side: version, diff }; },
       err => { if (live) error = String(err); },
     );
     return () => { live = false; };
@@ -146,8 +147,9 @@
       </span>
     </div>
   </div>
-  {#if hunks}
-    <Comparison {hunks} {path} {lineMarker} focus={ranges[current] ?? null} empty={"Result matches " + labels[side] + "."} />
+  {#if diff}
+    <Comparison hunks={diff.hunks} {path} {lineMarker} focus={ranges[current] ?? null}
+      empty={emptyComparison(diff, "Result", "Result matches " + labels[side] + ".")} />
   {:else}
     <p role="status" class:warning={!!error}>{error || "Comparing files…"}</p>
   {/if}
