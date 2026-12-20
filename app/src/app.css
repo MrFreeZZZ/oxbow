@@ -1066,8 +1066,7 @@ button.top.key-focus {
   --diff-found-bg: transparent;
 }
 
-/* What the system asks for in Accessibility › Display. Reduce Motion stops movement but keeps
-   spinners turning, so work still shows. */
+/* Spinner.svelte handles Reduce Motion locally. */
 @media (prefers-reduced-motion: reduce) {
   *:not(.spinner),
   *::before,

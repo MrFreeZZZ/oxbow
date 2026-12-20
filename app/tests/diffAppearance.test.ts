@@ -140,6 +140,12 @@ test("diff code blocks isolate row layers from unrelated transform animations", 
   assert.match(interCss, /\.half\.differs\s*\{\s*position:\s*relative;/);
 });
 
+test("the shared spinner uses explicit rotation endpoints so WebKit cannot reuse a mid-spin matrix", () => {
+  const spinner = readFileSync(new URL("../src/lib/Spinner.svelte", import.meta.url), "utf8");
+  assert.match(spinner, /@keyframes spin\s*\{\s*(?:from|0%)\s*\{\s*transform:\s*rotate\(0(?:deg)?\)/);
+  assert.match(spinner, /(?:to|100%)\s*\{\s*transform:\s*rotate\(360deg\)/);
+});
+
 test("toolbar animations keep the diff isolated without moving button geometry", () => {
   const css = readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
   const sheen = css.slice(css.indexOf("@keyframes update-cta-sheen"), css.indexOf(".button.quiet {", css.indexOf("@keyframes update-cta-sheen")));
