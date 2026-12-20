@@ -636,7 +636,7 @@ export const SCENARIOS = [
             const labels = [...meta.querySelectorAll(".pill")];
             if (Math.abs(box(author).left - box(meta).left) > 1 || Math.abs(box(time).right - box(row(n)).right + 12) > 1)
               throw new Error(`Misaligned author or time on commit ${n} at ${width}px`);
-            if ((getComputedStyle(time, "::before").content !== "none") !== (n !== 3))
+            if (getComputedStyle(time, "::before").content !== "none")
               throw new Error(`Unexpected time separator on commit ${n}`);
             if (labels.length && (box(labels[0]).left < box(author).right || Math.abs(Math.min(box(count).left, box(time).left) - box(labels.at(-1)).right - 5) > 1))
               throw new Error(`Misplaced labels on commit ${n}`);

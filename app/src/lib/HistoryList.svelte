@@ -822,7 +822,7 @@
     } else {
       // Count and time share one column. The filter button occupies a separate track.
       const count = fileCounts.get(row.id);
-      const timeWidth = Math.ceil(textWidth(timeText, 400, META_SIZE)) + 8;
+      const timeWidth = Math.ceil(textWidth(timeText, 400, META_SIZE));
       const countWidth = count === undefined ? 0 : Math.ceil(textWidth("0".repeat(String(count).length), 400, META_SIZE)) + 15;
       room -= Math.max(timeWidth, countWidth) + 10 + (filterTriggers?.has(row.id) ? 28 : 0);
     }
@@ -854,9 +854,9 @@
       const rest = foldable.length - i - 1;
       const chip = rest ? moreWidth(rest) : 0;
       if (l.kind === "tag" && !isExpanded(row.id)) {
-        // Open Changes replaces the 8px separator or takes 26px out of Compact's 56% track.
+        // Open Changes takes 28px in Two lines or reduces Compact's 56% track.
         const action = hoveredRow === row.id || focusedAction === row.id;
-        const actionSpace = compact ? Math.ceil(26 * 0.56) : 28 - 8;
+        const actionSpace = compact ? Math.ceil(26 * 0.56) : 28;
         const available = room - used - chip - PILL_GAP - (action ? actionSpace : 0);
         const full = nameWidth + TAG_ICON_WIDTH + 3;
         if (full + noteWidth > available || (compact && full > cap)) {
@@ -2002,20 +2002,6 @@
   }
   .meta.auto-fit .pill {
     max-width: none;
-  }
-  .meta-time {
-    display: inline-flex;
-    align-items: center;
-    margin-left: 0;
-  }
-  .two-lines:not(:hover, :focus-within, :has(:global(.show-file-filter))) .auto-fit:has(.pill) ~ .meta-time::before {
-    content: "";
-    width: 3px;
-    height: 3px;
-    margin-right: 5px;
-    border-radius: 50%;
-    background: currentColor;
-    opacity: 0.72;
   }
   .compact-time {
     transition: opacity 110ms ease;
