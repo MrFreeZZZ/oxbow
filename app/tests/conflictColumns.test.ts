@@ -27,6 +27,29 @@ test("virtual space between blocks is never text or a line number", () => {
   assert.deepEqual(layout.heights, [40, 40, 30, 30]);
   assert.deepEqual(layout.gaps[1], [0, 10, 0, 40]);
 });
+test("partial result actions occupy virtual space below code, including across empty blocks", () => {
+  const layout = alignRows(
+    [true, true, true, false],
+    [
+      [80, 20, 20, 20],
+      [20, 0, 40, 20],
+      [20, 20, 20, 20],
+    ],
+    20,
+    [32, 0, 32, 0],
+  );
+  assert.deepEqual(layout.measured[1], [52, 0, 72, 20]);
+  assert.deepEqual(layout.heights, [80, 20, 72, 20]);
+  assert.deepEqual(layout.gaps[1], [14, 0, 66, 32]);
+  assert.deepEqual(layout.gaps[0], [0, 0, 26, 26]);
+});
+
+test("clearing partial text does not consume the next line or drop the finish action", () => {
+  const layout = alignRows([true, false], [[19, 19], [0, 19], [19, 19]], 19, [32, 0]);
+  assert.deepEqual(layout.heights, [32, 19]);
+  assert.deepEqual(layout.gaps[1], [0, 32]);
+});
+
 test("editing across decisions leaves skipped conflicts open and preserves exact text", () => {
   const tr = state.update({ changes: { from: 2, to: 7, insert: "P\nQ" } });
   const result = editResult(doc, initial, tr.startState.doc, tr.newDoc, tr.changes);

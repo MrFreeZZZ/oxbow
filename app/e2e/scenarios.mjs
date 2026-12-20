@@ -47,7 +47,8 @@ const conflictFiles = (app, n) =>
       // Continue can keep the screen mounted while the next step loads its new files.
       const rows = () => page.all(".conflicts button[data-path]").filter(b => !page.words(b).endsWith(" Staged"));
       await page.until(() => {
-        if (!page.all(".conflicts .files").length) page.button("Resolve Conflicts")?.click();
+        if (!document.querySelector(".conflicts .files")) page.button("Resolve Conflicts")?.click();
+        else if (!page.all(".conflicts .files").length) page.button("Show files")?.click();
         return rows().length >= n && page.all(".conflicts nav[aria-label='File conflicts'] strong").length;
       }, "the conflicted files");
       await page.sleep(300);
@@ -58,6 +59,7 @@ const conflictFiles = (app, n) =>
 
 const openConflict = (app, name) =>
   app.js(async (page, name) => {
+    if (!page.all(".conflicts .files").length) await page.click("Show files");
     page.all(".conflicts button[data-path]:not([aria-disabled])", name)[0].click();
     await page.until(() => document.querySelector(".conflicts nav[aria-label='File conflicts'] strong")?.dataset.tooltip === name, name);
     await page.paint();
@@ -3595,8 +3597,9 @@ export const SCENARIOS = [
         const editors = columns();
         if (editors.length !== 3 || editors.some((el,i) => el.isContentEditable !== (i === 1)))
           throw Error("Expected three CodeMirror documents with only Result editable");
-        const position = () => document.querySelector('.conflicts [aria-label="Prev Conflict"] + .position')?.textContent.trim();
-        if (position() !== "1 of 1") throw Error("Missing file conflict position");
+        const position = () => page.words(document.querySelector('.conflicts [aria-label="Prev Conflict"] + .position button'));
+        const originalPosition = position();
+        if (!/^(Conflict )?1 of 1$/.test(originalPosition)) throw Error("Missing file conflict position");
         const panel = row.closest(".work");
         const sources = panel.querySelectorAll(".pane:not(.middle) .cm-line.conflict-source");
         if (!sources.length || [...sources].some(line => getComputedStyle(line, "::before").content !== "none"))
@@ -3608,6 +3611,27 @@ export const SCENARIOS = [
         await page.until(() => panel.querySelector(".analysis .inside code")?.innerText === "a 2 feature 1", "blame from the block");
         panel.querySelector(".analysis .close").click();
         const pick = await page.until(() => panel.querySelector(".pane:last-child .pick"), "line checkbox");
+        const paneRight = pick.closest(".pane");
+        const editor = paneRight.querySelector(".cm-editor");
+        const centerY = ({ top, height }) => top + height / 2;
+        const aligned = wrapped => {
+          const number = [...paneRight.querySelectorAll(".cm-lineNumbers .cm-gutterElement")]
+            .find(el => el.textContent === pick.dataset.line && el.offsetHeight);
+          const line = paneRight.querySelector(".cm-line.conflict-source");
+          if (!number || !line) return false;
+          const ink = document.createRange();
+          ink.selectNodeContents(number);
+          const code = line.getBoundingClientRect();
+          return (code.height > parseFloat(getComputedStyle(line).lineHeight) * 1.5) === wrapped &&
+            [ink, pick].every(el => Math.abs(centerY(el.getBoundingClientRect()) - centerY(code)) <= 1);
+        };
+        try {
+          editor.style.maxWidth = paneRight.querySelector(".cm-gutters").offsetWidth + 65 + "px";
+          await page.until(() => aligned(true), "number and checkbox centered on wrapped code");
+        } finally {
+          editor.style.removeProperty("max-width");
+        }
+        await page.until(() => aligned(false), "number and checkbox centered after widening");
         pick.click();
         await page.until(() => pick.getAttribute("aria-checked") === "true", "checked source line");
         const rightX = () => row.querySelector('[data-side="theirs"] svg').getBoundingClientRect().left;
@@ -3624,7 +3648,12 @@ export const SCENARIOS = [
           return stroke;
         };
         row.querySelector(".take.right").click();
-        await page.until(() => row.querySelector(".middle .finish"), "finish partial choice in this block");
+        const finish = await page.until(() => row.querySelector(".middle .finish"), "finish partial choice in this block");
+        await page.paint();
+        if (page.words(finish) !== "Mark Block Resolved" || !panel.querySelector(".bulk").disabled)
+          throw Error("The sole in-progress block needs an explicit finish action and no bulk action");
+        if (finish.getBoundingClientRect().top < panel.querySelector(".pane.middle .cm-line.diff-row-added").getBoundingClientRect().bottom - 1)
+          throw Error("Mark Block Resolved overlaps Result");
         const partialStroke = await checkContour();
         if (partialStroke !== getComputedStyle(row.querySelector(".cell"), "::before").backgroundColor)
           throw Error("A partial result must keep the unresolved marker color");
@@ -3645,7 +3674,7 @@ export const SCENARIOS = [
         row.querySelector(".take.right").click();
         await page.until(() => editors[1].textContent.includes("a 2 feature 1"), "the feature side in Result");
         if (await checkContour() === partialStroke) throw Error("Resolving must change the contour color");
-        if (position() !== "1 of 1") throw Error("Resolving changed the conflict total");
+        if (position() !== originalPosition) throw Error("Resolving changed the conflict total");
         panel.querySelector(".position button").click();
         const entry = await page.until(() => panel.querySelector(".jump button"), "resolved conflict in jump list");
         if (!entry.innerText.includes("Your commit")) throw Error("Rebase jump list swapped stages");
@@ -3720,6 +3749,7 @@ export const SCENARIOS = [
         await page.until(() => document.querySelector(".conflicts .review .added .no.marked[data-tooltip*=Edited]") &&
           document.querySelector(".conflicts .review .comparison")?.innerText.includes("typed by hand"), "live edit in Review Result");
         await page.click("Back to Editor");
+        if (!page.all(".conflicts .files").length) await page.click("Show files");
         const root = document.querySelector('[data-file-list="conflicts"]');
         const field = await page.openSmallFileFilter(root);
         const editor = document.querySelector(".conflicts .pane.middle .cm-content");
@@ -3743,15 +3773,16 @@ export const SCENARIOS = [
       assert.match(again[1], /^b.txt Ready to stage/, "typed choice kept over a restart");
       await openConflict(app, "b.txt");
       assert.match(await screen(app), /typed by hand/, "typed lines kept over a restart");
-      await app.js((page) => page.act("Save and Stage", "Mark Resolved"));
+      await app.js((page) => page.act("Save and Stage"));
       await app.js(async page => {
+        if (!page.all(".conflicts .files").length) await page.click("Show files");
         const done = await page.until(() => page.all('.conflicts [data-path="b.txt"]', "Staged")[0], "staged file");
         done.click();
         await page.until(() => document.querySelector(".conflicts .filebar + .staged"), "read-only staged text");
         if (page.button("Save and Stage")) throw Error("Staged content must be read-only");
       });
       await openConflict(app, "a.txt");
-      await app.js((page) => page.act("Save and Stage", "Mark Resolved"));
+      await app.js((page) => page.act("Save and Stage"));
       await app.js((page) => page.until(() => page.button("Continue Rebase") && !page.button("Continue Rebase").disabled, "Continue"));
       await app.js((page) => page.act("Continue Rebase"));
       assert.deepEqual(await conflictFiles(app, 1), ["b.txt 1 unresolved"]);
@@ -3787,6 +3818,11 @@ export const SCENARIOS = [
         await openConflict(app, name);
       };
       const click = label => app.js((page, label) => page.click(label), label);
+      const takeAll = label => app.js(async (page, label) => {
+        await page.click("All unresolved (1)");
+        (await page.until(() => page.all('[role=menuitem]', label)[0], label)).click();
+        await page.paint();
+      }, label);
       const compare = () => app.js(async page => {
         if (!page.button("Close Comparison")) await page.click("Compare");
         return (await page.until(() => document.querySelector(".olddraft + pre"), "previous draft")).textContent;
@@ -3799,15 +3835,15 @@ export const SCENARIOS = [
       let app = await ctx.start(r);
       await conflictFiles(app, 3);
       await openConflict(app, "previous.ts");
-      await click("Take Current");
+      await takeAll("Take Current");
       await changed("previous.ts", read(r, "previous.ts").replace("HEAD", "original"));
-      await click("Take Incoming");
+      await takeAll("Take Incoming");
       assert.equal(await compare(), kept);
       await click("Edit as Text");
       await click("Choose from Sides");
       assert.equal(await compare(), kept);
       await openConflict(app, "restore.ts");
-      await click("Take Current");
+      await takeAll("Take Current");
       await changed("restore.ts", "external text\n");
       assert.equal(await compare(), kept);
       await click("Use as Text");
@@ -3853,7 +3889,7 @@ export const SCENARIOS = [
       await openConflict(app, "restore.ts");
       assert.equal(await editor(), edited);
       assert.equal(git(r, "ls-files", "-u"), before);
-      await app.js(page => page.act("Save and Stage", "Mark Resolved"));
+      await app.js(page => page.act("Save and Stage"));
       await eventually(() => !git(r, "ls-files", "-u", "--", "restore.ts"), "restored draft staged");
       assert.equal(read(r, "restore.ts"), edited);
       assert.equal(execFileSync("git", ["show", ":restore.ts"], { cwd: r, encoding: "utf8" }), edited);

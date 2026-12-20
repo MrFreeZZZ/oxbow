@@ -49,7 +49,7 @@
   import { autoFetchScheduled, repoWorkOnFocus } from "./lib/tabWork";
   import type { OpenFrom, OpenTab } from "./lib/repoTabs";
 
-  let { openedTab, launched, openPath, closeTab, lostTab, tabStrip, showHome, stepRepoTab, jumpRepoTab, folderEditorName, sideHidden = $bindable() }: {
+  let { openedTab, launched, openPath, closeTab, lostTab, tabStrip, showHome, stepRepoTab, jumpRepoTab, folderEditorName, sideHidden: savedSideHidden = $bindable() }: {
     openedTab?: OpenTab;
     launched: boolean;
     openPath?: (path: string, from: OpenFrom) => Promise<void>;
@@ -399,7 +399,33 @@
   let windowWidth = $state(1360);
   /** The sidebar slid in over a narrow window. */
   let sideShown = $state(false);
-  const narrow = $derived(windowWidth < NARROW);
+  // Give the three code columns room without overwriting the shared sidebar preference.
+  const narrow = $derived(windowWidth < (showConflicts ? 1320 : NARROW));
+  let conflictSideHidden = $state<boolean | null>(null);
+  const sideHidden = $derived(showConflicts ? conflictSideHidden ?? savedSideHidden : savedSideHidden);
+  const compactFiles = $derived(windowWidth <= 1160);
+  let filesDocked = $state(true);
+  let filesDrawer = $state(false);
+  let filesToggle = $state<HTMLButtonElement>();
+  const filesVisible = $derived(compactFiles ? filesDrawer : filesDocked);
+  $effect(() => {
+    if (!showConflicts) {
+      filesDocked = true;
+      filesDrawer = false;
+      conflictSideHidden = null;
+      return;
+    }
+    // Resizing dismisses overlays without changing either docked panel's visibility.
+    if (!compactFiles) filesDrawer = false;
+  });
+  function closeFilesDrawer() {
+    filesDrawer = false;
+    filesToggle?.focus({ preventScroll: true });
+  }
+  function toggleConflictFiles() {
+    if (compactFiles) filesDrawer = !filesDrawer;
+    else filesDocked = !filesDocked;
+  }
   $effect(() => {
     if (!narrow) sideShown = false;
   });
@@ -415,8 +441,11 @@
       sideShown = !sideShown;
       return;
     }
-    sideHidden = !sideHidden;
-    api.setSetting(settings.sidebarHidden, sideHidden).catch(() => {});
+    if (showConflicts) conflictSideHidden = !sideHidden;
+    else {
+      savedSideHidden = !savedSideHidden;
+      api.setSetting(settings.sidebarHidden, savedSideHidden).catch(() => {});
+    }
     // The details panel grows or shrinks in step with the sidebar sliding, so the graph doesn't jump.
     sliding = true;
     clearTimeout(slideTimer);
@@ -2912,6 +2941,12 @@
               <span>Operation Log</span>
             </div>
           {:else if view !== "history" || showConflicts}
+            {#if showConflicts}
+              <button class="button small files-toggle" bind:this={filesToggle} aria-expanded={filesVisible}
+                data-tooltip={filesVisible ? "Hide files" : "Show files"} onclick={toggleConflictFiles}>
+                <LucideIcon name="list" size={16}/>Files
+              </button>
+            {/if}
             <WindowTitle title={titleOf(repo, history)} steps={trailPath} onStep={goTo} />
           {/if}
           {#if !tabStrip}
@@ -3170,7 +3205,8 @@
       {/if}
       {#if showConflicts && operation}
         {#key repo.path}
-          <ConflictsView.component bind:this={conflictView} folder={repo.path} {history} op={operation} {colorOf} {version} {run} {refresh} />
+          <ConflictsView.component bind:this={conflictView} {filesVisible} drawer={filesDrawer} closeDrawer={closeFilesDrawer}
+            folder={repo.path} {history} op={operation} {colorOf} {version} {run} {refresh} />
         {/key}
       {:else if view === "file" && nav.file}
         {#key JSON.stringify([repo.path, nav.file.path, nav.file.base])}
@@ -3544,6 +3580,7 @@
   repo={repo?.name ?? ""}
   branch={history?.head.branch ?? operation?.branch ?? null}
   color={headColor}
+  toastBottom={showConflicts ? Math.max(72, (conflictView?.footerHeight() ?? 0) + 16) : 16}
   toastTop={tabStrip ? 92 : mac ? 48 : 52}
   toastInsetLeft={repo && history && !overviewShown && !narrow && !sideHidden ? sidebarWidth : 0}
   toastHeader={toolbarEl ?? null}
@@ -3870,6 +3907,10 @@
   header.has-update .joined.branch {
     min-width: 44px;
   }
+  .files-toggle { gap: 6px; flex: none; }
+  .files-toggle[aria-expanded="true"] { background: var(--field); }
+  header:has(.files-toggle) .lead { flex: 1 1 auto; }
+  .window header:has(.files-toggle) .center { min-width: 0; flex: 0 1 auto; }
   .lead {
     min-width: 0;
   }

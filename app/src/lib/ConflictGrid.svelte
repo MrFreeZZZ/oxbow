@@ -81,6 +81,7 @@
   } = $props();
 
   const actionSize = 18;
+  const finishHeight = 32;
   const gradientId = $props.id();
   const scope = useRepoScope();
   trackDiffBands();
@@ -377,14 +378,12 @@
         return count ? sizes[j][i] || count * lineHeight : 0;
       }),
     );
-    return {
-      ...alignRows(
-        rows.map((row) => row.k !== null),
-        measured,
-        lineHeight,
-      ),
+    return alignRows(
+      rows.map(row => row.k !== null),
       measured,
-    };
+      lineHeight,
+      rows.map(row => row.k !== null && partial(picked[row.k]) ? finishHeight : 0),
+    );
   });
 
   function edit(before: Text, after: Text, changes: ChangeSet) {
@@ -521,7 +520,7 @@
   function keys(e: KeyboardEvent) {
     navigation++;
     if (!scope.isActive() || scope.confirm.request || e.isComposing || !viewport?.getClientRects().length) return;
-    if (preview || listOpen || (e.target as HTMLElement)?.closest(".searchSlot")) return;
+    if (preview || listOpen || (e.target as HTMLElement)?.closest(".searchSlot,[role=menu]")) return;
     if (e.key === "Escape") {
       if (showBase) closePanel();
       else if (selection && !(e.target as Element)?.closest("select,.cm-content")) clearChecks(active);
@@ -588,6 +587,10 @@
     draw();
     return { destroy: () => observer.disconnect() };
   }
+  let barHeight = $state(0);
+  export function footerHeight() {
+    return barHeight;
+  }
 </script>
 
 <svelte:window onkeydowncapture={keys} onpointerdown={() => navigation++} onmousedowncapture={selectBlock} />
@@ -622,7 +625,7 @@
 />
 <div class="body">
   <div class="scroll" bind:this={viewport} onscroll={() => scrollLeft = viewport?.scrollLeft ?? 0} onwheel={() => navigation++}>
-    <div bind:clientWidth={columnsWidth} class="columns diff-indicators">
+    <div bind:clientWidth={columnsWidth} class="columns diff-indicators" style:--finish-height="{finishHeight}px">
       <div class="heads grid">
         {#each [ours, "Result", theirs] as title, k}
           <div
@@ -644,10 +647,10 @@
               <div class="note">
                 {lineCount} {lineCount === 1 ? "line" : "lines"} selected{resultPart.result.length ? " · " + placement : ""}
               </div>
-            {:else if started}<div class="note">In progress · Add more lines or edit Result</div>
+            {:else if started}<div class="note">Add lines or finish below</div>
             {:else if order}<div class="note info">{roles[order === "oursThenTheirs" ? 0 : 1]} <Icon name="arrow-right" size={13}/> {roles[order === "oursThenTheirs" ? 1 : 0]}</div>
             {:else if typeof choice === "object" && choice?.combined}<div class="note">Combined from both sides</div>
-            {:else if !choice && !deleted}<div class="note">Check lines or take a whole block</div>
+            {:else if !choice && !deleted}<div class="note">Select lines or take a block</div>
             {:else}<div class="note">{picked.length - count} of {picked.length} resolved</div>{/if}
           </div>
         {/each}
@@ -769,11 +772,12 @@
                     {#if middle && k !== null && d && !deleted}
                       {#if partial(d) || hasBoth(d)}
                         {@const finish = partial(d)}
-                        {@const label = finish ? "Mark Resolved" : "Swap Order"}
+                        {@const label = finish ? "Mark Block Resolved" : "Swap Order"}
                         <button class="block-action toolbar-control" class:finish class:swap={!finish}
                           data-tooltip={label} aria-label="{label} · Conflict {k + 1}" disabled={busy}
                           onclick={() => resolveBlock(i, k)}>
-                          <Icon name={finish ? "check" : "arrow-left-right"} size={actionSize} />
+                          <Icon name={finish ? "check" : "arrow-left-right"} size={finish ? 15 : actionSize} />
+                          {#if finish}{label}{/if}
                         </button>
                       {/if}
                       {#if selection && active === k && item.result.length}
@@ -853,11 +857,11 @@
     <ConflictMap {marks} {activeRow} {roles} heights={aligned.heights} jump={jumpTo} {move} />
   {/if}
 </div>
-<footer>
+<footer bind:offsetHeight={barHeight}>
   {#if !whole && !review && !deleted}
     <span class="help">
       {#if selection}Use the arrow to add checked lines · Esc to clear
-      {:else if started}Click the checkmark in Result to mark this conflict resolved.
+      {:else if started}Finish with Mark Block Resolved.
       {:else if order}Swap Order reverses the two sides in Result.
       {:else}Shift-click a checkbox to select a range.{/if}
     </span>
@@ -965,6 +969,8 @@
   }
   .scroll {
     overflow: auto;
+    /* A taller Result can introduce a scrollbar. Keep the side buttons under the pointer. */
+    scrollbar-gutter: stable;
     flex: 1;
   }
   .columns {
@@ -1278,6 +1284,28 @@
     min-width: 0;
     cursor: pointer;
   }
+  .cell.middle > .block-action.finish {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    top: auto;
+    bottom: 4px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: max-content;
+    height: calc(var(--finish-height) - 8px);
+    padding: 0 10px;
+    background: var(--win);
+    color: var(--text);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--orange) 44%, transparent);
+    font: 550 12px/1.2 var(--font);
+    white-space: nowrap;
+    border-radius: var(--radius-s);
+  }
+  .cell.middle > .block-action.finish:hover { background: var(--orange-soft); }
+  .cell.middle > .block-action.finish:focus-visible { box-shadow: var(--focus-ring); }
+  .drafting .cell.middle > .range-tools { top: calc((100% - var(--finish-height)) / 2); }
   .range-tools:hover { background: var(--hover-wash); }
   .overlay :is(.toolbar-control, .toggle):is(:focus-visible, .key-focus),
   .range-tools:focus-within {
@@ -1335,7 +1363,7 @@
     place-items: center;
     grid-template-rows: 100%;
     width: 25px;
-    height: calc(var(--code-line) - 2px);
+    height: var(--code-line);
     margin: 0;
     padding: 0;
     border: 0;
@@ -1357,7 +1385,8 @@
     cursor: text;
   }
   .help {
-    margin-right: auto;
+    flex: 1;
+    min-width: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1368,6 +1397,7 @@
     footer { flex-wrap: wrap; padding-block: 6px; gap: 7px; }
     .help { display: none; }
   }
+  @container (max-width: 740px) { footer strong { font-size: 11px; } }
   .head section strong { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .head section > span, .head section :global(svg) { flex: none; white-space: nowrap; }
   .head .note { min-height: 17px; line-height: 17px; }

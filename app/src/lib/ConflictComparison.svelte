@@ -10,7 +10,7 @@
     before?: LineRange | null;
     after?: LineRange | null;
     focus?: { first: number; last: number } | null;
-    lineMarker?: (line: number) => { color: string; title: string } | undefined;
+    lineMarker?: (line: number) => { color: string; title: string; origin: string } | undefined;
     empty?: string;
   } = $props();
 

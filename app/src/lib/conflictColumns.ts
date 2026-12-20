@@ -91,9 +91,11 @@ export function editResult(model: ColumnDoc, state: Snapshot, before: Text, afte
 
 /** Combine adjacent empty segments into one spacer before the next real line.
  * The overlay supplies trailing space when a column ends early. */
-export function alignRows(center: boolean[], sizes: number[][], lineHeight: number) {
-  const heights = center.map((_, i) => Math.max(lineHeight, ...sizes.map((column) => column[i] || 0)));
-  const gaps = sizes.map((column) => {
+export function alignRows(center: boolean[], sizes: number[][], lineHeight: number, resultActions: number[] = []) {
+  // Reserve space under a partial result without adding a line to the document.
+  const measured = sizes.map((column, j) => j === 1 ? column.map((h, i) => h + (resultActions[i] ?? 0)) : column);
+  const heights = center.map((_, i) => Math.max(lineHeight, ...measured.map((column) => column[i] || 0)));
+  const gaps = sizes.map((column, j) => {
     let pending = 0;
     return heights.map((height, i) => {
       const size = column[i] || 0;
@@ -101,14 +103,14 @@ export function alignRows(center: boolean[], sizes: number[][], lineHeight: numb
         pending += height;
         return 0;
       }
-      const extra = height - size;
+      const extra = height - measured[j][i];
       const above = center[i] ? extra / 2 : 0;
       const gap = pending + above;
-      pending = extra - above;
+      pending = height - size - above;
       return gap;
     });
   });
-  return { heights, gaps };
+  return { heights, gaps, measured };
 }
 
 // CodeMirror has no text line for an unresolved gap. Hit-test against the

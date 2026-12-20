@@ -30,13 +30,18 @@
     "&.cm-editor .cm-gutters": { background: "transparent", border: "none" },
     "&.cm-editor .cm-content": { padding: "0", minWidth: "0" },
     "&.cm-editor .cm-line": { padding: "0 10px 0 0", overflowWrap: "anywhere" },
+    "&.cm-editor .conflict-indent": { whiteSpace: "pre" },
     "&.cm-editor .cm-lineNumbers .cm-gutterElement": {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "flex-end",
       width: "var(--gutter)",
       minWidth: "var(--gutter)",
       boxSizing: "border-box",
       padding: "0 calc(var(--diff-gutter-gap) + var(--indicator-width)) 0 0",
     },
   });
+  const indentMark = Decoration.mark({ class: "conflict-indent" });
   class LineTone extends GutterMarker {
     elementClass: string;
     constructor(tone: string) {
@@ -166,8 +171,7 @@
     }
     return heights;
   }
-  // Use the same virtual viewport as the line numbers. Spacer widgets have
-  // no source line and must not contribute to a wrapped line's center.
+  // Match the centered line number, including soft wraps but excluding alignment spacers.
   let positions = $state.raw<Box[]>([]);
   function positionsFor(view: EditorView) {
     const boxes: Box[] = [];
@@ -331,6 +335,10 @@
       const offset = n - 1 - model.starts[i];
       const extra = part.k !== null ? " conflict-source" : "";
       ranges.push(Decoration.line({ class: "diff-grid diff-ink " + diffInkRow(part.tone) + extra }).range(line.from));
+      // WebKit can wrap after the indent alone, leaving an empty first row.
+      // Keep short indents with the code. Deep indents still need to wrap.
+      const indent = /^(?: {1,8}|\t)(?=\S)/.exec(line.text);
+      if (indent) ranges.push(indentMark.range(line.from, line.from + indent[0].length));
       if (part.tone === "added" || part.tone === "removed") numbers.push(gutterTones[part.tone].range(line.from));
       const compared = part.other?.[offset];
       const words = compared === undefined || compared === line.text ? null : wordDiff(compared, line.text)[1];

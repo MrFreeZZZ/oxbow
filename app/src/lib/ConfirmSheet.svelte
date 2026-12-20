@@ -30,6 +30,7 @@
     branch,
     color,
     toastTop = 60,
+    toastBottom = 16,
     toastInsetLeft = 0,
     toastHeader = null,
     toastAnchor = null,
@@ -38,6 +39,7 @@
     branch: string | null;
     color: number;
     toastTop?: number;
+    toastBottom?: number;
     toastInsetLeft?: number;
     toastHeader?: HTMLElement | null;
     toastAnchor?: HTMLElement | null;
@@ -772,6 +774,7 @@
     <div
       bind:this={toastEl}
       class="toast {toast.tone} pos-{toastPosition}"
+      style:--toast-bottom="{toastBottom}px"
       style:--toast-top="{measuredTop ?? toastTop}px"
       style:--toast-inset-left="{toastInsetLeft}px"
       style:--toast-center-x={measuredCenterX === null ? undefined : `${measuredCenterX}px`}
@@ -1448,13 +1451,13 @@
     --tone-soft: var(--toast-info-soft);
   }
   .toast.pos-bottomCenter {
-    bottom: 16px;
+    bottom: var(--toast-bottom);
     left: var(--toast-center-x, calc(50% + var(--toast-inset-left, 0px) / 2));
     transform: translateX(-50%);
     animation-name: toast-in-bottom-center;
   }
   .toast.pos-bottomRight {
-    bottom: 16px;
+    bottom: var(--toast-bottom);
     right: 16px;
     animation-name: toast-in-bottom;
   }

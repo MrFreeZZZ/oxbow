@@ -426,7 +426,7 @@
     alignReplacements?: boolean;
     /** Embedded two-column comparison with its own heading and focused row range. */
     comparison?: { first: number; last: number } | null;
-    lineMarker?: (line: number) => { color: string; title: string } | undefined;
+    lineMarker?: (line: number) => { color: string; title: string; origin: string } | undefined;
     /** Use one full-width column for new and deleted files even in Side by Side. */
     fullWidthOneSided?: boolean;
     /** Wrap, Side by Side, Whole File and Ignore Whitespace on each file's bar; off where
@@ -1275,7 +1275,7 @@
     <button class="no code-line-number opens" tabindex="-1" onclick={() => openFile(diff, destination)} data-tooltip={`${openLabel} at line ${destination}`}>{no}</button>
   {:else}
     {@const mark = no !== null ? lineMarker?.(no) : undefined}
-    <span class="no code-line-number" class:marked={!!mark} style:--origin={mark?.color} data-tooltip={mark?.title}>{no ?? ""}</span>
+    <span class="no code-line-number" class:marked={!!mark} data-origin={mark?.origin} style:--origin={mark?.color} data-tooltip={mark?.title}>{no ?? ""}</span>
   {/if}
 {/snippet}
 

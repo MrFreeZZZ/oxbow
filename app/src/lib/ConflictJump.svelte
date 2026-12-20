@@ -60,7 +60,7 @@
 <div class="position" bind:this={root}>
   <button class="toolbar-control" bind:this={trigger} aria-expanded={open} aria-haspopup="menu" data-tooltip="Jump to Conflict" onclick={toggle}>
     <span aria-live="polite" style:min-width={2 * String(entries.length).length + 3.5 + "ch"}>
-      {active >= 0 && active < entries.length ? active + 1 : "–"} of {entries.length}
+      <span class="which">Conflict&nbsp;</span>{active >= 0 && active < entries.length ? active + 1 : "–"} of {entries.length}
     </span>
     <Icon name="chevron-down" size={13} />
   </button>
@@ -115,4 +115,5 @@
   .jump button:hover, .jump button:focus { background: var(--side-sel); }
   .jump span, small { color: var(--menu-text2); }
   i { width: 7px; height: 7px; border-radius: 50%; }
+  @container (max-width: 675px) { .which { display: none; } }
 </style>

@@ -52,6 +52,7 @@
   const { api, draftSaves, confirm } = scope;
 
   let {
+    filesVisible, drawer, closeDrawer,
     folder,
     history,
     op,
@@ -62,6 +63,9 @@
   }: {
     /** The working folder the screen is for: its draft is saved there whatever the window opens next. */
     folder: string;
+    filesVisible: boolean;
+    drawer: boolean;
+    closeDrawer: () => void;
     history: History;
     op: Operation;
     colorOf: (name: string) => number;
@@ -111,7 +115,7 @@
   let comparing = $state(false);
   /** When the decisions on screen were last saved, or came back from a draft. */
   let draftAt = 0;
-  /** What saving the draft last came to, shown apart from Mark Resolved. */
+  /** What saving the draft last came to, shown apart from Save and Stage. */
   let draftNote = $state<{ kind: "saved"; at: number } | { kind: "failed"; why: string } | null>(null);
   /** The working folder the screen was opened for, read once: `folder` follows the window's
    *  repository, and a save that runs after it opened another must still go to this one. */
@@ -167,7 +171,6 @@
   );
 
   const conflicted = $derived(tree?.conflicted.map((f) => f.path) ?? []);
-  let drawer = $state(false);
   let preview = $state.raw<{ path: string; text: string | null }>();
   let saving = $state(false);
   let nextPath: string | undefined;
@@ -178,7 +181,15 @@
   );
 
   function previewKeys(event: KeyboardEvent) {
-    if (!preview || !scope.isActive() || confirm.request || (event.target as HTMLElement)?.closest("input,textarea,[role=dialog]")) return;
+    if (!scope.isActive() || confirm.request || event.isComposing || event.defaultPrevented) return;
+    if ((event.target as HTMLElement)?.closest("input,textarea,[role=dialog],[role=menu]")) return;
+    if (drawer && event.key === "Escape") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closeDrawer();
+      return;
+    }
+    if (!preview) return;
     if (pressed("undo", event) || pressed("redo", event) || saveResolution(event)) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -186,7 +197,7 @@
   }
 
   async function selectFile(path: string) {
-    drawer = false;
+    if (drawer) closeDrawer();
     if (conflicted.includes(path)) return open(path);
     flushEditors();
     writeResult();
@@ -547,7 +558,7 @@
   }
 
   export function focusFind() {
-    drawer = false;
+    if (drawer) closeDrawer();
     if (!reviewing) grid?.focusFind();
   }
 
@@ -879,14 +890,14 @@
     }
     const name = splitPath(current).name;
     const request = {
-      title: `Mark ${name} as resolved?`,
+      title: `Save and stage ${name}?`,
       icon: "stage",
-      button: "Mark Resolved",
+      button: "Save and Stage",
       status: `Resolving ${name}…`,
       done: `${name} is resolved.`,
     } as const;
     if (asText?.text === file.worktree && !stray) {
-      markWorking();
+      markWorking(true);
       return;
     }
     if (asText) {
@@ -939,14 +950,14 @@
   }
 
   /** Git stages an external result verbatim, including binary files and deletions. */
-  function markWorking() {
+  function markWorking(fromEditor = false) {
     if (!current || !file || file.link || waiting) return;
     const name = splitPath(current).name;
     void save({
-      title: `Mark ${name} as resolved?`,
+      title: fromEditor ? `Save and stage ${name}?` : `Mark ${name} as resolved?`,
       body: ["Review the working result of ", { code: current }, ". Git stages the current file or its deletion without rewriting it. The absence of conflict markers does not prove the result is correct."],
       icon: "stage",
-      button: "Mark Resolved",
+      button: fromEditor ? "Save and Stage" : "Mark Resolved",
       status: `Resolving ${name}…`,
       done: `${name} is resolved.`,
       action: { kind: "resolveWorking", path: current, stages: file.stages },
@@ -1058,6 +1069,9 @@
   let reviewKey = $state("");
   let reviewPanel = $state<ReturnType<typeof ConflictReview>>();
   let reviewButton = $state<HTMLButtonElement>();
+  export function footerHeight() {
+    return (reviewing ? reviewPanel : grid)?.footerHeight() ?? 0;
+  }
   const reviewing = $derived(!!reviewKey && reviewKey === syntaxKey && !wholeOnly);
   const reviewData = $derived(reviewing && file && rows
     ? reviewDraft(rows, { choices: picked, edits: asText?.edits ?? {} }, sides, file, asText?.text, !gridReady)
@@ -1098,7 +1112,7 @@
     <div class="version">
       {#if side === "result"}
         <span>{wholeOnly}</span>
-        {#if !file.link}<button class="button small" disabled={saving || !!waiting} onclick={markWorking}>Mark Working File Resolved</button>{/if}
+        {#if !file.link}<button class="button small" disabled={saving || !!waiting} onclick={() => markWorking()}>Mark Working File Resolved</button>{/if}
       {:else}
         <button class="button small" disabled={saving || !!waiting} onclick={() => takeFile(side)}>
           {file[side] ? "Use " + labelOf(side) + "’s Version" : "Delete File"}
@@ -1110,8 +1124,8 @@
 
 <svelte:window onkeydowncapture={previewKeys}/>
 <div class="conflicts">
-  {#if drawer}<button class="shade" aria-label="Close files" onclick={()=>drawer=false}></button>{/if}
-  <aside class="files" class:drawer aria-label="Conflicted files">
+  {#if drawer}<button class="shade" aria-label="Close files" onclick={closeDrawer}></button>{/if}
+  <aside class="files" class:drawer class:hidden={!filesVisible} aria-label="Conflicted files">
     <div class="ghead">
       <span>Conflicts</span>
       {#if step}<span class="count">{resolved.length} of {seen.length} {seen.length === 1 ? "file" : "files"} resolved</span>{/if}
@@ -1151,7 +1165,6 @@
   </aside>
 
   <div class="work" style:--digits={digits}>
-    <button class="button small mobile" onclick={()=>drawer=!drawer}>Files</button>
     {#if error}
       <p class="empty error">{error}</p>
     {:else if !step}
@@ -1233,17 +1246,13 @@
 </div>
 
 <style>
-  .mobile {display:none}
   .staged {overflow:auto;white-space:pre-wrap;font:var(--code-size)/var(--code-line) var(--code-font);padding:12px}
-  @media(max-width:1120px){
-    .conflicts {position:relative}
-    .mobile {display:flex;align-self:start}
-    .conflicts .files {display:none}
-    .conflicts .files.drawer {display:flex;position:absolute;inset:0 auto 0 0;z-index:6;box-shadow:var(--shadow-pop)}
-    .shade {position:absolute;inset:0;background:var(--dim);z-index:5;border:0}
-  }
+  .files.hidden { display: none; }
+  .files.drawer { position: absolute; inset: 0 auto 0 0; z-index: 6; box-shadow: var(--shadow-pop); }
+  .shade { position: absolute; inset: 0; background: var(--dim); z-index: 5; border: 0; }
   /* No cards: the files on the graph's paper, the two sides and the result parted by hairlines. */
   .conflicts {
+    position: relative;
     flex-grow: 1;
     display: flex;
     min-height: 0;

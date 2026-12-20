@@ -66,7 +66,7 @@
 
   function lineMarker(n: number) {
     const kind = sources[n - 1];
-    if (kind) return { color: tones[kind], title: "Line " + n + " · " + labels[kind] };
+    if (kind) return { origin: kind, color: tones[kind], title: "Line " + n + " · " + labels[kind] };
   }
 
   export function move(by: 1 | -1) {
@@ -98,6 +98,10 @@
     if (e.key === "Escape") back();
     else if (save && canStage && !e.repeat) stage();
   }
+  let barHeight = $state(0);
+  export function footerHeight() {
+    return barHeight;
+  }
 </script>
 
 <svelte:window onkeydowncapture={keys} />
@@ -106,7 +110,7 @@
     <div class="identity">
       <Icon name="file-diff" size={18}/><strong>Review Result</strong>
       <span class="rule"></span>
-      <span class="filename"><HistoryIcon {path}/><PathName {path} nameFirst strong/></span>
+      <span class="filename" data-tooltip={path}><HistoryIcon {path}/><PathName {path} nameFirst strong/></span>
     </div>
     <div class="segmented" role="radiogroup" aria-label="Compare Result with" bind:this={controls}>
       {#each versions as version}
@@ -147,12 +151,12 @@
   {:else}
     <p role="status" class:warning={!!error}>{error || "Comparing files…"}</p>
   {/if}
-  <footer>
+  <footer bind:offsetHeight={barHeight}>
     {#if origins.length}
       <div class="legend">
         <span>Line origins</span>
         {#each origins as kind}
-          <span><i style:background={tones[kind]}></i>{labels[kind]}</span>
+          <span><i data-origin={kind} style:background={tones[kind]}></i>{labels[kind]}</span>
         {/each}
       </div>
     {/if}
@@ -223,14 +227,46 @@
   .legend { font-size: 12px; gap: 14px; color: var(--text2); flex-wrap: wrap; }
   .legend span { gap: 5px; }
   i { height: 13px; width: 4px; border-radius: 2px; }
+  /* Match the legend to each marker without relying on branch names or colour alone. */
+  .review :global(.no.marked::before) {
+    top: calc(var(--code-line) / 2);
+    left: 8px;
+    bottom: auto;
+    height: 13px;
+    transform: translate(-50%, -50%);
+  }
+  .review :global(.no[data-origin="theirs"]::before), i[data-origin="theirs"] {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+  }
+  .review :global(.no[data-origin="manual"]::before), i[data-origin="manual"] {
+    width: 8px;
+    height: 8px;
+    clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+  }
+  .review :global(.no[data-origin="base"]::before), i[data-origin="base"] { width: 7px; height: 3px; }
+  .review :global(.no[data-origin="both"]::before), i[data-origin="both"] {
+    width: 7px;
+    height: 12px;
+    clip-path: polygon(0 0, 100% 0, 100% 42%, 0 42%, 0 58%, 100% 58%, 100% 100%, 0 100%);
+  }
+  .review :global(.no[data-origin="pending"]::before), i[data-origin="pending"] {
+    width: 8px;
+    height: 8px;
+    clip-path: polygon(50% 0, 100% 100%, 0 100%);
+  }
   .actions { gap: 9px; }
   .button { gap: 6px; white-space: nowrap; }
   .button.primary { --theme-button-bg: var(--green); --theme-button-fg: var(--win); }
   p { margin: auto; padding: 16px; overflow-wrap: anywhere; }
   @container (max-width: 940px) {
-    .identity .filename, .identity .rule, .head .state { display: none; }
+    .filename :global(.dir), .head .state { display: none; }
     .segmented > button { min-width: auto; padding: 0 11px; }
     .actions { margin-left: auto; }
+  }
+  @container (720px < width <= 795px) or (max-width: 470px) {
+    .identity > strong, .identity > .rule, .identity > :global(svg) { display: none; }
   }
   @container (max-width: 720px) {
     header { grid-template-columns: 1fr auto; gap: 8px; }

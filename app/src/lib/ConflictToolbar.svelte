@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import Menu, { type MenuEntry } from "./Menu.svelte";
   import ConflictJump from "./ConflictJump.svelte";
   import { mac, withKeys } from "./keys";
   import { combo } from "./shortcuts";
@@ -88,6 +89,33 @@
     const line = numbers[active];
     return line ? { line: Math.min(line, lineCount), query: "", matchCase: true } : null;
   });
+
+  let bulkButton = $state<HTMLButtonElement>();
+  let bulk = $state<{ x: number; y: number } | null>(null);
+  // An in-progress block counts as unresolved but apply() preserves it.
+  const eligible = $derived(picked.filter(d => d === null).length);
+  const caption = $derived((eligible === count ? "All unresolved" : "Untouched blocks") + " (" + eligible + ")");
+  const actionText = $derived("Apply to " + eligible + (eligible === 1 ? " conflict" : " conflicts") + " in this file");
+  const entries = $derived.by(() => {
+    const items: MenuEntry[] = [
+      { kind: "header", label: actionText },
+      { kind: "item", label: "Take " + roles[0], detail: ours, icon: "arrow-right", run: () => apply("ours") },
+      { kind: "item", label: "Take Both", detail: ours + " first", icon: "git-merge", run: () => apply("both") },
+      { kind: "item", label: "Take " + roles[1], detail: theirs, icon: "arrow-left", run: () => apply("theirs") },
+    ];
+    if (eligible < count) items.push({ kind: "note", label: "Blocks in progress stay unchanged." });
+    return items;
+  });
+
+  function openBulk() {
+    const box = bulkButton?.getBoundingClientRect();
+    if (box) bulk = { x: box.left, y: box.bottom + 4 };
+  }
+
+  function closeBulk() {
+    bulk = null;
+    if (document.hasFocus()) bulkButton?.focus({ preventScroll: true });
+  }
 </script>
 
 <nav aria-label="File conflicts" style:--center={center ? center + "px" : "50%"}>
@@ -133,29 +161,14 @@
             </button>
           {/each}
         {:else}
-          <button
-            class="toolbar-control"
-            data-tooltip="Take {ours} for Unresolved Conflicts"
-            aria-label="Take Current"
-            disabled={!picked.includes(null)}
-            onclick={() => apply("ours")}><Icon name="arrow-right" size={18} /></button
-          >
-          <button
-            class="toolbar-control"
-            aria-label="Take Both"
-            data-tooltip="Take Both for Unresolved Conflicts ({ours} first)"
-            disabled={!picked.includes(null)}
-            onclick={() => apply("both")}
-          >
-            <span class="pair"><Icon name="arrow-right" size={18} /><Icon name="arrow-left" size={18} /></span>
+          <button class="button small bulk" bind:this={bulkButton} aria-expanded={!!bulk} aria-haspopup="menu"
+            disabled={!eligible || busy} data-tooltip={actionText} onclick={() => bulk ? closeBulk() : openBulk()}
+            onkeydown={e => { if (e.key === "ArrowDown") { e.preventDefault(); openBulk(); } }}>
+            {caption}<Icon name="chevron-down" size={14}/>
           </button>
-          <button
-            class="toolbar-control"
-            data-tooltip="Take {theirs} for Unresolved Conflicts"
-            aria-label="Take Incoming"
-            disabled={!picked.includes(null)}
-            onclick={() => apply("theirs")}><Icon name="arrow-left" size={18} /></button
-          >
+          {#if bulk}
+            <Menu {...bulk} anchored label={caption} {entries} onClose={closeBulk} />
+          {/if}
         {/if}
         <span class="divider"></span>
         <button class="toolbar-control" aria-label="Undo" data-tooltip="Undo" disabled={!past} onclick={() => undo(false)}><Icon name="undo-2" size={18} /></button>
@@ -215,14 +228,14 @@
   .flip {
     transform: scaleX(-1);
   }
-  .pair :global(svg + svg) {
-    margin-left: -2px;
+  .bulk {
+    gap: 6px;
+    height: 26px;
+    padding-inline: 10px;
+    white-space: nowrap;
+    font-size: 12px;
   }
-  .actions .pair {
-    display: flex;
-    align-items: center;
-    gap: 0;
-  }
+  .bulk[aria-expanded="true"] { background: var(--field); }
   nav {
     display: grid;
     align-items: center;
@@ -259,7 +272,7 @@
   .actions {
     grid-area: 1 / 1 / 2 / -1;
     justify-self: center;
-    --button-center: clamp(228px, var(--center), 100% + 20px - 228px);
+    --button-center: clamp(275px, var(--center), 100% + 20px - 275px);
     margin-right: calc(100% + 20px - 2 * var(--button-center));
     gap: 0;
     --toolbar-control-height: 28px;
@@ -289,12 +302,12 @@
   }
 
   @container (max-width: 1540px) {
-    nav { grid-template-columns: minmax(0, calc(var(--center) - 465px)) auto 1fr auto; }
+    nav { grid-template-columns: minmax(0, calc(var(--center) - 485px)) auto 1fr auto; }
     nav > strong { max-width: 100%; }
     .counts { grid-area: 1 / 2; }
     .searchSlot { grid-area: 1 / 4; }
   }
-  @container (max-width: 1130px) {
+  @container (max-width: 1340px) {
     nav {
       height: auto;
       grid-template-columns: minmax(0, 1fr) auto auto;
@@ -308,9 +321,13 @@
     .searchSlot { grid-area: 2 / 1 / 3 / -1; justify-self: center; }
     .actions {
       grid-row: 3;
-      --button-center: clamp(198px, var(--center), 100% + 20px - 198px);
+      --button-center: 50%;
     }
     .actions .toolbar-control { padding-inline: 5px; }
     .divider { margin-inline: 3px; }
+  }
+  @container (max-width: 560px) {
+    .actions { flex-wrap: wrap; justify-content: center; margin-right: 0; }
+    .actions .toolbar-control { padding-inline: 3px; }
   }
 </style>

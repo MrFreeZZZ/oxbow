@@ -143,7 +143,8 @@ On Windows and Linux, press **F10** or click **⋮** beside **Settings** to open
 
 - Clone or initialize a repository, publish it on GitHub or GitLab, and fetch, pull or push. Create worktrees and open them in separate windows. Create, delete and push tags.
 - Merge, rebase, cherry-pick or revert. If Git stops for conflicts, resolve them in the three-way editor or abort the operation. Click the conflict counter to revisit a decision, or use **Search file** to find text in one column or all three. Open **Base** to compare either side with the common ancestor. Inspect **History** or **Blame** for the selected lines, or choose **Use Base** to restore those lines in Result.
-  - Check individual lines and use the side arrow to add them to Result. Click the checkmark in that block to finish. If you take both sides in full, **Swap Order** reverses them.
+  - Check individual lines and use the side arrow to add them to Result. Click **Mark Block Resolved** below the code to finish that block. If you take both sides in full, **Swap Order** reverses them.
+  - Use **All unresolved** to apply a choice across the file. If you have started a block, the menu reads **Untouched blocks** and skips your partial selection. The number shows how many blocks the choice affects.
   - For independent edits on the same line, click **Combine changes** beside **CONFLICT** to preview the merged line before applying it.
   - Open **Review Result** to compare the live draft with either side or the common ancestor. Follow the line markers to check where changes came from, then return to the editor or choose **Save and Stage**.
 - Right-click a commit and choose **Patches → Save as Patch…**. To export a series, select the first commit and right-click the last one on the same line of history. The **Patches** menu shows the commit count and both endpoints. **Apply Patches…** imports a series as commits or applies a plain diff to the working copy.

@@ -1111,7 +1111,7 @@ export const savedFilesScenario = ({ conflictFiles, openConflict, eventually }) 
         // Keep the side choice and resolution together across WebView focus changes.
         (await page.until(() => document.querySelector(".conflicts .take.right"), "the feature side")).click();
         await page.until(() => page.button("Save and Stage")?.disabled === false, "the selected side");
-        await page.act("Save and Stage", "Mark Resolved");
+        await page.act("Save and Stage");
       });
       await eventually(() => git(dir, "ls-files", "-u", "--", "a.txt") === "", "the first resolution");
       write(dir, "src/копия 1.txt", "new working copy\n");
