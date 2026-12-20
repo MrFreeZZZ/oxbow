@@ -14,6 +14,8 @@
 //!   point. Only the trunk moves out of its way, into the column that line had, and curves back
 //!   at the fork point; every other line keeps its column and color.
 
+use std::collections::BTreeSet;
+
 use serde::Serialize;
 
 /// Index of a commit in the display order.
@@ -300,6 +302,8 @@ pub fn layout(commits: &[GraphCommit], focus: Option<RowIndex>) -> Graph {
 struct Plan {
     /// Rows drawn in column 0: the focused line and the uncommitted changes on top of it.
     left: Vec<bool>,
+    /// Rows where the same branch continues in a different column in the plain layout.
+    rejoins: BTreeSet<RowIndex>,
     /// Column 0 belongs to the focused line rather than the trunk, until `until`.
     focused: bool,
     /// Column of the trunk while column 0 is the focused line's.
@@ -312,6 +316,7 @@ impl Plan {
     fn plain(len: usize) -> Plan {
         Plan {
             left: vec![false; len],
+            rejoins: BTreeSet::new(),
             focused: false,
             trunk_column: 0,
             until: None,
@@ -337,13 +342,25 @@ impl Plan {
             }
         } else {
             let column = usize::from(plain[head].column);
+            // Reserve one column for the trunk throughout. The merge connection can then
+            // pass on its right without pulling the trunk sideways at the published tip.
+            let mut trunk_column = column;
             plan.focused = true;
             plan.left[head] = true;
             // Down to the commit the line forks from.
             let mut row = head;
             plan.until = loop {
                 match first_parent(row) {
-                    Some(p) if usize::from(plain[p].column) == column && !commits[p].trunk && !commits[p].side => {
+                    Some(p) if !commits[p].trunk && !commits[p].side => {
+                        // A merge can already occupy the published part of this same branch.
+                        // Its local commits then arrive in a different column, even without a fork.
+                        if plain[p].column != plain[row].column {
+                            if plain[row].branch.is_none() || plain[row].branch != plain[p].branch {
+                                break Some(p);
+                            }
+                            plan.rejoins.insert(p);
+                            trunk_column = trunk_column.min(usize::from(plain[p].column));
+                        }
                         plan.left[p] = true;
                         row = p;
                     }
@@ -360,7 +377,7 @@ impl Plan {
                 top = child;
             }
             let trunk_above = commits[..plan.until.unwrap_or(commits.len())].iter().any(|c| c.trunk);
-            plan.trunk_column = if trunk_above { column } else { 0 };
+            plan.trunk_column = if trunk_above { trunk_column } else { 0 };
         }
         if let Some(wip) = (0..top).find(|&r| commits[r].worktree && first_parent(r) == Some(top)) {
             plan.left[wip] = true;
@@ -449,7 +466,9 @@ fn place(commits: &[GraphCommit], plan: &Plan) -> Vec<RowLayout> {
         for &col in &waiting {
             let lane = lanes[col].take().expect("waiting lane exists");
             // The trunk can change columns and still continue through this commit.
-            let ends = lane.color != color || (col != column && !lane.trunk);
+            // Keep the junction marker when checkout straightens the local line.
+            let ends =
+                lane.color != color || (col != column && !lane.trunk) || (col == 0 && plan.rejoins.contains(&row));
             if lane.first_parent && !lane.side && ends && !fork_colors.contains(&lane.color) {
                 fork_colors.push(lane.color);
             }
@@ -960,6 +979,53 @@ mod tests {
         let columns: Vec<u16> = graph.rows.iter().map(|r| r.column).collect();
         assert_eq!(columns, [0, 0, 1, 0]);
         assert!(graph.lead_ins.is_empty());
+    }
+
+    #[test]
+    fn checkout_follows_the_published_line_through_a_release_merge() {
+        // main merged origin/preview (2). Local preview (1) is one commit ahead.
+        let mut release = commit(&[3, 2], true);
+        release.merged_name = Some("preview".into());
+        let mut local = named(commit(&[2], false), "preview");
+        local.unpushed = true;
+        let mut earlier = commit(&[5, 4], true);
+        earlier.merged_name = Some("preview".into());
+        let commits = [
+            release,
+            local,
+            named(commit(&[4], false), "preview"),
+            earlier,
+            commit(&[5], false),
+            commit(&[], true),
+        ];
+        let columns = |g: &Graph| g.rows.iter().map(|r| r.column).collect::<Vec<_>>();
+        assert_eq!(columns(&layout(&commits, Some(0))), [0, 2, 1, 0, 1, 0]);
+        let graph = layout(&commits, Some(1));
+        assert_eq!(columns(&graph), [1, 0, 0, 1, 0, 0]);
+        let rows = &graph.rows;
+        let color = color_for_name("preview");
+        // The merge goes around the local tip on the right, leaving both branches straight.
+        assert!(
+            rows[..4]
+                .iter()
+                .all(|row| row.segments.contains(&straight(1, TRUNK_COLOR)))
+        );
+        assert!(rows[0].segments.contains(&curve(1, 2, color)));
+        assert!(rows[1].segments.contains(&Segment {
+            dashed: true,
+            ..straight(0, color)
+        }));
+        assert!(rows[1].segments.contains(&curve(2, 0, color)));
+        assert_eq!(rows[2].fork_colors, [color]);
+        assert!(rows[2].segments.contains(&straight(0, color)));
+        assert!(rows[3].segments.contains(&straight(0, color)));
+        assert!(rows[4].segments.contains(&curve(1, 0, TRUNK_COLOR)));
+        // The worktree row occupies the first free lane in the plain layout.
+        let wip = layout(&with_wip(&commits, 1, None), Some(2));
+        assert_eq!(columns(&wip), [0, 1, 0, 0, 1, 0, 0]);
+        assert_eq!(wip.rows[0].color, color);
+        assert!(wip.rows[1].segments.contains(&curve(1, 2, color)));
+        assert!(wip.rows[2].segments.contains(&curve(2, 0, color)));
     }
 
     #[test]
