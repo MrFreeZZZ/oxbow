@@ -155,6 +155,16 @@ assert.equal(await prefs.reset(editorButtonKey), true);
 assert.equal(prefs.get(editorButtonKey), false);
 assert.equal(Object.hasOwn(stored, editorButtonKey), false);
 
+const indicatorsKey = "oxbow.diff.renderIndicators";
+assert.equal(defaults[indicatorsKey], true);
+assert.equal(await prefs.set(indicatorsKey, false), true);
+assert.equal(stored[indicatorsKey], false);
+await reopenedWindow.reload();
+assert.equal(reopenedWindow.get(indicatorsKey), false);
+assert.equal(await prefs.reset(indicatorsKey), true);
+assert.equal(prefs.get(indicatorsKey), true);
+assert.equal(Object.hasOwn(stored, indicatorsKey), false);
+
 const boldDiffNamesKey = "oxbow.diff.boldFileNames";
 assert.equal(defaults[boldDiffNamesKey], true);
 assert.equal(prefs.get(boldDiffNamesKey), true);
@@ -250,16 +260,6 @@ runtime.flush();
 assert.equal(reads, 2);
 assert.equal(folds, 2);
 
-// Selecting a file during the save should still use the currently applied mode.
-const release = Promise.withResolvers<void>();
-saving = release.promise;
-const save = prefs.set("oxbow.diff.ignoreWhitespace", true);
-runtime.flush();
-assert.equal(prefs.get("oxbow.diff.ignoreWhitespace"), false);
-release.resolve();
-assert.equal(await save, true);
-runtime.flush();
-assert.equal(prefs.get("oxbow.diff.ignoreWhitespace"), true);
 stop();
 
 assert.equal(prefs.repositoryTabTag("/repo"), null);
@@ -541,6 +541,8 @@ assert.equal(realProblemOf(hintsKey, "hold"), null);
 assert.equal(realProblemOf(hintsKey, "compact"), null);
 assert.match(realProblemOf(hintsKey, "always") ?? "", /Expected one of/);
 
+assert.equal(Object.hasOwn(defaults, "oxbow.diff.ignoreWhitespace"), false);
+assert.equal(realProblemOf("oxbow.diff.ignoreWhitespace", true), null);
 assert.equal(Object.hasOwn(defaults, "oxbow.diff.panes"), false);
 assert.equal(realProblemOf("oxbow.diff.panes", { fileListHidden: true, diffHidden: true }), null);
 
@@ -558,6 +560,8 @@ assert.equal(realProblemOf("oxbow.notifications.style", "smoky"), null);
 assert.match(realProblemOf("oxbow.notifications.style", "neon") ?? "", /Expected one of/);
 assert.match(realProblemOf("oxbow.notifications.style", null) ?? "", /Expected a string/);
 
+assert.equal(realProblemOf(indicatorsKey, false), null);
+assert.match(realProblemOf(indicatorsKey, "false") ?? "", /Expected true or false/);
 assert.equal(realProblemOf("oxbow.diff.boldFileNames", false), null);
 assert.match(realProblemOf("oxbow.diff.boldFileNames", "yes") ?? "", /Expected true or false/);
 

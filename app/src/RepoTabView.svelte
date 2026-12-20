@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { prefs } from "./lib/prefs.svelte";
+  import { syncTabFilters } from "./lib/textFilters";
   import App from "./App.svelte";
   import { onMount, untrack, type ComponentProps } from "svelte";
   import WordPopover from "./lib/WordPopover.svelte";
@@ -27,6 +29,17 @@
   let mounted = true;
   const scope = createRepoScope(untrack(() => tab?.id ?? null), () => mounted && active && !blocked);
   provideRepoScope(scope);
+
+  // Snapshot defaults once per tab, even if Settings loads after the tab mounts.
+  let initialized = false;
+  $effect.pre(() => {
+    if (!prefs.loaded) return;
+    const rules = prefs.get("oxbow.diff.textFilters");
+    untrack(() => {
+      syncTabFilters(scope.textSelection, rules, initialized ? undefined : prefs.get("oxbow.diff.defaultTextFilters"));
+      initialized = true;
+    });
+  });
 
   // A close confirmation can temporarily block every tab without hiding this one.
   $effect.pre(() => {

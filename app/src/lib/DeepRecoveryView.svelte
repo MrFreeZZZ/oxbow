@@ -324,7 +324,7 @@
           <span>UTF-8</span>
           <label><CheckboxMark on={wrap}><input type="checkbox" bind:checked={wrap} /></CheckboxMark> Wrap Lines</label>
           {@const label = zoomed ? "Exit expanded view" : "Expand preview"}
-          <button class="toolbar-control" title={label} aria-label={label} onclick={() => zoomed = !zoomed}>
+          <button class="toolbar-control" data-tooltip={label} aria-label={label} onclick={() => zoomed = !zoomed}>
             <LucideIcon name={zoomed ? "minimize-2" : "maximize-2"} size={16} />
           </button>
         {/if}
@@ -360,9 +360,9 @@
     {#snippet cell(entry, column)}
       {#if column === "id"}
         <LucideIcon name={icons[category]} size={16} />
-        <span class="mono" title={entry.id}>{entry.id.slice(0, 12)}</span>
+        <span class="mono" data-tooltip={entry.id}>{entry.id.slice(0, 12)}</span>
       {:else if column === "summary"}
-        <span class="truncate" title={entry.summary}>{entry.summary}</span>
+        <span class="truncate" data-tooltip={entry.summary}>{entry.summary}</span>
       {:else if column === "date"}
         <span class="truncate">{new Date(entry.time * 1000).toLocaleString()}</span>
       {/if}

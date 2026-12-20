@@ -100,6 +100,40 @@ fn bare_host(host: &str) -> &str {
     host.split(':').next().unwrap_or(host)
 }
 
+/// Keep the path for GitLab installations mounted below the server root. Never pass
+/// user info or query parameters to account lookup or the credential helper.
+pub(crate) fn web_remote(remote: &str) -> Option<String> {
+    let url = url::Url::parse(remote).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || remote.contains('\\') {
+        return None;
+    }
+    let path = url.path().trim_end_matches('/');
+    Some(format!("{}{path}", url.origin().ascii_serialization()))
+}
+
+impl Server {
+    /// The project below this server's root, shared by discovery and Git authentication.
+    pub fn project_path<'a>(&self, remote: &'a str) -> Option<&'a str> {
+        let path = remote.strip_prefix(&self.web)?.strip_prefix('/')?;
+        let path = path.strip_suffix(".git").unwrap_or(path);
+        (path.contains('/') && path.split('/').all(|segment| !segment.is_empty())).then_some(path)
+    }
+}
+
+fn signed_project<'a>(remote: &str, servers: &'a [Server]) -> Option<(&'a Server, String)> {
+    if remote.starts_with("https://") || remote.starts_with("http://") {
+        let remote = web_remote(remote)?;
+        return servers
+            .iter()
+            .find_map(|server| server.project_path(&remote).map(|path| (server, path.to_owned())));
+    }
+    let (host, path) = project_url(remote)?;
+    // An SSH port does not identify the web server. Do not silently choose between accounts.
+    let mut matching = servers.iter().filter(|s| bare_host(&s.host) == bare_host(&host));
+    let server = matching.next()?;
+    matching.next().is_none().then_some((server, path))
+}
+
 fn named_gitlab(host: &str) -> bool {
     bare_host(host)
         .split('.')
@@ -139,11 +173,9 @@ impl Repo {
         let mut projects: Vec<GitLabProject> = remotes
             .iter()
             .filter_map(|r| {
-                let known = [&r.push_url, &r.fetch_url].into_iter().find_map(|url| {
-                    let (host, path) = project_url(url)?;
-                    let server = signed_in.iter().find(|s| bare_host(&s.host) == bare_host(&host))?;
-                    Some((server, path))
-                });
+                let known = [&r.push_url, &r.fetch_url]
+                    .into_iter()
+                    .find_map(|url| signed_project(url, signed_in));
                 if let Some((server, path)) = known {
                     return Some(GitLabProject {
                         remote: r.name.clone(),
@@ -156,6 +188,16 @@ impl Repo {
                 // An address over ssh has the ssh port, never the page's; one over plain http
                 // has its pages there too.
                 let web = [&r.push_url, &r.fetch_url].into_iter().find(|u| u.starts_with("http"));
+                if web.is_none()
+                    && signed_in
+                        .iter()
+                        .filter(|s| bare_host(&s.host) == bare_host(&host))
+                        .count()
+                        > 1
+                {
+                    // There is no unambiguous HTTPS origin for this SSH remote.
+                    return None;
+                }
                 let page = if web.is_some() {
                     host.clone()
                 } else {
@@ -204,6 +246,22 @@ impl Repo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_web_project_requires_the_same_port_and_prefix() {
+        let servers = [Server {
+            host: "git.example:8443".into(),
+            web: "https://git.example:8443/gitlab".into(),
+        }];
+        assert!(signed_project("https://git.example:9443/gitlab/team/app", &servers).is_none());
+        assert!(signed_project("https://git.example:8443/other/app", &servers).is_none());
+        assert_eq!(
+            signed_project("https://git.example:8443/gitlab/team/sub/app.git", &servers)
+                .unwrap()
+                .1,
+            "team/sub/app"
+        );
+    }
 
     #[test]
     fn gitlab_addresses_in_every_form() {

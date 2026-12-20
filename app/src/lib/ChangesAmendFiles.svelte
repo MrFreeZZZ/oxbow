@@ -14,10 +14,10 @@
   import { historyFileKey, registerHistoryFiles, revealHistoryFile, type HistoryFilesViewport } from "./historyFiles";
   import { listView } from "./listView.svelte";
 
-  let { files, total, opened, expanded = true, onToggle, onOpen, onKeyDown, onKeyUp, view,
+  let { files, source, total, opened, expanded = true, onToggle, onOpen, onKeyDown, onKeyUp, view,
     filter, onFilter, outerMatch, color, strong = false }: {
     view: HistoryFilesViewport; strong?: boolean;
-    files: FileChange[]; total: number; opened: string | null;
+    files: FileChange[]; source?: FileChange[]; total: number; opened: string | null;
     filter: FileFilterState; onFilter?: (state: FileFilterState) => void;
     outerMatch?: (file: FileChange) => boolean; color?: number;
     expanded?: boolean; onToggle?: () => void;
@@ -80,12 +80,12 @@
 <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
 <div bind:this={root} use:registerHistoryFiles={view} onkeydown={onToggle ? (event) => moveHistoryFileFocus(event, view) : undefined}>
   {#if onToggle && onFilter}
-    <FileList variant="amend" {total} {filter} {onFilter} {color} collapsed={!expanded}>
+    <FileList variant="amend" {source} partial="Binary counts may be incomplete." noMatches={!files.length} {total} {filter} {onFilter} {color} collapsed={!expanded}>
       {#snippet header(controls)}
         <div class="heading">
-          <button class="button mini text disclosure" type="button" aria-expanded={expanded} disabled={!total} title={help} onclick={onToggle}>
+          <button class="button mini text disclosure" type="button" aria-expanded={expanded} disabled={!total} data-tooltip={help} onclick={onToggle}>
             <svg class="icon" class:shut={!expanded} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M4.5 5.75h7L8 10.25Z" /></svg>
-            From last commit <span>{total.toLocaleString()}</span>
+            From last commit <span>{outerMatch || fileFilterActive(filter) ? files.length + " of " : ""}{total.toLocaleString()}</span>
           </button>
           {@render controls()}
         </div>
@@ -93,7 +93,7 @@
       {@render entries()}
     </FileList>
   {:else}
-    <div class="from-last" title={help}>
+    <div class="from-last" data-tooltip={help}>
       <span class="grow">From last commit</span><span>{total}</span>
     </div>
     {@render entries()}

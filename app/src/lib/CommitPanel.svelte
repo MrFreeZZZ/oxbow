@@ -6,21 +6,23 @@
   import { diffScroll } from "./diffScroll";
   import FileList from "./FileList.svelte";
   import FileListRow from "./FileListRow.svelte";
-  import { compileFileFilter, fileFilterActive, type FileFilterState } from "./fileFilter";
+  import { compileFileFilter, fileFilterActive, hasFileFilter, optionCount, type FileFilterState } from "./fileFilter";
   import { tick, untrack, type Snippet } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { stopped } from "./api";
   import { diffSettings, wholeByDefault } from "./prefs.svelte";
   import type { CommitDetail, DiffPage, FileChange, FileDiff, HistoryRow } from "./types";
-  import { fullDate, initials, relativeTime, lane, person, plate, shortId, tint, fileDeletionWidth } from "./format";
+  import { commitTimeTooltip, fullDate, initials, lane, person, plate, shortId, tint, fileDeletionWidth } from "./format";
   import { fileTabs, tabStepper } from "./tabs";
   import { activateFile, focusFileRow, moveHistoryFileFocus, plainEnter } from "./diffFileNavigation";
   import { fileListViewport } from "./fileListViewport.svelte";
+  import TextFilterNotice from "./TextFilterNotice.svelte";
   import DiffView from "./DiffView.svelte";
   import DiffSectionHeading from "./DiffSectionHeading.svelte";
   import DiffTools from "./DiffTools.svelte";
   import FoldAll from "./FoldAll.svelte";
   import { commitSummary } from "./commitSummary";
+  import { commitBranch } from "./graph";
   import CommitChain from "./CommitChain.svelte";
   import { listView } from "./listView.svelte";
   import { fileTree, openFileAncestors } from "./fileTree";
@@ -31,8 +33,9 @@
   import WorkingCopyPanel from "./WorkingCopyPanel.svelte";
   import type { HistoryFileSelection } from "./backStack";
   import HistoryFileRows from "./HistoryFileRows.svelte";
-  import { historyFileAt, historyFileTop, historyFileKey, registerHistoryFiles, revealHistoryFile, type HistoryFilesViewport } from "./historyFiles";
+  import { historyFileAt, historyFileTop, historyFileKey, registerHistoryFiles, revealHistoryFile, type HistoryFilePane, type HistoryFileTitle, type HistoryFilesViewport } from "./historyFiles";
 
+  import { ignoreSpaces } from "./textFilters";
   const scope = useRepoScope();
   const { api, confirm, nav } = scope;
   const commitFileMenu = commitFileMenuInRepo.bind(null, scope);
@@ -43,6 +46,7 @@
     lookup,
     onSelect,
     trunk = null,
+    remotes = [],
     localTags = [],
     find = null,
     foundFiles = [],
@@ -64,22 +68,25 @@
     alignReplacements = false,
     fullWidthOneSided = false,
     onActivate,
+    ciLink,
   }: {
     variant?: "commit" | "reflog" | "lost" | "series";
     inHistory?: boolean;
     filterTrigger?: Snippet;
-    filesInHistory?: Snippet<[HistoryFilesViewport]>;
+    filesInHistory?: HistoryFilePane;
     restoreFile?: { id: string; selection: HistoryFileSelection | null } | null;
     onFileSelection?: (id: string, selection: HistoryFileSelection | null) => void;
     showDetails?: boolean;
     alignReplacements?: boolean;
     fullWidthOneSided?: boolean;
+    ciLink?: Snippet;
     onActivate?: () => void;
     row: HistoryRow;
     childIds: string[];
     lookup: (id: string) => HistoryRow | undefined;
     onSelect: (id: string) => void;
     trunk?: string | null;
+    remotes?: string[];
     /** Tags the remote doesn't have yet: drawn dashed. */
     localTags?: string[];
     /** Text a code search looked for: marked in the diff. */
@@ -102,6 +109,7 @@
     /** Split Commit with a file picked, for a commit of the checked-out branch's own. */
     onSplit?: ((path: string) => void) | null;
   } = $props();
+  const ignoring = $derived(variant !== "commit" && scope.textSelection.has(ignoreSpaces));
 
   let diffView = $state<DiffView>();
 
@@ -158,7 +166,9 @@
   const id = $derived(row.id);
   const color = $derived(row.graph.color);
   // A stash has no branch line of its own; its capsule names the stash entry.
-  const branchName = $derived(row.graph.branch ?? row.labels.find((l) => l.kind === "stash")?.name ?? null);
+  const tip = $derived(commitBranch(row.labels, row.graph.branch, remotes));
+  const branchName = $derived(tip?.name ?? row.graph.branch ?? row.labels.find((l) => l.kind === "stash")?.name ?? null);
+  const remoteName = $derived(tip?.kind === "remote" ? tip.name : tip?.pairedRemote);
   const tags = $derived(row.labels.filter((l) => l.kind === "tag").map((l) => l.name));
   /** The files as far as they are known: until the counted list comes, a loaded diff has counts. */
   const files = $derived.by(() => {
@@ -224,14 +234,14 @@
   /** The diffs to show: Summary's first page, or the file of the tab. */
   function loadDiffs(current: string, path: string | null, wholeFile: boolean, keep = false) {
     const request = ++diffRequest;
-    const settings = diffSettings();
+    const settings = diffSettings(ignoring);
     const key = JSON.stringify([current, wholeFile, settings]);
     if (summaryKey !== key || keep) {
       summaryKey = key;
       summary = null;
     }
     loadingMore = false;
-    const still = () => request === diffRequest && id === current && tab === path && whole === wholeFile && diffSettings() === settings;
+    const still = () => request === diffRequest && id === current && tab === path && whole === wholeFile && diffSettings(ignoring) === settings;
     const show = (loaded: FileDiff[]) => {
       if (shownTab !== path && scroller) scroller.scrollTop = 0;
       shownTab = path;
@@ -252,15 +262,15 @@
       }
     }
     if (path === null) {
-      const page = api.commitDiffPage(current, 0, PAGE_LINES, wholeFile, DIFF);
-      if (!keep) firstPage = { id: current, files: page.then((p) => p.diffs.map((d) => d.file), () => []) };
+      const page = api.commitDiffPage(current, 0, PAGE_LINES, wholeFile, DIFF, ignoring);
+      if (!keep) firstPage = { id: current, files: ignoring ? Promise.resolve([]) : page.then((p) => p.diffs.map((d) => d.file), () => []) };
       page.then((page) => {
         if (!still()) return;
         summary = page;
         show(page.diffs);
       }, failed);
     } else {
-      api.commitDiff(current, path, wholeFile, false, DIFF).then((d) => {
+      api.commitDiff(current, path, wholeFile, false, DIFF, ignoring).then((d) => {
         if (still()) show(d);
       }, failed);
     }
@@ -272,13 +282,13 @@
     if (!page || page.next === null || loadingMore || tab !== null || shownTab !== null) return;
     const current = id;
     const wholeFile = whole;
-    const settings = diffSettings();
+    const settings = diffSettings(ignoring);
     if (summaryKey !== JSON.stringify([current, wholeFile, settings])) return;
     const request = diffRequest;
-    const still = () => request === diffRequest && id === current && tab === null && whole === wholeFile && diffSettings() === settings;
+    const still = () => request === diffRequest && id === current && tab === null && whole === wholeFile && diffSettings(ignoring) === settings;
     loadingMore = true;
     api
-      .commitDiffPage(current, page.next, PAGE_LINES, wholeFile, DIFF)
+      .commitDiffPage(current, page.next, PAGE_LINES, wholeFile, DIFF, ignoring)
       .then(
         (more) => {
           if (!still()) return;
@@ -327,7 +337,7 @@
     const path = tab;
     const wholeFile = whole;
     const active = showDetails;
-    diffSettings();
+    diffSettings(ignoring);
     untrack(() => {
       if (!active) {
         diffRequest++;
@@ -468,7 +478,7 @@
   let anchor: { key: string; offset: number } | undefined;
 
   function filterFiles(next: FileFilterState) {
-    if (!inHistory && !filter.text && next.text && tab === null) {
+    if (!inHistory && !hasFileFilter(filter) && hasFileFilter(next) && tab === null) {
       const top = standalone.view.node?.scrollTop ?? 0;
       const hit = historyFileAt(standalone.view, top);
       anchor = hit && { key: hit.key, offset: top - hit.top };
@@ -493,10 +503,9 @@
     if (!detail || detail.id !== id) return;
     const loaded = new Map(firstFiles);
     for (const { file } of diffs) loaded.set(file.path, file);
-    const { time, offset } = detail.author;
     const graph = lookup(row.id)?.graph ?? row.graph;
     try {
-      await api.openCommitSummary(nav.repo, commitSummary(detail, loaded, fullDate(time, offset), graph, trunk));
+      await api.openCommitSummary(nav.repo, commitSummary(detail, loaded, fullDate(detail.author.time), graph, trunk));
     } catch (err) {
       confirm.say(String(err), "error");
     }
@@ -506,9 +515,9 @@
   const committed = $derived.by(() => {
     if (!detail) return null;
     const { author, committer } = detail;
-    const when = relativeTime(committer.time);
+    const when = fullDate(committer.time);
     if (committer.name !== author.name || committer.email !== author.email) return { by: committer.name, when };
-    return Math.abs(committer.time - author.time) > 60 ? { by: null, when: when.replace(/^(Just|Yesterday)/, (w) => w.toLowerCase()) } : null;
+    return Math.abs(committer.time - author.time) > 60 ? { by: null, when } : null;
   });
 
   $effect(() => {
@@ -528,27 +537,37 @@
     <div class="head" class:history-actions={!!panelActions}>
       <div class="head-meta">
         <h1 class="selectable">
-          <span class="head-title" title={detail?.summary ?? row.summary}>{detail?.summary ?? row.summary}</span>
+          <span class="head-title" data-tooltip={detail?.summary ?? row.summary}>{detail?.summary ?? row.summary}</span>
           {#if branchName}
-            <span class="branch" style:color={plate(color)} style:background={tint(color, "head")} style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`} title={branchName}>
-              <LucideIcon name="git-branch" size={12} />
-              <span class="branch-name">{branchName}</span>
+            <span class="branches" style:color={plate(color)} style:--pill-lane={lane(color)}>
+              {#if tip?.kind !== "remote"}
+                <span class="branch" style:background={tint(color, "head")} data-tooltip={tip ? `Local: ${branchName}` : branchName}>
+                  <LucideIcon name="git-branch" size={12} />
+                  <span class="branch-name">{branchName}</span>
+                </span>
+              {/if}
+              {#if remoteName}
+                <span class="branch remote" data-tooltip={`Remote: ${remoteName}`}>
+                  <LucideIcon name="cloud" size={12} />
+                  <span class="branch-name">{remoteName}</span>
+                </span>
+              {/if}
             </span>
           {/if}
         </h1>
         <div class="byline">
           <div class="people">
             <span class="avatar" style:background={person(row.authorEmail)} aria-hidden="true">{initials(row.authorName)}</span>
-            <span class="author" title={row.authorEmail ? `${row.authorName} <${row.authorEmail}>` : row.authorName}>{row.authorName}</span>
+            <span class="author" data-tooltip={row.authorEmail ? `${row.authorName} <${row.authorEmail}>` : row.authorName}>{row.authorName}</span>
             {#if detail}
-              {@const authorDate = fullDate(detail.author.time, detail.author.offset)}
-              <span class="date" title={authorDate}>· {authorDate}</span>
+              {@const authorDate = fullDate(detail.author.time)}
+              <span class="date" data-tooltip={commitTimeTooltip(detail.author.time)}>· {authorDate}</span>
             {/if}
           </div>
           {#if tags.length}
             <div class="tags">
               {#each tags as name (name)}
-                <span class="branch tag" class:local={localTags.includes(name)} title={localTags.includes(name) ? `${name} · Not pushed yet` : name}>
+                <span class="branch tag" class:local={localTags.includes(name)} data-tooltip={localTags.includes(name) ? `${name} · Not pushed yet` : name}>
                   <LucideIcon name="tag" size={12} />
                   <span class="tag-name">{name}</span>
                 </span>
@@ -557,14 +576,14 @@
           {/if}
         </div>
         {#if detail && committed}
-          <div class="date committer" title="{detail.committer.name} <{detail.committer.email}> · {fullDate(detail.committer.time, detail.committer.offset)}">
+          <div class="date committer" data-tooltip="{detail.committer.name} <{detail.committer.email}> · {commitTimeTooltip(detail.committer.time)}">
             {#if committed.by}Committed by <b>{committed.by}</b> · {committed.when}{:else}Committed {committed.when}{/if}
           </div>
         {/if}
       </div>
       <div class="actions">
         <div class="commit-actions">
-          <button class="button small" onclick={() => copy(row.id, shortId(row.id))} title="Copy SHA {row.id}">
+          <button class="button small" onclick={() => copy(row.id, shortId(row.id))} data-tooltip="Copy SHA {row.id}">
             <LucideIcon name="copy" size={16} />
             Copy SHA
           </button>
@@ -572,6 +591,7 @@
             <LucideIcon name="align-left" size={16} />
             Summary
           </button>
+          {@render ciLink?.()}
         </div>
         {#if panelActions}<div class="panel-actions">{@render panelActions()}</div>{/if}
       </div>
@@ -582,7 +602,7 @@
             More parents
             {#each row.parents.slice(2) as parent (parent)}
               {@const target = lookup(parent)}
-              <button class="parent mono" disabled={!target} onclick={() => onSelect(parent)} title={target ? `${shortId(parent)} ${target.summary}` : `${parent} is not loaded`}>{shortId(parent)}</button>
+              <button class="parent mono" disabled={!target} onclick={() => onSelect(parent)} data-tooltip={target ? `${shortId(parent)} ${target.summary}` : `${parent} is not loaded`}>{shortId(parent)}</button>
             {/each}
           </div>
         {/if}
@@ -624,9 +644,10 @@
               </span>
             </span>
           {/if}
-          <DiffTools {whole} onToggleWhole={() => (whole = !whole)} />
+          <DiffTools textFilters={variant === "commit"} {whole} onToggleWhole={() => (whole = !whole)} />
         </div>
       </div>
+      {#if variant === "commit"}<TextFilterNotice />{/if}
       <div class="scroll diff-paint-contained" tabindex="-1" bind:this={scroller} use:diffScroll={color}>
         {#if error}
           <p class="error" role="alert">{error}</p>
@@ -644,6 +665,8 @@
           <p class="empty">No files match the filter.</p>
         {/if}
         <DiffView
+          {ignoring}
+          textFilters={variant === "commit"}
           {fullWidthOneSided}
           alignReplacements={alignReplacements && canAlignReplacements(row)}
           bind:this={diffView}
@@ -657,7 +680,7 @@
           pending={pendingDiffs}
           onMore={loadMore}
           onToggleWhole={() => (whole = !whole)}
-          loadFull={(d) => api.commitDiff(row.id, d.file.path, whole, true, FULL).then((all) => all[0])}
+          loadFull={(d) => api.commitDiff(row.id, d.file.path, whole, true, FULL, ignoring).then((all) => all[0])}
           command={(d) =>
             detail?.parents.length ? `git diff ${row.id.slice(0, 7)}~1 ${row.id.slice(0, 7)} -- ${d.file.path}` : `git show ${row.id.slice(0, 7)} -- ${d.file.path}`}
           tools={false}
@@ -679,11 +702,11 @@
   {#if totals}
     <FileLineCounts add={totals.add} del={totals.del} />
   {:else}
-    <span class="counting" title="Counting the changed lines">Counting…</span>
+    <span class="counting" data-tooltip="Counting the changed lines">Counting…</span>
   {/if}
 {/snippet}
 
-{#snippet filesPane(view?: HistoryFilesViewport)}
+{#snippet filesPane(view?: HistoryFilesViewport, title?: HistoryFileTitle)}
     {@const viewport = view ?? standalone.view}
     <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
     <div class="files history-file-list" class:standalone-files={!view} use:registerHistoryFiles={viewport} bind:this={filesBox}
@@ -692,13 +715,15 @@
       style:--file-deletion-width={fileDeletionWidth(files, totals?.del)}
       data-steps use:tabStepper={{ step: stepFile, canStep: canStepFiles, available: scope.fileSteppers }} onkeydown={(event) => moveHistoryFileFocus(event, viewport)}>
       {#if view && detail && !detail.shallowEnd}
-        <FileList variant="history" total={detail.files.length} {filter} onFilter={filterFiles}
+        <FileList variant="history" total={detail.files.length} source={files} noMatches={!shownFiles.length}
+          partial={detail.counted ? undefined : "Binary counts may be incomplete."} {filter} onFilter={filterFiles}
           {color} sharedMode externalTrigger bind:trigger={filterTrigger}>
           {@render contents()}
         </FileList>
       {:else if !view}
         {#key id}
-          <FileList {variant} total={detail?.files.length ?? NaN} {filter} onFilter={filterFiles} onFilterCleared={restorePosition} {color}>
+          <FileList {variant} total={detail?.files.length ?? NaN} source={files} noMatches={!!detail && !shownFiles.length}
+            partial={detail?.counted ? undefined : "Binary counts may be incomplete."} {filter} onFilter={filterFiles} onFilterCleared={restorePosition} {color}>
             {#snippet header(controls)}
               <div class="file-heading">
                 <button class="diff-list-row diff-list-group diff-list-row-control"
@@ -706,7 +731,7 @@
                   aria-current={tab === null ? "true" : undefined}
                   onclick={(e) => rowClick(e, null)}
                   onkeydown={(event) => onFileKey(event, null)}
-                  title="Show the changes of every file">
+                  data-tooltip="Show the changes of every file">
                   <span class="gtitle" style:color={plate(color)}>All Changes</span>
                   {#if detail && !detail.shallowEnd}
                     <span class="n">{filtering ? `${shownFiles.length} of ${detail.files.length}` : detail.files.length.toLocaleString()}</span>
@@ -737,7 +762,7 @@
             {#snippet fileRow(file: FileChange)}
               {#snippet match()}
                 {#if foundFiles.includes(file.path)}
-                  <span class="found" title={find ? `Adds or removes “${find}”` : "The path matches the search"}>
+                  <span class="found" data-tooltip={find ? `Adds or removes “${find}”` : "The path matches the search"}>
                     <LucideIcon name="search" size={10} />{foundText ?? "match"}
                   </span>
                 {/if}
@@ -761,6 +786,7 @@
         </div>
       {/snippet}
     </div>
+    {@render title?.(optionCount(filter))}
 {/snippet}
 
 <style>
@@ -813,6 +839,8 @@
   }
   .commit-actions {
     gap: var(--space-1);
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
   .panel-actions {
     align-items: center;
@@ -834,6 +862,20 @@
     -webkit-line-clamp: 2;
     line-clamp: 2;
     overflow: hidden;
+  }
+  /* Leave room for the commit chain when the run link and description are both visible. */
+  @container commit-panel (width >= 1190px) {
+    .head:has(:global(.ci-run-link)):has(.message) {
+      grid-template-columns: fit-content(30%) minmax(0, 1fr) minmax(120px, max-content) max-content;
+    }
+    .head:has(:global(.ci-run-link)) .message {
+      max-width: clamp(120px, 70cqw - 850px, 20cqw);
+    }
+  }
+  @container commit-panel (900px <= width < 1190px) {
+    .head:has(:global(.ci-run-link)):has(.message) {
+      grid-template: "meta actions" "chain message" / minmax(0, 1fr) max-content;
+    }
   }
   @container commit-panel (width < 900px) {
     .head {
@@ -913,11 +955,19 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  h1 .branch {
+  .branches {
+    display: inline-flex;
+    gap: 5px;
     flex-shrink: 0;
     max-width: 45%;
   }
-  .head-meta:has(.tags) h1 .branch {
+  .branches:has(.branch + .branch) { max-width: 55%; }
+  .branches .branch {
+    min-width: 32px;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pill-lane) var(--tint-head-border), transparent);
+  }
+  .branches :global(svg) { flex-shrink: 0; }
+  .head-meta:has(.tags) .branches {
     margin-inline-start: auto;
   }
   .byline, .tags {
@@ -1067,6 +1117,10 @@
     align-items: center;
   }
   @container commit-panel (width < 420px) {
+    .commit-actions:has(:global(.ci-run-link)) :global(.button.small) {
+      padding-inline: var(--space-1);
+      gap: var(--space-1);
+    }
     .dhead.all-changes {
       --diff-tool-width: 22px;
       gap: 0;

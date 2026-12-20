@@ -52,7 +52,7 @@
           <span class="mono">{entry.selector}</span> · {moveText(entry)} · {relativeTime(entry.time)}{#if entry.lost && until} · {until}{/if}
         </span>
       </span>
-      <button class="close" onclick={onClose} aria-label="Close" title="Close (Esc)">
+      <button class="close" onclick={onClose} aria-label="Close" data-tooltip="Close (Esc)">
         <LucideIcon name="x" size={12} />
       </button>
     </div>

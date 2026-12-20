@@ -105,7 +105,7 @@ async function acrossTabs(ctx) {
     search.dispatchEvent(new Event("input", { bubbles: true }));
     (await page.until(() => rows().length === 1 && page.all('[aria-label="Operations"] .toggle', "Rebase")[0], "filtered Rebase")).click();
     await page.until(() => page.all(".detail-panel", "3 later steps").length && page.button("Compare Series"), "three hidden steps");
-    const heads = page.all('[aria-label="HEAD before and after"] .sha').map(button => button.title);
+    const heads = page.all('[aria-label="HEAD before and after"] .sha').map(button => button.dataset.tooltip);
     if (heads.join() !== ["Copy " + before, "Copy " + after].join()) throw new Error("Wrong rebase transition " + heads);
     if (page.all('[aria-label="Operations"] .undo').length) throw new Error("Filtered Rebase promoted to Undo");
     await page.click("Restore to Here…");
@@ -332,21 +332,21 @@ async function recovery(ctx) {
     await page.until(() => !selected() && !page.all(".file-panel").length, "hidden preview");
     await query("");
     await page.until(() => {
-      if (selected()?.title !== empty || !page.all(".file-panel", "Empty file").length) return false;
+      if (selected()?.dataset.tooltip !== empty || !page.all(".file-panel", "Empty file").length) return false;
       const row = selected().getBoundingClientRect(), box = list.querySelector(".list").getBoundingClientRect();
       return row.top >= box.top - 1 && row.bottom <= box.bottom + 1;
     }, "last object and preview after clearing the filter", 3000);
     selected().click();
     await query("missing");
     await query("");
-    await page.until(() => selected()?.title === empty && !page.all(".file-panel").length, "explicitly closed preview");
+    await page.until(() => selected()?.dataset.tooltip === empty && !page.all(".file-panel").length, "explicitly closed preview");
     list.querySelector('[aria-label="File list view"]').click();
     await page.click("View as Tree");
     await query(late);
     await page.click("Details for " + late);
     await page.until(() => page.all(".file-panel", "Late file").length, "second object preview");
     await page.click("Clear the filter");
-    await page.until(() => selected()?.title === late && page.all(".file-panel .cm-line", "Late file").some(line => {
+    await page.until(() => selected()?.dataset.tooltip === late && page.all(".file-panel .cm-line", "Late file").some(line => {
       const box = line.closest(".reader").getBoundingClientRect(), text = line.getBoundingClientRect();
       return text.height > 0 && text.top >= box.top - 1 && text.bottom <= box.bottom + 1;
     }), "visible text under a long tree");
@@ -371,9 +371,9 @@ async function recovery(ctx) {
     input.dispatchEvent(new Event("input", { bubbles: true }));
     list.querySelector('[aria-label="File list view"]').click();
     await page.click("View as Tree");
-    await page.until(() => list.querySelector(".folder-name")?.title === large.slice(0, 2), "object prefix");
+    await page.until(() => list.querySelector(".folder-name")?.dataset.tooltip === large.slice(0, 2), "object prefix");
     const row = page.button("Details for " + large);
-    if (!page.words(list).includes("Grouped by object ID prefix") || row.title !== large || !page.words(row).includes("Unknown"))
+    if (!page.words(list).includes("Grouped by object ID prefix") || row.dataset.tooltip !== large || !page.words(row).includes("Unknown"))
       throw Error("Missing file metadata");
     const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
     input.focus();
@@ -395,7 +395,7 @@ async function recovery(ctx) {
     const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
     list.querySelector('[aria-label="File list view"]').click();
     await page.click("View as List");
-    await page.until(() => !list.querySelector(".folder-name") && list.querySelector("[aria-current=true]")?.title === large, "selected object in List");
+    await page.until(() => !list.querySelector(".folder-name") && list.querySelector("[aria-current=true]")?.dataset.tooltip === large, "selected object in List");
     input.focus();
     key("Escape");
     await page.until(() => !input.value && page.button("Details for " + large), "clear object ID");
@@ -442,12 +442,12 @@ async function recovery(ctx) {
     field.dispatchEvent(new Event("input", { bubbles: true }));
     list.querySelector('[aria-label="File list view"]').click();
     await page.click("View as Tree");
-    await page.until(() => list.querySelector(".folder-name")?.title === id.slice(0, 2), "Undo prefix");
+    await page.until(() => list.querySelector(".folder-name")?.dataset.tooltip === id.slice(0, 2), "Undo prefix");
     list.querySelector('[data-key="' + id + '"]').click();
     await page.until(() => page.all('[role=dialog] .file-panel', "Recovered text").length, "Undo file preview");
     list.querySelector('[aria-label="File list view"]').click();
     await page.click("View as List");
-    await page.until(() => list.querySelector("[aria-current=true]")?.title === id, "Undo selection");
+    await page.until(() => list.querySelector("[aria-current=true]")?.dataset.tooltip === id, "Undo selection");
   }, ids.text);
   await checkExport(app, path.join(ctx.dir, "undo.out"), blobs.text);
   await app.js(async (page, large) => {
@@ -684,7 +684,7 @@ async function viewAndRestore(ctx) {
 export async function standaloneFiles(page, variant, path, small) {
   const panel = await page.until(() => document.querySelector(`.standalone-files [data-file-list="${variant}"]`), variant + " file list");
   const field = () => panel.querySelector('input[aria-label="Filter files"]');
-  const file = () => panel.querySelector(`button.file[title="${path}"]`);
+  const file = () => panel.querySelector(`button.file[data-tooltip="${path}"]`);
   const press = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
   const mode = async name => {
     panel.querySelector('[aria-label="File list view"]').click();
@@ -756,7 +756,7 @@ export const operationLogScenarios = openChanged => [
           if (variant === "now") await page.click("Compare with Now");
           const list = await page.until(() => document.querySelector(`[data-file-list="${variant}"]`), variant);
           const input = await page.until(() => list.querySelector('input[aria-label="Filter files"]'), "five files");
-          const leaf = () => list.querySelector(`button[title="${path}"]`);
+          const leaf = () => list.querySelector(`button[data-tooltip="${path}"]`);
           const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
           const mode = async name => {
             list.querySelector('[aria-label="File list view"]').click();
@@ -776,7 +776,7 @@ export const operationLogScenarios = openChanged => [
           await page.until(() => leaf()?.ariaCurrent === "true" && diff() && page.words(diff()).includes(text), text);
           await mode("Tree");
           await page.until(() => leaf()?.closest(".tree-row") && leaf().ariaCurrent === "true", "selected file in Tree");
-          const folders = [...list.querySelectorAll(".folder-name")].map(folder => folder.title);
+          const folders = [...list.querySelectorAll(".folder-name")].map(folder => folder.dataset.tooltip);
           if (input.value !== " ДОКУМЕНТЫ/写真 " || folders.join("|") !== "src|src/документы")
             throw Error("Tree changed the query or included unrelated folders");
           input.focus();
@@ -804,7 +804,7 @@ export const operationLogScenarios = openChanged => [
         (await page.until(() => document.querySelector('button[aria-label^="Compare before"]'), "compare the latest step")).click();
         const list = await page.until(() => document.querySelector('[data-file-list="snapshot"]'), "snapshot list");
         const pane = list.closest(".body");
-        const last = () => list.querySelector('button[title="z/last.txt"]');
+        const last = () => list.querySelector('button[data-tooltip="z/last.txt"]');
         const diff = () => pane.querySelector('.diff [data-path="z/last.txt"]');
         const input = list.querySelector('input[aria-label="Filter files"]');
         if (!input) throw Error("The filter depends on the number of files before paging");
@@ -813,7 +813,7 @@ export const operationLogScenarios = openChanged => [
         await page.until(() => diff() && page.words(diff()).includes("last file on disk"), "selected file beyond the first page");
         input.value = " SRC/F1 ";
         input.dispatchEvent(new Event("input", { bubbles: true }));
-        const rename = () => list.querySelector('[title="src/f1.txt → renamed.txt"]');
+        const rename = () => list.querySelector('[data-tooltip="src/f1.txt → renamed.txt"]');
         await page.until(() => rename() && !last() && diff(), "old name without replacing the diff");
         list.querySelector('[aria-label="File list view"]').click();
         await page.click("View as Tree");
@@ -911,11 +911,11 @@ export const operationLogScenarios = openChanged => [
         const row = step.closest('[role="listitem"]');
         (await page.until(() => step.ariaExpanded === "true" &&
           [...row.querySelectorAll(".tabs button")].find(button => page.words(button) === "Compare with Now"), "Compare for Undo")).click();
-        (await page.until(() => page.all(panel + ' button[title="b/2"]')[0], "the second file")).click();
+        (await page.until(() => page.all(panel + ' button[data-tooltip="b/2"]')[0], "the second file")).click();
         await page.until(() => shown("b/2"));
         page.all(panel + ' [aria-label="File list view"]')[0].click();
         await page.click("View as Tree");
-        (await page.until(() => page.all(panel + ' button[title="b"]')[0], "the containing folder")).click();
+        (await page.until(() => page.all(panel + ' button[data-tooltip="b"]')[0], "the containing folder")).click();
         await page.paint();
         const scroller = () => page.all(panel + " .diff-scroll")[0];
         scroller().scrollTop = 500;
@@ -933,7 +933,7 @@ export const operationLogScenarios = openChanged => [
         const field = await page.until(() => page.all(panel + ' input[aria-label="Filter files"]')[0], "comparison filter");
         field.value = "b/2";
         field.dispatchEvent(new Event("input", { bubbles: true }));
-        const match = () => page.all(panel + ' button[title="b/2"]')[0];
+        const match = () => page.all(panel + ' button[data-tooltip="b/2"]')[0];
         await page.until(match, "the only match in the collapsed folder");
         await page.click("Exit expanded view");
         if (!match() || !shown("a/1")) throw Error("Zoom restored unfiltered folders over the active query");
@@ -1005,24 +1005,24 @@ export const operationLogScenarios = openChanged => [
           field.dispatchEvent(new Event("input", { bubbles: true }));
         };
         const selected = path => {
-          const rect = panel.querySelector(`button[aria-current=true][title="${path}"]`)?.getBoundingClientRect();
+          const rect = panel.querySelector(`button[aria-current=true][data-tooltip="${path}"]`)?.getBoundingClientRect();
           return rect && rect.top >= list.getBoundingClientRect().top - 1 && rect.bottom <= list.getBoundingClientRect().bottom + 1;
         };
         await page.until(() => selected("src/f190.txt") && list.scrollTop > 0, "return to virtual row");
         if (list.querySelectorAll("button.file").length >= 200) throw new Error("All rows mounted");
         filter("f001");
-        (await page.until(() => panel.querySelector('button[title="src/f001.txt"]'), "new match")).click();
+        (await page.until(() => panel.querySelector('button[data-tooltip="src/f001.txt"]'), "new match")).click();
         panel.querySelector('[aria-label="Clear the filter"]').click();
         await page.paint();
         await page.paint();
         await page.until(() => selected("src/f001.txt"), "later manual selection wins");
         panel.querySelector('[data-file-focus=""]').click();
         await page.paint();
-        const rowHeight = list.querySelector("button.file").offsetHeight;
-        list.scrollTop = 100 * rowHeight + 10;
-        await page.until(() => panel.querySelector('button[title="src/f100.txt"]'), "virtual list scrolled independently");
+        const rowStep = list.querySelector("button.file").offsetHeight + 1;
+        list.scrollTop = 100 * rowStep + 10;
+        await page.until(() => panel.querySelector('button[data-tooltip="src/f100.txt"]'), "virtual list scrolled independently");
         const top = list.scrollTop;
-        const offset = () => panel.querySelector('button[title="src/f100.txt"]')?.getBoundingClientRect().top - list.getBoundingClientRect().top;
+        const offset = () => panel.querySelector('button[data-tooltip="src/f100.txt"]')?.getBoundingClientRect().top - list.getBoundingClientRect().top;
         const before = offset();
         filter("nothing");
         await page.until(() => !panel.querySelector("button.file"), "hidden match");
@@ -1033,7 +1033,7 @@ export const operationLogScenarios = openChanged => [
         filter("nothing");
         await page.until(() => !panel.querySelector("button.file"), "hidden again");
         page.all(".series .pair", "Later change")[0].click();
-        await page.until(() => document.querySelector('.series .standalone-files button[title="src/f001.txt"]') &&
+        await page.until(() => document.querySelector('.series .standalone-files button[data-tooltip="src/f001.txt"]') &&
           !document.querySelector(".series .standalone-files input"), "same path in another SHA starts unfiltered");
       });
     },
@@ -1087,7 +1087,7 @@ export const operationLogScenarios = openChanged => [
         focus().click();
         await page.until(() => row() && fileDiff() && !document.querySelector("aside.panel .standalone-files"), "the graph contains the commit and retains the selected file");
         if (row().ariaExpanded !== "true") row().click();
-        await page.until(() => document.querySelector('[aria-label="Files in Side-only commit"] button[title="src/side.txt"][aria-current=true]') &&
+        await page.until(() => document.querySelector('[aria-label="Files in Side-only commit"] button[data-tooltip="src/side.txt"][aria-current=true]') &&
           fileDiff(), "the graph highlights the same file");
       });
     },
@@ -1109,11 +1109,9 @@ export const savedFilesScenario = ({ conflictFiles, openConflict, eventually }) 
       await openConflict(app, "a.txt");
       await app.js(async (page) => {
         // Keep the side choice and resolution together across WebView focus changes.
-        await page.click("Choose from Sides");
-        (await page.until(() => page.all(".leaving button", "Choose from Sides")[0], "keep the working text as an old draft")).click();
-        (await page.until(() => page.all(".result .open .pick", "feature")[0], "the feature side")).click();
-        await page.until(() => page.button("Mark Resolved")?.disabled === false, "the selected side");
-        await page.act("Mark Resolved");
+        (await page.until(() => document.querySelector(".conflicts .take.right"), "the feature side")).click();
+        await page.until(() => page.button("Save and Stage")?.disabled === false, "the selected side");
+        await page.act("Save and Stage");
       });
       await eventually(() => git(dir, "ls-files", "-u", "--", "a.txt") === "", "the first resolution");
       write(dir, "src/копия 1.txt", "new working copy\n");

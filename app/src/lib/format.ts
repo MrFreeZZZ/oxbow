@@ -1,3 +1,5 @@
+import type { HistoryRow } from "./types";
+
 // Formatting helpers and the branch palette.
 
 /** Gray of commits that belong to no branch (made on a detached HEAD), as in oxbow-core. */
@@ -48,15 +50,74 @@ export function shortTime(seconds: number, now = Date.now() / 1000): string {
   return date.toLocaleDateString(undefined, sameYear ? { day: "numeric", month: "short" } : { month: "short", year: "numeric" });
 }
 
-/** Full date for the commit panel, in the commit's own time zone offset. */
-export function fullDate(seconds: number, offset: number): string {
-  const local = new Date((seconds + offset) * 1000);
-  const sign = offset < 0 ? "-" : "+";
-  const abs = Math.abs(offset);
-  const zone = `${sign}${String(Math.floor(abs / 3600)).padStart(2, "0")}${String(Math.floor((abs % 3600) / 60)).padStart(2, "0")}`;
-  const date = local.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-  const time = local.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
-  return `${date} at ${time} (${zone})`;
+export const HISTORY_DAY_HEIGHT = 30;
+const dayMonth = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long" });
+const dayMonthYear = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long", year: "numeric" });
+const russianDates = dayMonthYear.resolvedOptions().locale.startsWith("ru");
+
+/** Calendar day bucket and header label for History day dividers. */
+export function historyDayGroup(seconds: number): { key: string; label: string } {
+  const date = new Date(seconds * 1000);
+  const key = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+  // Omit the Russian year abbreviation in the compact graph header.
+  const label = russianDates
+    ? `${dayMonth.format(date)} ${date.getFullYear()}`
+    : dayMonthYear.format(date);
+  return { key, label };
+}
+
+export function historyDayLayout(
+  rows: readonly Pick<HistoryRow, "id" | "time" | "authorName" | "worktree">[],
+  hasOutsideMatch: boolean,
+  authorSearch: boolean,
+  today = historyDayGroup(Date.now() / 1000).key,
+) {
+  const headers: { index: number; end: number; height: number; label: string; key: string }[] = [];
+  const sameAuthorAsPrev: boolean[] = [];
+  let lastDayKey: string | null = null;
+  let lastAuthor: string | null = null;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (row.worktree || (i === 0 && hasOutsideMatch)) {
+      sameAuthorAsPrev.push(false);
+      continue;
+    }
+    const { key, label } = historyDayGroup(row.time);
+    const newDay = key !== lastDayKey;
+    // Author dates can recur in graph order. The first commit identifies each run.
+    if (newDay) {
+      // A run of today's commits ends the previous sticky date without adding a strip.
+      if (headers.length && lastDayKey !== today) headers[headers.length - 1].end = i;
+      if (key !== today) headers.push({ index: i, end: rows.length, height: HISTORY_DAY_HEIGHT, label, key: row.id });
+    }
+    sameAuthorAsPrev.push(!newDay && lastAuthor === row.authorName && !authorSearch);
+    lastDayKey = key;
+    lastAuthor = row.authorName;
+  }
+  return { headers, sameAuthorAsPrev };
+}
+
+export function historyRowTime(seconds: number): string {
+  return timeOfDay(new Date(seconds * 1000));
+}
+
+/** Long or hash-suffixed preview/nightly tags use a quieter tag treatment than release tags. */
+export function isAutoTag(name: string): boolean {
+  return /-[0-9a-f]{7,}$|^preview-|^nightly-/.test(name) || name.length > 16;
+}
+
+/** Use the same local calendar as the History day divider. */
+export function fullDate(seconds: number): string {
+  const local = new Date(seconds * 1000);
+  return `${dayMonthYear.format(local)}, ${timeOfDay(local)}`;
+}
+
+export function commitTimeTooltip(seconds: number, now = Date.now() / 1000): string {
+  const age = Math.max(0, now - seconds);
+  const elapsed = age < hour ? relativeTime(seconds, now)
+    : age < day ? `${Math.floor(age / hour)} hr ago`
+    : `${Math.floor(age / day)} day${age < 2 * day ? "" : "s"} ago`;
+  return `${elapsed} (${fullDate(seconds)})`;
 }
 
 /** Stable color for a person, from their email: an avatar fill of its own palette, so the branch

@@ -145,7 +145,7 @@
 </script>
 
 {#snippet failed(what: string, error: string, kept: boolean, loading: boolean, retry: () => void)}
-  <div class="read-note" role="alert" title={errorLine(error)}>
+  <div class="read-note" role="alert" data-tooltip={errorLine(error)}>
     <LucideIcon name="triangle-alert" size={14} />
     <span class="grow">
       <span class="what">{kept ? `Can’t read ${what} again, so this list may be out of date` : `${what[0].toUpperCase()}${what.slice(1)} can’t be read`}</span>
@@ -161,8 +161,8 @@
     <span class="repo">{repo}</span>
     <span class="grow"></span>
     <div class="segmented" role="tablist" aria-label="Source">
-      <button role="tab" aria-selected={view.tab === "steps"} class:on={view.tab === "steps"} onclick={() => setTab("steps")} title="Every step Oxbow ran here, with Undo">Oxbow</button>
-      <button role="tab" aria-selected={view.tab === "reflog"} class:on={view.tab === "reflog"} onclick={() => setTab("reflog")} title="Where HEAD and your branches have been, from git's reflog">Git Reflog</button>
+      <button role="tab" aria-selected={view.tab === "steps"} class:on={view.tab === "steps"} onclick={() => setTab("steps")} data-tooltip="Every step Oxbow ran here, with Undo">Oxbow</button>
+      <button role="tab" aria-selected={view.tab === "reflog"} class:on={view.tab === "reflog"} onclick={() => setTab("reflog")} data-tooltip="Where HEAD and your branches have been, from git's reflog">Git Reflog</button>
       <button role="tab" aria-selected={view.tab === "deep"} class:on={view.tab === "deep"} onclick={() => setTab("deep")}>Deep Recovery</button>
     </div>
   </div>
@@ -200,8 +200,8 @@
               <div class="row">
                 <span class="tile"><LucideIcon name={moveIcon(entry)} size={15} /></span>
                 <span class="words">
-                  <span class="title" title={entry.summary}>{entry.summary || entry.selector}</span>
-                  <span class="detail" title={entry.id}>{entry.selector} · {relativeTime(entry.time)} · {entry.kind === "stash" ? "Possible stash" : entry.authorName}</span>
+                  <span class="title" data-tooltip={entry.summary}>{entry.summary || entry.selector}</span>
+                  <span class="detail" data-tooltip={entry.id}>{entry.selector} · {relativeTime(entry.time)} · {entry.kind === "stash" ? "Possible stash" : entry.authorName}</span>
                 </span>
                 <button class="button small" onclick={() => show(entry)}>Preview</button>
                 {#if entry.kind === "stash"}
@@ -248,21 +248,21 @@
           </span>
           <span class="words">
             <span class="line">
-              <span class="title" title={entry.summary}>{entry.summary}</span>
+              <span class="title" data-tooltip={entry.summary}>{entry.summary}</span>
               {#if entry.lost}
-                <span class="lost" title={entry.lostCount === 1 ? "No branch, tag or remote branch has this commit" : `No branch, tag or remote branch has this commit or the ${entry.lostCount - 1} before it`}>{entry.lostCount > 1 ? `Lost · ${entry.lostCount}` : "Lost"}</span>
+                <span class="lost" data-tooltip={entry.lostCount === 1 ? "No branch, tag or remote branch has this commit" : `No branch, tag or remote branch has this commit or the ${entry.lostCount - 1} before it`}>{entry.lostCount > 1 ? `Lost · ${entry.lostCount}` : "Lost"}</span>
               {/if}
             </span>
-            <span class="detail" title={`${entry.selector} · ${moveText(entry)}`}><span class="mono">{entry.selector} · {entry.id.slice(0, 7)}</span> · {moveText(entry)}</span>
+            <span class="detail" data-tooltip={`${entry.selector} · ${moveText(entry)}`}><span class="mono">{entry.selector} · {entry.id.slice(0, 7)}</span> · {moveText(entry)}</span>
           </span>
-          <span class="when" title={new Date(entry.time * 1000).toLocaleString()}>
+          <span class="when" data-tooltip={new Date(entry.time * 1000).toLocaleString()}>
             <span>{new Date(entry.time * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>
             {#if entry.lost && entry.expires !== null}<span class="until">{lostUntil(entry)}</span>{/if}
           </span>
           <span class="actions">
-            <button class="button small compare" title="Show the commit and its changes" aria-label="Show {entry.summary}" onclick={(e) => (e.stopPropagation(), show(entry))}>Show</button>
+            <button class="button small compare" data-tooltip="Show the commit and its changes" aria-label="Show {entry.summary}" onclick={(e) => (e.stopPropagation(), show(entry))}>Show</button>
             {#if entry.lost}
-              <button class="button small restore" title="Keep {entry.lostCount === 1 ? 'this commit' : `these ${entry.lostCount} commits`} on a new branch, without a reset" aria-label="Create a branch for {entry.summary}" onclick={(e) => (e.stopPropagation(), branch(entry))}>Create Branch…</button>
+              <button class="button small restore" data-tooltip="Keep {entry.lostCount === 1 ? 'this commit' : `these ${entry.lostCount} commits`} on a new branch, without a reset" aria-label="Create a branch for {entry.summary}" onclick={(e) => (e.stopPropagation(), branch(entry))}>Create Branch…</button>
             {/if}
           </span>
         </div>
@@ -293,11 +293,11 @@
           <LucideIcon name={entryIcon(entry)} size={15} />
         </span>
         <span class="words">
-          <span class="title" title={entry.title}>{entry.title}</span>
-          <span class="detail" title={`${entry.failed ? "Stopped half way · " : ""}${entry.detail}`}>{entry.failed ? "Stopped half way · " : ""}{entry.detail}</span>
+          <span class="title" data-tooltip={entry.title}>{entry.title}</span>
+          <span class="detail" data-tooltip={`${entry.failed ? "Stopped half way · " : ""}${entry.detail}`}>{entry.failed ? "Stopped half way · " : ""}{entry.detail}</span>
           {#if blocked && !unread}<WhyNote text={blocked} />{/if}
         </span>
-        <span class="when" title="This step is kept until then">
+        <span class="when" data-tooltip="This step is kept until then">
           <span>{relativeTime(entry.time)}</span>
           <span class="until">{keptUntil(entry)}</span>
         </span>
@@ -305,20 +305,20 @@
           {#if entry.before.worktree}
             <button
               class="button small compare"
-              title={i === 0 ? "Compare the files before this step with now" : "Compare the files right after this step with now"}
+              data-tooltip={i === 0 ? "Compare the files before this step with now" : "Compare the files right after this step with now"}
               aria-label="Compare {i === 0 ? 'before' : 'after'} “{entry.title}” with now"
               onclick={() => compare(entry)}>Compare</button
             >
           {/if}
           {#if entry.rewrites?.length}
-            <button class="button small compare" title="The commits this step rewrote, before beside after (git range-diff)" aria-label="Compare the series “{entry.title}” rewrote" onclick={() => series(entry)}>Compare Series</button>
+            <button class="button small compare" data-tooltip="The commits this step rewrote, before beside after (git range-diff)" aria-label="Compare the series “{entry.title}” rewrote" onclick={() => series(entry)}>Compare Series</button>
           {/if}
           {#if i > 0}
-            <button class="button small restore" disabled={!!blocked || busy} title={blocked ?? "Back to right after this step"} aria-label="Restore to right after “{entry.title}”" onclick={() => write(entry.id, true)}>Restore to Here</button>
+            <button class="button small restore" disabled={!!blocked || busy} data-tooltip={blocked ?? "Back to right after this step"} aria-label="Restore to right after “{entry.title}”" onclick={() => write(entry.id, true)}>Restore to Here</button>
           {/if}
         </span>
         {#if i === 0}
-          <button class="button small primary" disabled={!!blocked || busy} title={blocked ?? undefined} onclick={() => write(entry.id)}>
+          <button class="button small primary" disabled={!!blocked || busy} data-tooltip={blocked ?? undefined} onclick={() => write(entry.id)}>
             {isRedo(entry) ? "Redo" : "Undo"}{#if shortcut("undo")}<span class="key">{shortcut("undo")}</span>{/if}
           </button>
         {/if}
@@ -346,7 +346,7 @@
     aria-haspopup="dialog"
     aria-expanded={oplog.open}
     aria-label={latest && !cannotRestore(latest, false) ? `Undo ${latest.title}, open operation log` : "Open operation log"}
-    title={latest && !cannotRestore(latest, false) ? withKeys(isRedo(latest) ? "Redo, from the Operation Log" : `Undo “${latest.title}”`, combo("undo")) : "Operation Log"}
+    data-tooltip={latest && !cannotRestore(latest, false) ? withKeys(isRedo(latest) ? "Redo, from the Operation Log" : `Undo “${latest.title}”`, combo("undo")) : "Operation Log"}
   >
     <LucideIcon name="undo-2" />
     <LucideIcon name="chevron-down" size={12} color="var(--text2)" />

@@ -15,7 +15,7 @@
   }
 </script>
 
-<button type="button" bind:this={anchor} aria-label="File list view" title="File List View"
+<button type="button" bind:this={anchor} aria-label="File list view" data-tooltip="File List View"
   aria-haspopup="menu" aria-expanded={!!at}
   onclick={(event) => {
     const box = event.currentTarget.getBoundingClientRect();

@@ -127,3 +127,16 @@ test("filtered folders contain only ancestors and matches in search order withou
   assert.deepEqual(treeRows(tree, new Set(["src"])).map(({ item }) => item.path), ["src", "src/bin", "src/lib.rs", "tool"]);
   assert.deepEqual(treeRows(folders, new Set()).map(({ item }) => item.path), ["src", "README.md"]);
 });
+
+test("Browse filters the full index before paging and retains multi-word ranking", () => {
+  const paths = Array.from({ length: 402 }, (_, i) => `src/file${String(i).padStart(3, "0")}.${i % 2 ? "ts" : "js"}`);
+  const index = new FileSearch(paths);
+  const state = { text: "", type: [".ts"] };
+  const first = index.page("", 200, null, undefined, state);
+  assert.equal(first.hits.length, 200);
+  assert.ok(first.hits.every(path => path.endsWith(".ts")));
+  assert.deepEqual(index.page("", 200, first.next, undefined, state), { hits: ["src/file401.ts"], next: null });
+  const byName = new FileSearch(["src/file/other.ts", paths[0], paths[1]]);
+  assert.deepEqual(byName.page("SRC file", 2, null, undefined, state).hits, [paths[1], "src/file/other.ts"]);
+  assert.equal(index.page("", 200).hits.length, 200);
+});

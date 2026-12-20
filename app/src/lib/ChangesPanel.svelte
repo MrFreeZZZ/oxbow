@@ -2,7 +2,7 @@
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import FileList from "./FileList.svelte";
-  import { compileFileFilter, fileFilterActive, type FileFilterState } from "./fileFilter";
+  import { compileFileFilter, fileFilterActive, fileFilterCount, optionCount, type FileFilterState } from "./fileFilter";
   import { fileListViewport } from "./fileListViewport.svelte";
   import { tick, untrack, type Snippet } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
@@ -44,7 +44,7 @@
   import { draftFor, saveDraft } from "./commitDrafts.svelte";
   import { ChangesReads } from "./changesReads.svelte";
   import type { HistoryFileSelection } from "./backStack";
-  import { historyFileKey, registerHistoryFiles, revealHistoryFile, type HistoryFilesViewport } from "./historyFiles";
+  import { historyFileKey, registerHistoryFiles, revealHistoryFile, type HistoryFilePane, type HistoryFileTitle, type HistoryFilesViewport } from "./historyFiles";
   import { listView } from "./listView.svelte";
 
   const scope = useRepoScope();
@@ -73,13 +73,15 @@
     onResolve,
     historyOpen = false,
     filesInHistory = $bindable(),
+    filterTrigger = $bindable(),
     restoreFile = null,
     onFileSelection,
     showDetails = true,
     onActivate,
   }: {
     historyOpen?: boolean;
-    filesInHistory?: Snippet<[HistoryFilesViewport]>;
+    filesInHistory?: HistoryFilePane;
+    filterTrigger?: Snippet;
     restoreFile?: { id: string; selection: HistoryFileSelection | null } | null;
     onFileSelection?: (selection: HistoryFileSelection) => void;
     showDetails?: boolean;
@@ -1211,14 +1213,25 @@
   export function openCommit() {
     void commitForm?.openForm();
   }
-  export async function openCommitChangelist() {
+  async function loadChangelists() {
     let loading: Promise<void>;
     do {
       loading = reads.loaded;
       await loading;
-    } while (loading !== reads.loaded && !closed && scope.isActive() && showDetails);
+    } while (loading !== reads.loaded && !closed && scope.isActive());
+    return !closed && scope.isActive();
+  }
+
+  export async function openNewChangelist() {
+    if (!await loadChangelists()) return;
+    if (!lists && reads.error) return confirm.fail(reads.error);
+    await newList();
+  }
+
+  export async function openCommitChangelist() {
+    if (!await loadChangelists()) return;
     const form = commitForm;
-    if (closed || !scope.isActive() || !showDetails || !form || !lists) return;
+    if (!showDetails || !form || !lists) return;
     if (!lists.lists.length) {
       confirm.say("There are no changelists yet: make one with New Changelist…");
       return;
@@ -1275,6 +1288,7 @@
   /** The files of the commit Amend replaces, under Staged: they stay in it with the staged ones. */
   let lastFiles = $state<FileChange[]>([]);
   let lastExpanded = $state(false);
+  const filterSource = $derived([...conflicted, ...unstaged, ...staged, ...lastFiles]);
   const shownLastFiles = $derived(filtering ? lastFiles.filter(matches) : lastFiles);
   const wideLastFiles = $derived(diffMatch ? lastFiles.filter(diffMatch) : lastFiles);
   let amendFilter = $state.raw<FileFilterState>({ text: "" });
@@ -1447,9 +1461,9 @@
   <div class="head">
     <div class="heading">
       <h1>
-        <span class="head-title" title={row?.summary}>{row?.summary ?? "Uncommitted changes"}</span>
+        <span class="head-title" data-tooltip={row?.summary}>{row?.summary ?? "Uncommitted changes"}</span>
         {#if branch}
-          <span class="branch" style:color={plate(color)} style:background={tint(color, "head")} style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`} title={branch}>
+          <span class="branch" style:color={plate(color)} style:background={tint(color, "head")} style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`} data-tooltip={branch}>
             <LucideIcon name="git-branch" size={12} />
             <span class="branch-name">{branch}</span>
           </span>
@@ -1458,7 +1472,7 @@
       {#if headId}
         {@const id = headId}
         <button type="button" class="head-link" disabled={!head} onclick={() => onSelect(id)}
-          title={head ? `${shortId(id)} ${head.summary}` : `${id} is not loaded`}>
+          data-tooltip={head ? `${shortId(id)} ${head.summary}` : `${id} is not loaded`}>
           HEAD <span class="mono">{shortId(id)}</span>
         </button>
       {/if}
@@ -1470,10 +1484,10 @@
           <button role="radio" aria-checked={toolbarSide === "unstaged"} class:on={toolbarSide === "unstaged"} disabled={!!toolbarFile && !openUnstaged}
             onclick={() => showSide("unstaged")}
             aria-describedby={toolbarFile && fileCaption ? fileHelpId : undefined}
-            title={!toolbarFile ? "Show unstaged changes" : openUnstaged ? fileCaption ?? "What stays out of the commit" : "Nothing of this file is left out of the commit"}>Unstaged</button>
+            data-tooltip={!toolbarFile ? "Show unstaged changes" : openUnstaged ? fileCaption ?? "What stays out of the commit" : "Nothing of this file is left out of the commit"}>Unstaged</button>
           <button role="radio" aria-checked={toolbarSide === "staged"} class:on={toolbarSide === "staged"} disabled={!!toolbarFile && !openStaged}
             onclick={() => showSide("staged")}
-            title={!toolbarFile ? "Show the next commit" : openStaged ? "What goes into the commit" : "Nothing of this file is staged yet"}>Staged</button>
+            data-tooltip={!toolbarFile ? "Show the next commit" : openStaged ? "What goes into the commit" : "Nothing of this file is staged yet"}>Staged</button>
           {#if toolbarFile && fileCaption}<span id={fileHelpId} hidden>{fileCaption}</span>{/if}
         </div>
       {/if}
@@ -1505,7 +1519,7 @@
               {#snippet meta()}
                 <span>{diffFileCount.toLocaleString()}</span>
                 {#if diffLineTotals}
-                  <span title={diffLineTotals.uncounted ? "Some new files still have no line counts" : undefined}>
+                  <span data-tooltip={diffLineTotals.uncounted ? "Some new files still have no line counts" : undefined}>
                     <FileLineCounts add={diffLineTotals.add} del={diffLineTotals.del} />
                   </span>
                 {:else if diffFileCount}
@@ -1517,7 +1531,7 @@
           {#if visibleSections.length}
             <nav class="section-jumps" aria-label="Jump to diff section">
               {#each visibleSections as { key, title, files } (key)}
-                <button class="button mini text" type="button" title={title} onclick={() => jumpToSection(key)}>
+                <button class="button mini text" type="button" data-tooltip={title} onclick={() => jumpToSection(key)}>
                   <span class="jump-name">{title}</span> <span>{files.length.toLocaleString()}</span>
                 </button>
               {/each}
@@ -1531,7 +1545,7 @@
           {#if amending}
             <div class="wide-amend">
               <div class="amend-files" style:--cap-lane={lane(color)} class:expanded-capsule={lastExpanded}>
-                <ChangesAmendFiles files={visibleLastFiles} total={lastFiles.length} opened={lastOpen}
+                <ChangesAmendFiles source={lastFiles} files={visibleLastFiles} total={lastFiles.length} opened={lastOpen}
                   view={amendView} filter={amendFilter} onFilter={(next) => (amendFilter = next)} outerMatch={diffMatch} {color}
                   expanded={lastExpanded} onToggle={() => (lastExpanded = !lastExpanded)}
                   onOpen={(path) => openLast(lastOpen === path ? null : path, true)} />
@@ -1657,21 +1671,20 @@
   <Menu x={menu.x} y={menu.y} alignRight={menu.alignRight} label={menu.label} entries={menu.entries} onClose={() => (menu = null)} />
 {/if}
 
-  {#snippet filesPane(view: HistoryFilesViewport)}
+  {#snippet filesPane(view: HistoryFilesViewport, title: HistoryFileTitle)}
     <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
     <div class="files history-file-list" use:registerHistoryFiles={view} bind:this={filesBox} aria-label="Working copy"
       data-steps use:tabStepper={{ step: stepper, canStep: canStepFiles, available: scope.fileSteppers }} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth}
       style:--selection-fill={tint(color, "head")} onkeydown={(event) => moveHistoryFileFocus(event, view)}
       style:--changes-row-cursor={dragging ? "grabbing" : null}>
-      <FileList variant="worktree" total={fileCount} {filter} onFilter={filterWorktree} {color} sharedMode>
-        {#snippet tools()}
-          <button class="button icon-only small new-list" onclick={() => newList()} aria-label="New Changelist…" title="New Changelist: a named group of unstaged changes, committed on its own">
-            <LucideIcon name="list-plus" size={13} />
-          </button>
-        {/snippet}
+      <FileList variant="worktree" total={fileFilterCount(filterSource)} source={filterSource}
+        noMatches={!!tree && filtering && !filterSource.some(matches)}
+        partial={tree?.counted === false || lastFiles.length || unstaged.some(f => f.uncounted) ? "Binary counts may be incomplete." : undefined}
+        {filter} onFilter={filterWorktree} {color} sharedMode externalTrigger bind:trigger={filterTrigger}>
         {@render groups(view)}
       </FileList>
     </div>
+    {@render title(optionCount(filter))}
   {/snippet}
 
   {#snippet groups(view: HistoryFilesViewport)}
@@ -1805,14 +1818,6 @@
     display: none;
   }
   .lists :global(.file.bin:hover :is(.counts, .file-line-counts)) { visibility: hidden; }
-  .history-file-list :global(.tools) {
-    padding-inline-end: var(--space-1);
-    gap: calc(var(--history-group-action-inset) - var(--space-1) - var(--history-file-row-height));
-  }
-  .history-file-list .new-list {
-    width: var(--history-file-row-height);
-    height: var(--history-file-row-height);
-  }
   .history-file-list .group + .group { margin-top: 0; }
   .history-file-list .empty {
     display: flex;

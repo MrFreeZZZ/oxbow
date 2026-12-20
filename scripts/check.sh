@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs the checks quietly: each one's full output goes to target/check/<name>.log, and only a
 # one-line summary, or the errors of the checks that failed, reach the terminal.
-#   scripts/check.sh            the checks for what changed since preview (auto)
+#   scripts/check.sh            checks for changes since preview, excluding docs (auto)
+#   scripts/check.sh docs       Markdown, local code map, version pins and changelog
 #   scripts/check.sh ui         Svelte front end: npm test, svelte-check
 #   scripts/check.sh mockups    component lookup, fixtures and portable Svelte previews
 #   scripts/check.sh core       oxbow-core: cargo fmt, clippy, cargo test -p oxbow-core
@@ -40,24 +41,25 @@ if [ ${#groups[@]} -eq 0 ] || [ "${groups[0]}" = auto ]; then
     grep -qE '^(app/src-tauri/|Cargo\.|rust-toolchain\.toml|scripts/tauri-mcp[./])' <<<"$files" && groups+=(tauri)
     grep -qE '^(app/src-tauri/update-channels\.json|\.github/workflows/|app/e2e/(commitPerf|diffSyntaxPerf)\.mjs|scripts/(check\.sh|diff-syntax-perf\.|commit-perf\.|release\.|macos-(package|runner)\.|versioning\.|publish-release\.|updater-test\.))' <<<"$files" && groups+=(release)
     if [ ${#groups[@]} -eq 0 ]; then
-      echo "check: nothing to check (no relevant files changed against the development base)"
+      echo "check: no applicable automatic checks"
       exit 0
     fi
   else
-    groups=(all)
+    groups=(ui mockups core tauri release)
   fi
 fi
 
-want_ui=0 want_mockups=0 want_core=0 want_tauri=0 want_release=0
+want_docs=0 want_ui=0 want_mockups=0 want_core=0 want_tauri=0 want_release=0
 for g in "${groups[@]}"; do
   case $g in
+    docs) want_docs=1 ;;
     ui) want_ui=1 ;;
     mockups) want_mockups=1 ;;
     core) want_core=1 ;;
     tauri) want_tauri=1 ;;
     release) want_release=1 ;;
-    all) want_ui=1 want_mockups=1 want_core=1 want_tauri=1 want_release=1 ;;
-    *) echo "check: unknown group '$g' (ui, mockups, core, tauri, release, all)" >&2; exit 2 ;;
+    all) want_docs=1 want_ui=1 want_mockups=1 want_core=1 want_tauri=1 want_release=1 ;;
+    *) echo "check: unknown group '$g' (docs, ui, mockups, core, tauri, release, all)" >&2; exit 2 ;;
   esac
 done
 
@@ -106,8 +108,15 @@ if [ $want_release = 1 ]; then
   run actionlint cat actionlint -no-color
 fi
 
-if [ $want_ui = 1 ] || [ $want_mockups = 1 ]; then
+if [ $want_docs = 1 ] || [ $want_ui = 1 ] || [ $want_mockups = 1 ]; then
   if ensure_node_modules; then
+    if [ $want_docs = 1 ]; then
+      run docs-tests node_tests node --test scripts/check-docs.test.mjs
+      run docs cat node scripts/check-docs.mjs
+      if grep -q 'public checkout only' "$logs/docs.log"; then
+        echo "docs: public checkout only (local notes absent)"
+      fi
+    fi
     if [ $want_ui = 1 ]; then
       run npm-test node_tests sh -c 'cd app && npm test'
       run svelte-check svelte_errors sh -c 'cd app && npm run check -- --output human'

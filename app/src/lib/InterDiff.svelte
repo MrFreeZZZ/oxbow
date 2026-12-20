@@ -146,12 +146,12 @@
       {@const syntax = card.syntax?.value}
       {@const ranges = syntax && sameSyntaxLook(syntax.theme, selectedTheme) && card[side] && line.text && (line.inner === "context" || line.inner === "added" || line.inner === "removed")
         ? syntax.ranges(line, side) : EMPTY_RANGES}
-      <span class="text" class:diff-ink={code}>{#if words}{#each wordRuns(paintWithSyntax(line.text, words, ranges, null, false)) as run, i (i)}{#if run.word}<span class:diff-fragment={code} class:word={!code}>{@render ink(run.parts, prose)}</span>{:else}{@render ink(run.parts, prose)}{/if}{/each}{:else if ranges.length}{@render ink(paintWithSyntax(line.text, null, ranges, null, false), prose)}{:else}{line.text || " "}{/if}</span>
+      <span class="text" class:diff-source={code} class:diff-ink={code}>{#if words}{#each wordRuns(paintWithSyntax(line.text, words, ranges, null, false)) as run, i (i)}{#if run.word}<span class:diff-fragment={code} class:word={!code}>{@render ink(run.parts, prose)}</span>{:else}{@render ink(run.parts, prose)}{/if}{/each}{:else if ranges.length}{@render ink(paintWithSyntax(line.text, null, ranges, null, false), prose)}{:else}{line.text || " "}{/if}</span>
     {/if}
   </div>
 {/snippet}
 
-<div class="inter">
+<div class="inter" class:diff-indicators={prefs.get("oxbow.diff.renderIndicators")}>
   <div class="cols background-sticky" aria-hidden="true">
     <span>Before <span class="mono">{before}</span></span>
     <span>After <span class="mono">{after}</span></span>
@@ -274,6 +274,8 @@
     line-height: 20px;
   }
   .rows.code {
+    /* Leave room for the series change bar instead of a line number. */
+    --diff-gutter-gap: 5px;
     font-family: var(--code-font);
     font-size: var(--code-size);
     line-height: var(--code-line);

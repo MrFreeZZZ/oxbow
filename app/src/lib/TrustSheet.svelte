@@ -74,11 +74,11 @@
       </div>
     {/if}
     <div class="foot">
-      <button class="button" onclick={() => onAnswer(null)} title={withKeys("Cancel", "Escape")}>Cancel</button>
+      <button class="button" onclick={() => onAnswer(null)} data-tooltip={withKeys("Cancel", "Escape")}>Cancel</button>
       <span class="grow"></span>
       {#if opening}
         <button class="button" onclick={() => onAnswer("trust")}>Trust and Open</button>
-        <button class="button primary" onclick={() => onAnswer("restricted")} title={withKeys("Open Restricted", "Enter")}>Open Restricted</button>
+        <button class="button primary" onclick={() => onAnswer("restricted")} data-tooltip={withKeys("Open Restricted", "Enter")}>Open Restricted</button>
       {:else}
         <button class="button primary" onclick={() => onAnswer("trust")}>Trust This Repository</button>
       {/if}

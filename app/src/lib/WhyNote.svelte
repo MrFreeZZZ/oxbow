@@ -5,7 +5,7 @@
   let { text, warn = false, grow = false }: { text: string; warn?: boolean; grow?: boolean } = $props();
 </script>
 
-<span class="why" class:warn class:grow title={text}>
+<span class="why" class:warn class:grow data-tooltip={text}>
   <LucideIcon name={warn ? "triangle-alert" : "info"} size={14} />
   <span class="text">{text}</span>
 </span>

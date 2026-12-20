@@ -70,22 +70,22 @@
             {#if row.worktree}
               <span class="id worktree-label">{@render worktreeLabel()}</span>
             {:else}
-              <span class="id mono selectable" style:color={plate(color)} title={row.id}>{shortId(row.id)}</span>
-              {#if row.summary}<span class="title" title={row.summary}>{row.summary}</span>{/if}
+              <span class="id mono selectable" style:color={plate(color)} data-tooltip={row.id}>{shortId(row.id)}</span>
+              {#if row.summary}<span class="title" data-tooltip={row.summary}>{row.summary}</span>{/if}
             {/if}
           {:else}
             {#each block.ids.slice(0, MAX_IDS) as id (id)}
               {@const target = lookup(id)}
-              <button class="id mono link" disabled={!target} onclick={() => onSelect(id)} title={target ? `${shortId(id)} ${target.summary}` : `${id} is not loaded`}
+              <button class="id mono link" disabled={!target} onclick={() => onSelect(id)} data-tooltip={target ? `${shortId(id)} ${target.summary}` : `${id} is not loaded`}
                 >{shortId(id)}</button
               >
             {/each}
             {#if block.ids.length === 1}
               {@const summary = lookup(block.ids[0])?.summary}
-              {#if summary}<span class="title" title={summary}>{summary}</span>{/if}
+              {#if summary}<span class="title" data-tooltip={summary}>{summary}</span>{/if}
             {/if}
             {#if block.ids.length > MAX_IDS}
-              <span class="more" title={block.ids.slice(MAX_IDS).map((id) => `${shortId(id)} ${lookup(id)?.summary ?? ""}`).join("\n")}
+              <span class="more" data-tooltip={block.ids.slice(MAX_IDS).map((id) => `${shortId(id)} ${lookup(id)?.summary ?? ""}`).join("\n")}
                 >+{block.ids.length - MAX_IDS}</span
               >
             {/if}

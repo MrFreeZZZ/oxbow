@@ -57,20 +57,23 @@ impl GitLabAccount {
 
 /// The tokens read from the credential store, by host, kept for the session.
 #[derive(Default)]
-pub struct GitLabTokens(Mutex<HashMap<String, String>>);
+pub struct GitLabTokens(Mutex<HashMap<String, (String, String)>>);
 
 impl GitLabTokens {
     /// The token of the account on `host`, from memory or the credential store.
-    fn token(&self, account: &GitLabAccount) -> Option<String> {
+    pub(crate) fn token(&self, account: &GitLabAccount) -> Option<String> {
         let mut cached = self.0.lock().expect("token lock");
-        if !cached.contains_key(&account.host) {
-            let token = crate::accounts::entry(SERVICE, &account.item)
-                .ok()?
-                .get_password()
-                .ok()?;
-            cached.insert(account.host.clone(), token);
+        if let Some((item, token)) = cached.get(&account.host)
+            && item == &account.item
+        {
+            return Some(token.clone());
         }
-        cached.get(&account.host).cloned()
+        let token = crate::accounts::entry(SERVICE, &account.item)
+            .ok()?
+            .get_password()
+            .ok()?;
+        cached.insert(account.host.clone(), (account.item.clone(), token.clone()));
+        Some(token)
     }
 
     /// A client signed in to `host`; fails with a message for people when nobody is.
@@ -136,9 +139,12 @@ pub fn servers(app: &AppHandle) -> Vec<Server> {
 /// needs one.
 pub fn lend_to_git(app: &AppHandle) {
     let app = app.clone();
-    oxbow_core::config::set_gitlab_tokens(Some(Box::new(move |base: &str| {
-        let account = saved(&app).into_iter().find(|a| a.web.eq_ignore_ascii_case(base))?;
-        app.state::<GitLabTokens>().token(&account)
+    oxbow_core::config::set_gitlab_tokens(Some(Box::new(move |remote: &str| {
+        let account = saved(&app)
+            .into_iter()
+            .find(|a| a.server().project_path(remote).is_some())?;
+        let token = app.state::<GitLabTokens>().token(&account)?;
+        Some((account.web, token))
     })));
 }
 

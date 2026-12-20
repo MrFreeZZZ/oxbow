@@ -83,7 +83,7 @@
       <span class="h">Activity</span>
       <span class="every">{auto ? `Auto-fetch every ${every} min` : "Auto-fetch is off"}</span>
       <!-- Reload lives here and in the repository menu: the toolbar keeps only Fetch. -->
-      <button class="button mini reload" onclick={reload} title="Read the repository again, without asking the remote">
+      <button class="button mini reload" onclick={reload} data-tooltip="Read the repository again, without asking the remote">
         <LucideIcon name="rotate-cw" size={13} />
         Reload <span class="keys">{shortcut("reload")}</span>
       </button>
@@ -134,7 +134,7 @@
             {#if item.sub}<span class="detail" class:bad={open || (item.state === "failed" && item.kind === "action")}>{item.sub}</span>{/if}
             {#if commands.length && !open}
               <div class="cmds mono selectable" aria-label="Git commands">
-                <button class="copy" title="Copy the commands" onclick={() => copy(item)}>{copiedId === item.id ? "Copied" : "Copy"}</button>
+                <button class="copy" data-tooltip="Copy the commands" onclick={() => copy(item)}>{copiedId === item.id ? "Copied" : "Copy"}</button>
                 {#each shown as command, i (i)}
                   <div class="cmd"><span class="dollar">$</span> <CommandWords text={command} /></div>
                 {/each}
@@ -158,7 +158,7 @@
     </div>
     <div class="foot">
       <button class="link" onclick={settings}>Fetch Settings…</button>
-      <button class="link" onclick={() => ((activity.open = false), api.openConsole())} title={`Every git command Oxbow ran, with its output (${shortcut("console")})`}>Open Console</button>
+      <button class="link" onclick={() => ((activity.open = false), api.openConsole())} data-tooltip={`Every git command Oxbow ran, with its output (${shortcut("console")})`}>Open Console</button>
     </div>
   </div>
 {/if}

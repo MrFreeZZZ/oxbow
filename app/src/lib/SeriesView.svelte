@@ -181,7 +181,7 @@
           <span class="capsule-label" style:background={bg} style:color={fg}>{t.text}</span>
         {/each}
       </div>
-      <button class="term" onclick={() => copyCommand(series!.command)} title="Copy the command" aria-label="Copy {series.command}">
+      <button class="term" onclick={() => copyCommand(series!.command)} data-tooltip="Copy the command" aria-label="Copy {series.command}">
         <span class="prompt">$</span>
         <span class="words"><b style:color="var(--term-git)">git</b> <span style:color="var(--term-sub)">range-diff</span> <span style:color="var(--term-text)">{series.command.replace(/^git range-diff /, "")}</span></span>
         {#if copied}
@@ -210,7 +210,7 @@
               <span class="byline">
                 {#if p.old && p.new}
                   <span class="mono">{shortId(p.old.id)}</span> → <span class="mono">{shortId(p.new.id)}</span>
-                  {#if p.message}<span class="was" title="Before: {p.old.summary}">· was “{p.old.summary}”</span>{/if}
+                  {#if p.message}<span class="was" data-tooltip="Before: {p.old.summary}">· was “{p.old.summary}”</span>{/if}
                 {:else if p.new}
                   <span class="mono">{shortId(p.new.id)}</span> · {when(p.new)}
                 {:else if p.old}

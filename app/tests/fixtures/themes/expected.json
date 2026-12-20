@@ -1,5 +1,7 @@
 {
   "colors": {
+    "diffEditor.insertedTextBorder": "#BBBBBB77",
+    "diffEditor.removedTextBorder": "#99999978",
     "editor.background": "#FFFFFF",
     "editorBracketHighlight.foreground2": "#AABBCC",
     "diffEditor.insertedLineBackground": "#00FF0044",

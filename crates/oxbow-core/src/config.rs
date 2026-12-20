@@ -40,9 +40,8 @@ pub fn set_github_token(source: Option<TokenSource>) {
 /// list of running processes; on `store` and `erase` it does nothing.
 const GITHUB_HELPER: &str = "credential.https://github.com.helper=!f() { if [ \"$1\" = get ]; then echo username=x-access-token; echo \"password=$OXBOW_GITHUB_TOKEN\"; fi; }; f";
 
-/// The GitLab sign-ins' tokens: given a server's address as a remote's URL starts
-/// (`https://gitlab.example.com`), the token of the account signed in there.
-pub type GitLabTokens = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
+/// Given a web remote without credentials, return the matching GitLab root and its token.
+pub type GitLabTokens = Box<dyn Fn(&str) -> Option<(String, String)> + Send + Sync>;
 
 /// Lend git the GitLab sign-ins for HTTPS remotes on their servers, as [`set_github_token`]
 /// does for GitHub: the user's own helpers are asked first. `None` stops.
@@ -74,9 +73,9 @@ pub(crate) fn lend_tokens(git: &mut Command, dir: &Path, args: &[String]) {
     if let Some(source) = gitlab.as_ref() {
         let lent = urls
             .iter()
-            .filter_map(|url| web_base(url))
-            .filter(|base| !is_github_https(base))
-            .find_map(|base| source(&base).map(|token| (base, token)));
+            .filter_map(|url| crate::gitlab::web_remote(url))
+            .filter(|remote| !is_github_https(remote))
+            .find_map(|remote| source(&remote));
         if let Some((base, token)) = lent {
             git.args(["-c", &format!("credential.{base}.helper={GITLAB_HELPER}")])
                 .env("OXBOW_GITLAB_TOKEN", token);
@@ -115,19 +114,6 @@ fn reached_urls(dir: &Path, args: &[String]) -> Vec<String> {
 #[cfg(test)]
 fn reaches_github(dir: &Path, args: &[String]) -> bool {
     reached_urls(dir, args).iter().any(|url| is_github_https(url))
-}
-
-/// `https://host` (or `http://`) of an HTTP remote URL, without a user name or path: where
-/// git asks credentials for.
-fn web_base(url: &str) -> Option<String> {
-    let (scheme, rest) = url.split_once("://")?;
-    let scheme = scheme.to_ascii_lowercase();
-    if scheme != "https" && scheme != "http" {
-        return None;
-    }
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
-    (!host.is_empty()).then(|| format!("{scheme}://{}", host.to_ascii_lowercase()))
 }
 
 /// `https://github.com/…`, also with a user name before the host.
@@ -952,12 +938,14 @@ mod tests {
 
     #[test]
     fn a_gitlab_sign_in_goes_only_to_its_server() {
+        use crate::gitlab::web_remote;
+        use crate::gitlab_api::Server;
         assert_eq!(
-            web_base("https://anna@Git.Corp:8443/team/app.git").as_deref(),
-            Some("https://git.corp:8443")
+            web_remote("https://anna@Git.Corp:8443/team/app.git").as_deref(),
+            Some("https://git.corp:8443/team/app.git")
         );
-        assert_eq!(web_base("git@git.corp:team/app.git"), None);
-        assert_eq!(web_base("ssh://git@git.corp/team/app.git"), None);
+        assert_eq!(web_remote("git@git.corp:team/app.git"), None);
+        assert_eq!(web_remote("ssh://git@git.corp/team/app.git"), None);
 
         let dir = tempfile::tempdir().unwrap();
         let init = |args: &[&str]| {
@@ -979,8 +967,13 @@ mod tests {
             "http://gitlab.acme.test:8929/acme/billing.git",
         ]);
         init(&["remote", "add", "other", "https://git.example.com/a/b.git"]);
-        set_gitlab_tokens(Some(Box::new(|base: &str| {
-            (base == "http://gitlab.acme.test:8929").then(|| "glpat-secret".to_owned())
+        let servers = [
+            Server::parse("http://gitlab.acme.test:8929").unwrap(),
+            Server::parse("https://git.acme.test:8443/Team/Forge/").unwrap(),
+        ];
+        set_gitlab_tokens(Some(Box::new(move |remote| {
+            let server = servers.iter().find(|s| s.project_path(remote).is_some())?;
+            Some((server.web.clone(), "glpat-secret".to_owned()))
         })));
         let lent = |args: &[&str]| {
             let mut git = Command::new("git");
@@ -993,30 +986,49 @@ mod tests {
         };
         let other = lent(&["other", "main"]);
         let origin = lent(&["-u", "origin", "main"]);
+        let scoped = lent(&["https://alice@Git.Acme.Test:8443/Team/Forge/org/app.git"]);
+        for remote in [
+            "https://git.acme.test:8443/Team/Forge2/org/app.git",
+            "https://git.acme.test:8443/team/forge/org/app.git",
+            "https://git.acme.test:8443/Team/Forge/../other/org/app.git",
+            "https://git.acme.test:8443/Team/Forge/%2e%2e/other/org/app.git",
+            "http://git.acme.test:8443/Team/Forge/org/app.git",
+            "https://git.acme.test:9443/Team/Forge/org/app.git",
+        ] {
+            let git = lent(&[remote]);
+            assert_eq!(git.get_args().count(), 0, "{remote}");
+            assert!(git.get_envs().all(|(name, _)| name != "OXBOW_GITLAB_TOKEN"));
+        }
         set_gitlab_tokens(None);
         assert_eq!(other.get_args().count(), 0);
         let args: Vec<String> = origin.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(args.len(), 2);
         assert!(args[1].starts_with("credential.http://gitlab.acme.test:8929.helper=!f()"));
 
-        // The helper answers git for that server.
-        let mut git = Command::new("git");
-        git.args(["-c", "credential.helper=", "-c", &args[1], "credential", "fill"])
-            .env("OXBOW_GITLAB_TOKEN", "glpat-secret")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
-        let mut child = git.spawn().expect("git runs");
-        use std::io::Write;
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(b"protocol=http\nhost=gitlab.acme.test:8929\n\n")
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
-        let text = String::from_utf8_lossy(&output.stdout);
+        // A single command can reach several remotes. Check how Git scopes the actual helper.
+        let fill = |command: &Command, url: &str| {
+            use std::io::Write;
+            let fallback = "credential.helper=!echo username=fallback; echo password=fallback";
+            let mut child = Command::new("git")
+                .args(["-c", "credential.helper="])
+                .args(command.get_args())
+                .args(["-c", fallback, "credential", "fill"])
+                .current_dir(dir.path())
+                .envs(command.get_envs().filter_map(|(k, v)| Some((k, v?))))
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            writeln!(child.stdin.take().unwrap(), "url={url}\n").unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let text = fill(&origin, "http://gitlab.acme.test:8929/acme/billing.git");
         assert!(text.contains("username=oauth2"), "{text}");
         assert!(text.contains("password=glpat-secret"), "{text}");
+        assert!(fill(&scoped, "https://git.acme.test:8443/Team/Forge/org/app.git").contains("password=glpat-secret"));
+        assert!(!fill(&scoped, "https://git.acme.test:8443/Team/Forge2/org/app.git").contains("glpat-secret"));
     }
 }

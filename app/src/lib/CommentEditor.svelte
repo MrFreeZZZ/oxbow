@@ -61,7 +61,7 @@
   <textarea bind:this={box} bind:value {placeholder} rows="3" spellcheck="true"></textarea>
   <div class="buttons">
     {#if suggest}
-      <button class="button small text suggest" onclick={suggestChange} title="Write the lines as a suggestion, then change them to what they should be">
+      <button class="button small text suggest" onclick={suggestChange} data-tooltip="Write the lines as a suggestion, then change them to what they should be">
         <LucideIcon name="diff" size={13} />
         Suggest Change
       </button>
@@ -69,7 +69,7 @@
     {#if addOff}<span class="why">{addOff}</span>{/if}
     <button class="button small text" onclick={onCancel}>Cancel</button>
     {#if now && onNow}<button class="button small" disabled={empty} onclick={onNow}>{now}</button>{/if}
-    <button class="button small primary" disabled={empty || !!addOff} title={addOff ?? undefined} onclick={onAdd}>{add}</button>
+    <button class="button small primary" disabled={empty || !!addOff} data-tooltip={addOff ?? undefined} onclick={onAdd}>{add}</button>
   </div>
 </div>
 

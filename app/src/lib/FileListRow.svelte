@@ -32,7 +32,7 @@
 
 {#snippet main()}
   <button type="button" class={[grouped ? "name diff-list-row-control" : "file diff-list-row diff-list-file diff-list-row-control", className]}
-    data-file-focus={fileKey} aria-current={selected ? "true" : undefined} {title} {...attrs}>
+    data-file-focus={fileKey} aria-current={selected ? "true" : undefined} data-tooltip={title} {...attrs}>
     <span class="file-mainline">
       {#if identity}
         {@render identity()}
@@ -46,7 +46,7 @@
       {#if change}
         {#if counts}<FileBadge file={change} showRename={false} trimZero={fileListDefaults.trimZero} />{/if}
         {@const badge = changeBadge[change.status]}
-        <span class="diff-list-badge {badge.tone}" title={badge.title}>{badge.text}</span>
+        <span class="diff-list-badge {badge.tone}" data-tooltip={badge.title}>{badge.text}</span>
       {/if}
     </span>
     {#if preview}<span class="file-preview">{@render preview()}</span>{/if}

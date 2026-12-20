@@ -7,10 +7,10 @@
 </script>
 
 <span class="fold-all" role="group" aria-label="Fold diffs">
-  <button {disabled} onclick={() => onFold(true)} aria-label="Collapse all files" title="Collapse All Files">
+  <button {disabled} onclick={() => onFold(true)} aria-label="Collapse all files" data-tooltip="Collapse All Files">
     <LucideIcon name="chevrons-down-up" size={14} />
   </button>
-  <button {disabled} onclick={() => onFold(false)} aria-label="Expand all files" title="Expand All Files">
+  <button {disabled} onclick={() => onFold(false)} aria-label="Expand all files" data-tooltip="Expand All Files">
     <LucideIcon name="chevrons-up-down" size={14} />
   </button>
 </span>

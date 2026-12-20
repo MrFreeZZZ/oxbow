@@ -33,21 +33,21 @@
     title={all ? "Select none" : "Select all"} disabled={!files.length}
     onclick={(e) => { keysTo(e, ".gname"); events.selectAll(); }} />
   <button class="chev" aria-expanded={expanded} aria-label={foldLabel}
-    title={foldDisabled ? "Shown while the filter is on" : foldLabel} disabled={foldDisabled} onclick={events.toggle}>
+    data-tooltip={foldDisabled ? "Shown while the filter is on" : foldLabel} disabled={foldDisabled} onclick={events.toggle}>
     <svg class="chevron" class:open={expanded} viewBox="0 0 16 16"><path fill="currentColor" stroke="none" d="M5.75 4.5v7L10.25 8Z" /></svg>
   </button>
   <button class="gname diff-list-row-control" data-file-focus={historyFileKey("group", group)} onkeydown={events.keyDown} onkeyup={events.keyUp} onclick={events.open}
-    aria-current={selected ? "true" : undefined} aria-expanded={expanded} title={showTitle}>
+    aria-current={selected ? "true" : undefined} aria-expanded={expanded} data-tooltip={showTitle}>
     <span class="gtitle" class:cltitle={!!changelist} style:color={plate(color)}>{name}</span>
     {#if changelist}<span class="clmark" style:color={plate(color)}><LucideIcon name="list-checks" size={13} /></span>{/if}
     <span class="n">{filtering ? `${files.length} of ${total}` : total}</span>
-    {#if changelist && active}<span class="active" title="New changes go here: files that start changing join this list">Active</span>{/if}
+    {#if changelist && active}<span class="active" data-tooltip="New changes go here: files that start changing join this list">Active</span>{/if}
   </button>
   {#if picked.length}
     {#if group !== "staged"}
       {@const fresh = picked.every((f) => f.status === "untracked")}
       {@const what = picked.length === 1 ? splitPath(picked[0].path).name : `${picked.length} files`}
-      <button class="discard held" disabled={blocked} onclick={() => events.discard?.()} aria-label={fresh ? `Delete ${what}` : `Discard changes in ${what}`} title={fresh ? `Delete ${what}…` : `Discard changes in ${what}…`}>
+      <button class="discard held" disabled={blocked} onclick={() => events.discard?.()} aria-label={fresh ? `Delete ${what}` : `Discard changes in ${what}`} data-tooltip={fresh ? `Delete ${what}…` : `Discard changes in ${what}…`}>
         <LucideIcon name="trash-2" size={14} />
       </button>
     {/if}
@@ -55,12 +55,12 @@
       {#if feedback}{feedback}{:else if picked.length === 1}{verb} File{:else}{verb} {picked.length}<span class="word"> Files</span>{/if}
     </button>
   {:else if changelist ? total > 0 : files.length > 0}
-    <button class="button mini" disabled={blocked} onclick={events.all} title={changelist ? `Commit the changes of ${name}, and only those` : undefined}>
+    <button class="button mini" disabled={blocked} onclick={events.all} data-tooltip={changelist ? `Commit the changes of ${name}, and only those` : undefined}>
       {feedback ?? (changelist ? "Commit…" : filtering && files.length < total ? `${verb} Shown` : `${verb} All`)}
     </button>
   {/if}
   {#if changelist}
-    <button class="button icon-only mini" onclick={events.menu} aria-label="{name} menu" title="Stage, stash, rename or delete {name}">
+    <button class="button icon-only mini" onclick={events.menu} aria-label="{name} menu" data-tooltip="Stage, stash, rename or delete {name}">
       <LucideIcon name="ellipsis" size={13} />
     </button>
   {/if}

@@ -17,7 +17,8 @@ const js = ts.transpile(`
     let draft = $state.raw(null);
     let refresh = $state(0);
     let settings = $state("initial");
-    const diffSettings = () => settings;
+    let ignoring = $state(false);
+    const diffSettings = flag => settings + flag;
     const session = {
       get pr() { return prState; }, lab, number, saves: { target: { project } }, loadViewing: async () => {},
       get draft() { return draft; }, shown: null,
@@ -32,6 +33,7 @@ const js = ts.transpile(`
       refresh: () => { refresh++; },
       toggle: () => { whole = !whole; },
       settings: () => { settings = "changed"; },
+      ignore: () => { ignoring = !ignoring; },
       loadMore,
       sameLines,
       canComment: () => notes.can(null, null, 0),
@@ -223,6 +225,29 @@ test("refresh retries a failed first diff page at the same tips", async (t) => {
   await settle();
   assert.equal(state.error, null);
   assert.equal(state.diffs[0].file.path, "first");
+});
+
+test("Ignore Whitespace reloads review pages without refetching and discards late results", async (t) => {
+  const { state, fetches, compares, pages, stop } = fixture();
+  t.after(stop);
+  fetches[0].resolve(result("first"));
+  await settle();
+  compares[0].resolve(comparison("first"));
+  await settle();
+  assert.equal(pages[0].args[6], false);
+  state.ignore();
+  await settle();
+  assert.equal(pages[1].args[6], true);
+  pages[1].resolve({ diffs: [diff("filtered")], next: 7 });
+  await settle();
+  const more = state.loadMore();
+  assert.equal(pages[2].args[6], true);
+  pages[2].resolve({ diffs: [], next: null });
+  await more;
+  pages[0].resolve({ diffs: [diff("original")], next: null });
+  await settle();
+  assert.deepEqual(state.diffs, [diff("filtered")]);
+  assert.equal(fetches.length, 1);
 });
 
 test("a stale fetch, comparison and page cannot replace Files for the latest base", async (t) => {

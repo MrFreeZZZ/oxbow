@@ -9,6 +9,12 @@
   color-scheme: light dark;
   --window-base: #ffffff;
   --win: var(--theme-window, var(--window-base));
+  /* Light repository tabs and selected files share the Pearl surface. */
+  --pearl-ink: #354e67;
+  --pearl-base: color-mix(in srgb, var(--pearl-ink) 7%, var(--win));
+  --pearl-sheen: linear-gradient(to bottom, rgb(255 255 255 / 90%), rgb(255 255 255 / 42%));
+  --pearl-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pearl-ink) 16%, transparent),
+    inset 0 2px 0 rgb(255 255 255 / 75%), 0 1px 3px rgb(34 54 74 / 9%);
   /* Structural surfaces can reveal the single window image. */
   --surface-main: var(--win);
   --surface-side: var(--side);
@@ -112,6 +118,13 @@
   /* Header branch badges, the current chain block and selected rows share this branch tint. */
   --tint-head: 10%;
   --tint-head-border: 28%;
+  /* VS Code's inline merge hues stay fixed across graph palettes and code themes. */
+  --conflict-current: #40c8ae;
+  --conflict-incoming: #40a6ff;
+  --conflict-resolved: #adaca8ee;
+  --conflict-resolved-border: #86868649;
+  --conflict-resolved-active-border: #c1c1c1cc;
+  --conflict-word: 22%;
   /* Diff file headers mirror the soft rounded project capsules in the tab strip. */
   --diff-bar-fill: 16%;
   --diff-bar-border: 34%;
@@ -314,6 +327,7 @@
   --tint-bar: 15%;
   --tint-head: 11%;
   --tint-head-border: 30%;
+  --conflict-word: 28%;
   --diff-bar-fill: 18%;
   --diff-bar-border: 38%;
   --diff-bar-shut-fill: 7%;
@@ -938,6 +952,80 @@ button.top.key-focus {
 .diff-row-removed-whole:not(.lit) {
   --whole-diff-layer: linear-gradient(var(--diff-del-word), var(--diff-del-word));
   --diff-found-bg: transparent;
+}
+
+/* The sign stays outside selectable code and the horizontal scroller.
+   Leave 3px after the number, including when its last column is blank. */
+.diff-indicators {
+  --indicator-width: max(14px, 1ch + 5px);
+}
+.diff-indicators .diff-grid,
+.diff-indicators .diff-source {
+  position: relative;
+}
+.diff-indicators .diff-source {
+  display: block;
+  margin-left: var(--indicator-width);
+}
+.diff-indicators .diff-grid::before {
+  /* Use this side's text track, excluding space filled by a taller opposite side. */
+  grid-area: 1 / -2 / 2 / -1;
+}
+.diff-indicators :is(.diff-row-added, .diff-row-added-whole) {
+  --indicator-stem: linear-gradient(transparent calc(50% - 4.5px), currentColor 0 calc(50% + 4.5px), transparent 0);
+}
+.diff-indicators :is(.diff-row-added, .diff-row-added-whole, .diff-row-removed, .diff-row-removed-whole) {
+  &.diff-grid::before, > .diff-source::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    left: calc(3px - var(--diff-gutter-gap) - var(--indicator-width));
+    width: 9px;
+    color: var(--code-fg, var(--code));
+    opacity: 0.7;
+    /* One thin sign per visual line, independent of the selected font. */
+    background-image:
+      linear-gradient(transparent calc(50% - 0.5px), currentColor 0 calc(50% + 0.5px), transparent 0),
+      var(--indicator-stem, none);
+    background-size: 100% var(--code-line), 1px var(--code-line);
+    background-position: center top;
+    background-repeat: repeat-y;
+    pointer-events: none;
+  }
+}
+
+/* VS Code uses the same border for a changed line and its inner ranges.
+   Keep the gutter clear and draw over the fill without shifting glyphs. */
+.diff-row-added, .diff-row-added-whole { --diff-edge: var(--diff-add-border); }
+.diff-row-removed, .diff-row-removed-whole { --diff-edge: var(--diff-del-border); }
+:is(
+  [data-diff-borders~="add"] :is(.diff-row-added, .diff-row-added-whole),
+  [data-diff-borders~="del"] :is(.diff-row-removed, .diff-row-removed-whole)
+) {
+  &.diff-grid, > .diff-source {
+    position: relative;
+  }
+  > .diff-source {
+    flex: 1;
+    display: block;
+  }
+  /* The last grid column stays put when the code scrolls horizontally. */
+  &.diff-grid::after {
+    grid-column: -2 / -1;
+  }
+  &.diff-grid::after, > .diff-source::after {
+    content: "";
+    position: absolute;
+    inset: 0 0 0 -3px;
+    border: 1px solid var(--diff-edge);
+    pointer-events: none;
+  }
+  .diff-fragment {
+    outline: 1px solid var(--diff-edge);
+    outline-offset: -1px;
+    border-radius: 0;
+    padding-block: 0;
+  }
 }
 
 .diff-ink {

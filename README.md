@@ -53,9 +53,15 @@ Use ↑ and ↓ to move through commits and files. Press → to expand a commit 
 
 Open **File List View** to switch between **View as List** and **View as Tree**. The list puts filenames first, with the folder beside each name. The tree groups files in collapsible folders. Oxbow remembers this choice across History, Changes, Compare and Stashes.
 
-**Filter files** appears automatically when a list contains five or more distinct files. In shorter lists, click the magnifying glass in the header. The field stays visible when it shares a row with other controls, as in **Uncommitted changes** and **Stashes**.
+**Filter files** appears automatically when a list contains five or more distinct files. In shorter lists, click the magnifying glass in the header. A partially staged file counts once in **Uncommitted changes**. The field stays visible when it shares a row with other tools, as in **Stashes** and **Quick Open**.
 
-For the commit shown in History above, enter `tests/` to see just `retry.test.ts`. The filter ignores case and matches both the old and new paths of a renamed file. Press **Esc** to clear the search. Press it again to close a field you opened with the magnifying glass.
+For the commit shown in History above, enter `tests/` to see just `retry.test.ts`. The filter ignores case and matches both the old and new paths of a renamed file. Use **File Filters** beside the field to combine that path with **Modified** and `.ts`. Select more extensions to include any of them. Option-click (Alt-click on Windows and Linux) to keep just one choice in a section.
+
+As you scroll through a long list in History, the pinned title shows how many **File Filters** options are active. The count excludes the text in **Filter files**. Click the title to return to the start of the list without losing your selected file. The **New Changelist** button beside **Uncommitted changes** also stays available when the title is pinned.
+
+**Show** uses recognized source filenames, supported image formats and confirmed binary files. An image can also be binary. **Exclude** removes known lock files or generated files such as minified JavaScript and source maps. Available choices depend on the list. Counts show distinct paths before filtering. A selected type that disappears stays checked with a count of zero.
+
+**Esc** closes the menu. In the field, **Esc** clears the text, then the remaining filters, then closes a field opened with the magnifying glass. **Reset All Filters** clears this list in one step. Deep Recovery uses object IDs and its own size filter.
 
 ### Review the diff
 
@@ -64,6 +70,10 @@ Stage or unstage files from their rows in **Uncommitted changes**. Use **Hide Di
 Drag the divider between the graph and the diff to give either pane more room. When you resize the pinned sidebar, the panes keep their proportions until one reaches its minimum width. Oxbow remembers the layout across tabs.
 
 Each file’s diff header stays visible as you scroll through its changes. Expand unchanged lines around a hunk or choose **Show All** to see the entire file without losing your place. **Hide Unchanged** folds the context again. Added and deleted files use the full width of the diff pane in History and Stashes.
+
+In History, Compare and File History, open **Text** to compare committed versions. **Normalize JSON** sorts object keys in documents and JSON Lines while preserving array order and exact numbers. **Normalize Embedded JSON** handles objects and arrays within a log line. Ignore timestamps or UUIDs, or add patterns under **Settings → Diff & Text → Custom Filters**. Choose **Original** to see what the filters hid. Files, patches and Git statistics stay unchanged.
+
+The selection applies to this repository tab. **Save as Default** starts new tabs with these filters. **Disable All Filters** turns them off in this tab, and **Reset to Defaults** restores the saved selection. **Clear Default Filters** leaves open tabs alone. Under **Text → Whitespace**, **Ignore Whitespace** changes the comparison and **Show Invisible Characters** marks spaces, tabs and line endings. On very long lines or lines with many spaces or tabs, only the line ending is marked. Both count toward the active filters in this tab. The space button in Stashes and other comparisons shares the same **Ignore Whitespace** choice. Changes always shows whitespace edits, and Blame has its own setting. Choose **Save as Default** to include them in new tabs.
 
 ## Compare branches and commits
 
@@ -113,13 +123,17 @@ Compare a file with your working copy or save a copy of that revision. In **File
 
 In **Uncommitted changes**, click **Commit…** or press Command+Shift+Enter on macOS or Ctrl+Shift+Enter on Windows and Linux. Choose staged changes, a changelist or **Without Changes**. Review and stage changes by section in the full-width diff.
 
-**Read a diff.** Choose **Unified** for a single column or **Side by Side** for two. In History, Compare and File History, the two-column view aligns similar lines between committed versions and highlights the parts that changed. Hatched space marks lines with no counterpart on the other side.
+**Read a diff.** Choose **Unified** for a single column or **Side by Side** for two. In History, Compare and File History, the two-column view aligns similar lines between committed versions and highlights the parts that changed. Hatched space marks lines with no counterpart on the other side. The **+** and **−** markers are on by default and repeat on each wrapped line. To hide them, turn off **Show + and − markers** in **Settings → Diff & Text → Diff display**.
 
 **Edit a stack.** Reorder, reword, edit, squash, fix up or drop commits across branches built on one another. Move a commit to another branch in the stack, split it in two or move the stack onto the latest trunk commit. Oxbow previews the rewrite and reports the first conflict, commits that would become empty and branches that would need a force push.
 
-**Review on GitHub and GitLab.** Sign in to GitHub or connect GitLab with a personal access token. Review a pull request or merge request alongside its diff, comments and CI status. Mark files as viewed, draft a review or use **Apply Suggestion** to replace the lines a comment refers to.
+**Review on GitHub and GitLab.** Sign in to GitHub or connect GitLab with a personal access token. If your GitLab server uses a path prefix, include the full address with a trailing slash, such as `https://git.example.com/forge/`. Review a pull request or merge request alongside its diff, comments and CI status. Mark files as viewed, draft a review or use **Apply Suggestion** to replace the lines a comment refers to.
 
-GitLab integration has automated tests against a local test server. Live GitLab validation is pending.
+**GitHub Actions and GitLab Pipelines.** Open **Actions** or **Pipelines** in the sidebar. The count shows running workflows or pipelines across the project. Select it to filter the list. **Latest failures** checks the newest run for each ref in the loaded history, separately for each GitHub workflow.
+
+Inspect jobs, search the log, open a source line at the run’s commit or save an artifact. Start, cancel or retry a run where supported. GitLab also supports manual jobs and deployment decisions when the server provides the necessary details. Check the project and ref before confirming. Avoid entering secrets in workflow inputs or pipeline variables.
+
+The provider integrations have automated tests against local servers. Validation of the CI actions with live accounts is pending.
 
 **Find the breaking commit.** Start Bisect with a known good commit and a bad one. Mark each revision **Good** or **Bad**, or **Skip** one you can’t test. Git narrows the range to the first bad commit or, if you skipped revisions, a set of candidates. You can continue a bisect started in the terminal.
 
@@ -128,7 +142,11 @@ GitLab integration has automated tests against a local test server. Live GitLab 
 On Windows and Linux, press **F10** or click **⋮** beside **Settings** to open the **Main Menu** on Home or in a repository. In narrow windows, look there for actions that no longer fit in the toolbar. On macOS, use the system menu bar and the toolbar’s **More** menu.
 
 - Clone or initialize a repository, publish it on GitHub or GitLab, and fetch, pull or push. Create worktrees and open them in separate windows. Create, delete and push tags.
-- Merge, rebase, cherry-pick or revert. If Git stops for conflicts, resolve them in the three-way editor or abort the operation.
+- Merge, rebase, cherry-pick or revert. If Git stops for conflicts, resolve them in the three-way editor or abort the operation. Click the conflict counter to revisit a decision, or use **Search file** to find text in one column or all three. Open **Base** to compare either side with the common ancestor. Inspect **History** or **Blame** for the selected lines, or choose **Use Base** to restore those lines in Result.
+  - Check individual lines and use the side arrow to add them to Result. Click **Mark Block Resolved** below the code to finish that block. If you take both sides in full, **Swap Order** reverses them.
+  - Use **All unresolved** to apply a choice across the file. If you have started a block, the menu reads **Untouched blocks** and skips your partial selection. The number shows how many blocks the choice affects.
+  - For independent edits on the same line, click **Combine changes** beside **CONFLICT** to preview the merged line before applying it.
+  - Open **Review Result** to compare the live draft with either side or the common ancestor. Follow the line markers to check where changes came from, then return to the editor or choose **Save and Stage**.
 - Right-click a commit and choose **Patches → Save as Patch…**. To export a series, select the first commit and right-click the last one on the same line of history. The **Patches** menu shows the commit count and both endpoints. **Apply Patches…** imports a series as commits or applies a plain diff to the working copy.
 - Inspect Git LFS pointers, download files with `git-lfs` and add tracking rules to `.gitattributes`. Clone and open submodules, check out their recorded commits or pull from the branches they follow.
 - Open a file from its diff or enable **Show Open in Editor button** in **Settings → General → Windows** to open the checkout from the toolbar. Open a terminal from the sidebar. Choose both apps in **Settings → External Tools**.
@@ -138,7 +156,7 @@ On Windows and Linux, press **F10** or click **⋮** beside **Settings** to open
 
 ## Work with individual files in a stash
 
-Open **Stashes** and search by message, branch or filename. Expand a stash and use **Filter files** to narrow just that stash by path. Click a file for its diff or use **Open Changes** on the stash to review everything together.
+Open **Stashes** and search by message, branch or filename. Expand a stash and use **Filter files** to narrow just that stash by path, file type or change type. Click a file for its diff or use **Open Changes** on the stash to review everything together.
 
 Use the checkboxes or **Shift+Space** to select files for **Stash Actions**. Checked files stay selected even when a filter hides them. Clear the filter to review the full selection before applying it.
 
@@ -266,7 +284,7 @@ A dot marks a setting or group saved in `settings.json`, even if the file explic
 
 Open **Settings → Appearance → Theme** or run **Color Theme** from the command palette. The shortcut is Command+K then Command+T on macOS or Ctrl+K then Ctrl+T on Windows and Linux. Search the 20 built-in VS Code themes and your installed themes by name. Use the arrow keys to preview a theme across open windows. Press Enter to apply it or Escape to return to your saved colors.
 
-Choose **Browse Additional Color Themes…** to search [Open VSX](https://open-vsx.org/) and preview individual variants before installing a package. **Import Theme…** accepts a VSIX package, a JSON or JSONC theme file, or an installed VS Code extension. Oxbow copies the theme data without running extension code.
+Choose **Browse Additional Color Themes…** to search [Open VSX](https://open-vsx.org/) and preview individual variants before installing a package. **Import Theme…** accepts a VSIX package, a JSON or JSONC theme file, or an installed VS Code extension. Oxbow copies the theme data without running extension code. If a theme defines borders for insertions or deletions, Oxbow draws them around changed lines and text fragments.
 
 Click the gear beside an installed theme. For an Open VSX package, choose **Check for Updates**. If a newer stable version is available, choose **Update…** to preview it before confirming. For a local package, choose **Reimport…**. If a change removes a theme you use, Oxbow shows which theme will replace it. **Uninstall…** removes only Oxbow’s copy.
 
@@ -301,7 +319,7 @@ Choose a package from the **Download** table in the [latest Release](https://git
 - **Linux x64:** `.AppImage` or `.deb`.
 - **Windows x64:** `-setup.exe`. The installer ships without an Authenticode signature.
 
-In **Settings → General → Updates**, select **Check Now**. When an update is available, **Release Notes** shows what changed. The **Download** table links to packages for each platform.
+In **Settings → General → Updates**, select **Check Now**. If the update includes **Release Notes**, expand them to see what changed. The **Download** table links to packages for each platform.
 
 On macOS and Windows, or if you use the Linux AppImage, choose **Download Update** to update in the app. Oxbow verifies the download against the signature in `latest.json`. For a Linux `.deb` installation, download the new package from the release page.
 
@@ -350,8 +368,9 @@ From the repository root, create a demo repository in a fresh temporary director
 
 ```sh
 demo_dir=$(mktemp -d) && scripts/make-demo-repo.sh "$demo_dir/oxbow-demo"
-scripts/check.sh      # checks applicable to changes since preview
-scripts/check.sh all  # formatting, lint, type, unit, mockup and distribution checks
+scripts/check.sh       # checks for changes since preview, excluding documentation
+scripts/check.sh docs  # Markdown links, tool versions and dependency pins
+scripts/check.sh all   # documentation, formatting, lint, type, unit, mockup and distribution checks
 ```
 
 ## Architecture

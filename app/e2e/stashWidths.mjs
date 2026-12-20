@@ -76,7 +76,7 @@ async function checkWidths(page, stash) {
   await split();
 
   const selector = stash ? ".stash-files" : ".history .inline-files";
-  (await page.until(() => page.all(`${selector} button[title="a-new.txt"]`)[0], "single-file entry")).click();
+  (await page.until(() => page.all(`${selector} button[data-tooltip="a-new.txt"]`)[0], "single-file entry")).click();
   await page.until(() => files().length === 1 && file("a-new.txt"), "only the selected file");
   await full("a-new.txt", "added");
   if (page.button("No wrap").getAttribute("aria-pressed") !== "true") await page.click("No wrap");
@@ -137,7 +137,7 @@ async function checkWidths(page, stash) {
   await page.until(() => !comparison.querySelector('.file-toggle[aria-expanded="true"]'), "Option-click collapses every section");
   altClick();
   await page.until(() => !comparison.querySelector('.file-toggle[aria-expanded="false"]'), "Option-click expands every section");
-  (await page.until(() => page.all('.compare [data-comparison-files] button[title="a-new.txt"]')[0], "standalone Compare file")).click();
+  (await page.until(() => page.all('.compare [data-comparison-files] button[data-tooltip="a-new.txt"]')[0], "standalone Compare file")).click();
   const added = 'section.file[data-path="a-new.txt"]';
   const unchanged = (where, name) => page.until(() => page.all(`${where} ${added} .half.empty`).length, `${name} still shows the empty half`);
   await page.until(() => files().length === 1 && file("a-new.txt"), "single reversed comparison");

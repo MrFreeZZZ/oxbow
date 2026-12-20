@@ -4,19 +4,8 @@
 
 import { prefs } from "./prefs.svelte";
 import type { FileDiff } from "./types";
-import { imageType } from "./unusual";
-
-/** Written by tools, rarely read in a review. */
-const generated = [
-  /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|Gemfile\.lock|poetry\.lock|uv\.lock|Pipfile\.lock|composer\.lock|go\.sum|Podfile\.lock|Package\.resolved|flake\.lock|mix\.lock|pubspec\.lock)$/,
-  /\.min\.(js|css)$/,
-  /\.(js|css)\.map$/,
-  /\.snap$/,
-];
-
-export function isGenerated(path: string): boolean {
-  return generated.some((re) => re.test(path));
-}
+import { imageType, isGenerated } from "./fileKinds";
+export { isGenerated } from "./fileKinds";
 
 /** Why the file starts folded in Smart mode, or null when it starts open. */
 export function foldReason(diff: FileDiff, over = prefs.get("oxbow.diff.foldOver")): string | null {

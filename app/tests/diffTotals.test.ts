@@ -50,7 +50,7 @@ test("open History lists keep metadata alive without keeping their inactive comm
   const createPanel = Function(`
     const id = "commit", tab = null, whole = false, DIFF = "diff", FULL = "full";
     const api = { stopReads: () => Promise.resolve() };
-    const diffSettings = () => "", untrack = callback => callback();
+    const ignoring = false, diffSettings = () => "", untrack = callback => callback();
     const detail = { files: [{ path: "a" }] }, firstFiles = new Map([["a", detail.files[0]]]);
     let update, showDetails, diffs, summary, summaryKey, firstPage, loadingMore, shownTab, error, diffRequest = 0;
     const $effect = effect => { update = effect; };
@@ -148,6 +148,7 @@ const source = `
   ${findCode}
   ${digitsCode}
   const diff = $derived(shown.files[0]);
+  const filter = $derived(diff?.filter);
   const isShut = $derived(diff ? isFolded(diff) : false);
   const kind = $derived(diff ? special(diff) : null);
   const cut = $derived(${fileCut});
@@ -550,4 +551,15 @@ test("an Unstaged reload reuses context and totals of the same index blob", asyn
     assert.equal(f.calls.length, 2);
     assert.equal(slots.opened.value, undefined);
   } finally { f.stop(); }
+});
+
+test("filtered gaps use the processed line count without requesting original context", (t) => {
+  const file = diff("config.json", "blob", {
+    old: null, new: null, filter: { total: 8 },
+    hunks: [{ oldStart: 3, oldLines: 1, newStart: 3, newLines: 1, lines: contextLines(3, 0, [{ text: "processed" }]) }],
+  });
+  const f = fixture("after", [file]);
+  t.after(f.stop);
+  assert.deepEqual(f.state.drawn().map(piece => piece.kind === "folded" ? [piece.from, piece.to] : piece.kind), [[1, 2], "hunk", [4, 8]]);
+  assert.equal(f.calls.length, 0);
 });

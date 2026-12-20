@@ -1,6 +1,5 @@
 <script lang="ts">
   import CheckboxMark from "./CheckboxMark.svelte";
-  import { tooltip } from "./tooltip";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { modal } from "./modal";
@@ -31,6 +30,7 @@
     branch,
     color,
     toastTop = 60,
+    toastBottom = 16,
     toastInsetLeft = 0,
     toastHeader = null,
     toastAnchor = null,
@@ -39,6 +39,7 @@
     branch: string | null;
     color: number;
     toastTop?: number;
+    toastBottom?: number;
     toastInsetLeft?: number;
     toastHeader?: HTMLElement | null;
     toastAnchor?: HTMLElement | null;
@@ -362,7 +363,7 @@
   <!-- Run without asking: out of sight unless it takes a while, so a quick stage never flashes. -->
   <div class="dim" class:quiet={confirm.quiet && running}>
     <div class="sheet" use:modal role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-busy={running}>
-      <div class="top">
+      <div class="top" class:editor={!!request.filterPreview}>
         <span
           class="tile"
           style:background={shown.tone === "err" ? "var(--danger-soft)" : shown.tone === "warn" ? "var(--orange-soft)" : tint(color, "label")}
@@ -399,10 +400,13 @@
       {/if}
 
       {#if request.fields?.length && confirm.phase === "ask"}
-        <div class="fields" bind:this={fieldsBox}>
+        <div class="fields" class:editor={!!request.filterPreview} bind:this={fieldsBox}>
           {#each request.fields as field, i (i)}
             <div class="field">
-              <span class="label">{field.label}</span>
+              <span class="label">
+                {#if field.icon}<LucideIcon name={field.icon} size={14} color="var(--accent)" />{/if}
+                {field.label}
+              </span>
               <div class="inputs">
                 {#if field.color}
                   {@const color = field.color}
@@ -477,7 +481,7 @@
                         class:mono={chip.mono}
                         aria-pressed={chip.on}
                         disabled={!!chip.off}
-                        title={chip.off}
+                        data-tooltip={chip.off}
                         onclick={() => !chip.on && confirm.change(chip.pick())}>{chip.label}</button
                       >
                     {/each}
@@ -491,6 +495,28 @@
             </div>
           {/each}
         </div>
+      {/if}
+
+      {#if request.filterPreview && confirm.phase === "ask"}
+        {@const test = request.filterPreview}
+        <section class="test" aria-label="Filter preview">
+          <div class="test-side">
+            <div class="sample-head">
+              <label for={titleId+'-sample'}><LucideIcon name="text-cursor-input" size={14} color="var(--accent)"/>Sample</label>
+              {#if test.auto}<small>Auto</small>{:else}
+                <button type="button" class="restore" onclick={()=>confirm.edit(test.edit())}>Use Auto Sample</button>
+              {/if}
+            </div>
+            <input id={titleId+'-sample'} class="text mono" value={test.initial?'':test.sample} maxlength="4096"
+              placeholder={test.initial?test.sample:'Enter text to test'} spellcheck="false"
+              oninput={(event)=>confirm.edit(test.edit(event.currentTarget.value))}/>
+          </div>
+          <div class="direction"><LucideIcon name="arrow-right" size={16} color="var(--green)"/></div>
+          <div class="test-side">
+            <label for={titleId+'-result'}><LucideIcon name="diff" size={14} color="var(--accent)"/>Result {#if test.status}<small>{test.status}</small>{/if}</label>
+            <output class="mono" class:initial={test.initial} id={titleId+'-result'} for={titleId+'-sample'}>{test.result}</output>
+          </div>
+        </section>
       {/if}
 
       {#if request.preview && confirm.phase === "ask"}
@@ -521,7 +547,7 @@
               <div class="part-group">{item.group}</div>
             {/if}
             <div class="part">
-              <span class="part-words"><span class="part-name" class:mono={!item.words} title={item.name}>{item.name}</span></span>
+              <span class="part-words"><span class="part-name" class:mono={!item.words} data-tooltip={item.name}>{item.name}</span></span>
               <span class="part-state" class:code={item.code} class:wrap={item.wrap}>{item.meta}</span>
             </div>
           {/each}
@@ -544,11 +570,11 @@
               <span class="part-words">
                 <span class="mono part-name">{part.name}</span>
                 {#if part.state === "failed"}
-                  <span class="part-why" title={part.error ?? ""}>{#if part.inner}In <span class="mono">{part.inner.slice(part.name.length + 1)}</span>, its own submodule: {/if}{(request.partWhy ?? errorLine)(part.error ?? "")}</span>
+                  <span class="part-why" data-tooltip={part.error ?? ""}>{#if part.inner}In <span class="mono">{part.inner.slice(part.name.length + 1)}</span>, its own submodule: {/if}{(request.partWhy ?? errorLine)(part.error ?? "")}</span>
                 {/if}
               </span>
               {#if part.state === "started" && part.bytes}
-                <span class="part-state part-bytes" title="{bytes(part.bytes.done)} of {bytes(part.bytes.total)}">
+                <span class="part-state part-bytes" data-tooltip="{bytes(part.bytes.done)} of {bytes(part.bytes.total)}">
                   <span class="part-bar"><span style:width="{part.bytes.total ? Math.min(100, (100 * part.bytes.done) / part.bytes.total) : 0}%"></span></span>
                   {bytes(part.bytes.done)} of {bytes(part.bytes.total)}
                 </span>
@@ -563,7 +589,7 @@
       {#if request.options?.length && confirm.phase === "ask"}
         <div class="options">
           {#each request.options as option (option.label)}
-            <button class="option" use:tooltip={option.tooltip} role="checkbox" aria-checked={option.on} onclick={() => confirm.change(option.toggle())}>
+            <button class="option" data-tooltip={option.tooltip} role="checkbox" aria-checked={option.on} onclick={() => confirm.change(option.toggle())}>
               <CheckboxMark on={option.on} />
               <span class="option-words"><span>{option.label}</span>{#if option.sub}<span class="sub">{option.sub}</span>{/if}</span>
             </button>
@@ -627,7 +653,7 @@
       {/if}
 
       {#if note && confirm.phase === "ask"}
-        <div class="back">
+        <div class="back" class:tip={!!request.filterPreview}>
           {#if /\bUndo\b|\bback\b/.test(note)}
             <LucideIcon name={icons.undo} size={14} />
           {:else}
@@ -646,7 +672,7 @@
         <div class="bar">
           <span class="light"></span><span class="light"></span><span class="light"></span>
           <span class="where">{request.local || !repo ? "zsh" : `zsh · ${repo}`}</span>
-          <button class="copy" onclick={copy} disabled={!copyCommands.length || guarded} title={guarded ? "This command requires Oxbow’s checks or patch input." : undefined}>
+          <button class="copy" onclick={copy} disabled={!copyCommands.length || guarded} data-tooltip={guarded ? "This command requires Oxbow’s checks or patch input." : undefined}>
             <LucideIcon name="copy" size={11} />
             {copied ? "Copied" : "Copy"}
           </button>
@@ -697,7 +723,7 @@
       {#if running}
         <div class="run">
           <span class="track"><span class="fill" class:busy={confirm.progress === null} style:width="{confirm.progress ?? 30}%"></span></span>
-          <button class="button" onclick={() => confirm.stop()} title={withKeys("Stop", "Escape")}>Stop</button>
+          <button class="button" onclick={() => confirm.stop()} data-tooltip={withKeys("Stop", "Escape")}>Stop</button>
         </div>
       {:else}
         <div class="foot">
@@ -717,13 +743,13 @@
             {@const alt = request.alt}
             <button class="alt" onclick={() => confirm.change(alt.request())}>{alt.label}</button>
           {/if}
-          {#if !failed && blocked}
+          {#if !failed && blocked && !request.filterPreview}
             <WhyNote text={blocked} grow />
           {:else}
             <span class="note">{failed ? (recovery?.note ?? "Nothing else was run.") : ""}</span>
           {/if}
           {#if failed}
-            <button class="button" onclick={() => confirm.cancel()} title={withKeys(recovery?.close ?? "Close", "Escape")}>{recovery?.close ?? "Close"}</button>
+            <button class="button" onclick={() => confirm.cancel()} data-tooltip={withKeys(recovery?.close ?? "Close", "Escape")}>{recovery?.close ?? "Close"}</button>
             {#if consoleTarget}
               <button class="button" class:primary={!recoveryAction} bind:this={consoleButton} onclick={() => confirm.openConsole()}>Open in Console</button>
             {/if}
@@ -733,8 +759,8 @@
               <button class="button primary" bind:this={goButton} onclick={() => confirm.act()}>{recovery.act.label}</button>
             {/if}
           {:else}
-            <button class="button" bind:this={cancelButton} onclick={() => confirm.cancel()} title={withKeys("Cancel", "Escape")}>Cancel</button>
-            <button class="button primary" class:danger={request.danger} bind:this={goButton} disabled={!confirm.canGo} title={request.invalid ?? withKeys(request.button, multiline ? "Mod+Enter" : "Enter")} onclick={() => confirm.go()}>{request.button}</button>
+            <button class="button" bind:this={cancelButton} onclick={() => confirm.cancel()} data-tooltip={withKeys("Cancel", "Escape")}>Cancel</button>
+            <button class="button primary" class:danger={request.danger} bind:this={goButton} disabled={!confirm.canGo} data-tooltip={request.invalid ?? withKeys(request.button, multiline ? "Mod+Enter" : "Enter")} onclick={() => confirm.go()}>{request.button}</button>
           {/if}
         </div>
       {/if}
@@ -748,6 +774,7 @@
     <div
       bind:this={toastEl}
       class="toast {toast.tone} pos-{toastPosition}"
+      style:--toast-bottom="{toastBottom}px"
       style:--toast-top="{measuredTop ?? toastTop}px"
       style:--toast-inset-left="{toastInsetLeft}px"
       style:--toast-center-x={measuredCenterX === null ? undefined : `${measuredCenterX}px`}
@@ -760,7 +787,7 @@
       </span>
       <span class="words">{toast.text}</span>
       {#if confirm.toastUndo}<button class="undo" onclick={() => confirm.undo()}>Undo</button>{/if}
-      <button class="close" title="Close" aria-label="Close" onclick={() => confirm.dismiss()}>
+      <button class="close" data-tooltip="Close" aria-label="Close" onclick={() => confirm.dismiss()}>
         <LucideIcon name="x" size={11} />
       </button>
       {#if confirm.toastTime}<span class="time" style:animation-duration="{confirm.toastTime}ms"></span>{/if}
@@ -769,6 +796,48 @@
 {/if}
 
 <style>
+  .top.editor { align-items: center; }
+  .editor .label { display: flex; align-items: center; gap: 4px; width: 106px; }
+  .back.tip {
+    padding: 10px 12px;
+    border-radius: var(--radius-l);
+    background: color-mix(in srgb, var(--accent) 7%, var(--win));
+    border: 0.5px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  .back.tip > :global(svg) { color: var(--accent); flex-shrink: 0; }
+  .editor input::placeholder { color: var(--text2); }
+  @media (max-width: 500px) {
+    .fields.editor { padding-left: 0; }
+  }
+  .test {
+    display:grid;grid-template-columns:minmax(0,1fr) 16px minmax(0,1fr);
+    gap:6px 10px;padding:12px;align-items:center;background:var(--field);border-radius:var(--radius-l);
+    border:0.5px solid var(--sep);color:var(--text2);font-size:var(--text-small);
+  }
+  .sample-head {display:flex;align-items:center;justify-content:space-between}
+  .restore {font:inherit;color:var(--accent);padding:0;background:transparent;border:0}
+  .restore:hover {text-decoration:underline}
+  .test-side {display:contents}
+  .test-side:last-child > label {grid-area:1/3}
+  .test input.text {grid-area:2/1}
+  .test output {grid-area:2/3}
+  .test input.text, .test output {font-family:var(--mono);line-height:16px;min-width:0}
+  .test label,.sample-head {line-height:16px;align-items:center}
+  .test label, .editor .label {font-size:var(--text-body);font-weight:600;color:var(--text)}
+  .test label {display:flex;gap:4px;flex-wrap:wrap}
+  .test label small {margin-left:auto}
+  .test small {font-size:var(--text-caption);font-weight:400;color:var(--text2)}
+  .test input.text {width:100%;min-width:0;font-size:var(--text-small)}
+  .test input::placeholder, .test output.initial {color:var(--text2)}
+  .direction {grid-area:2/2;display:grid;place-items:center;justify-self:center}
+  .test output {color:var(--text);padding:6px 0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:88px;overflow:auto;user-select:text;-webkit-user-select:text}
+  @media(max-width:580px){
+    .test {grid-template-columns:minmax(0,1fr);gap:4px}
+    .test-side:last-child > label,.test input.text,.test output,.direction {grid-area:auto}
+    .direction {transform:rotate(90deg)}
+  }
+
+
   .dim {
     position: fixed;
     inset: 0;
@@ -1382,13 +1451,13 @@
     --tone-soft: var(--toast-info-soft);
   }
   .toast.pos-bottomCenter {
-    bottom: 16px;
+    bottom: var(--toast-bottom);
     left: var(--toast-center-x, calc(50% + var(--toast-inset-left, 0px) / 2));
     transform: translateX(-50%);
     animation-name: toast-in-bottom-center;
   }
   .toast.pos-bottomRight {
-    bottom: 16px;
+    bottom: var(--toast-bottom);
     right: 16px;
     animation-name: toast-in-bottom;
   }

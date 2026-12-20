@@ -46,7 +46,7 @@
 
 <div class="picker" class:commit={!!subject}>
   <button bind:this={trigger} class="toolbar-control toolbar-picker field" aria-label={label + " " + compareLabel(value)}
-    aria-describedby={subject ? subjectId : undefined} title={subject ? value + " · " + subject : value}
+    aria-describedby={subject ? subjectId : undefined} data-tooltip={subject ? value + " · " + subject : value}
     onclick={() => open = !open} aria-haspopup="dialog" aria-expanded={open}>
     {#if isTag}
       <LucideIcon name="tag" size={16} color="var(--tag-border)" />

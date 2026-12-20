@@ -9,6 +9,7 @@ pub mod bisect;
 pub mod browse;
 pub mod changelists;
 pub mod checks;
+pub mod ci;
 pub mod cli;
 pub mod commit;
 pub mod compare;
@@ -55,6 +56,7 @@ pub mod stash;
 pub mod submodules;
 pub mod suggestion;
 pub mod tags;
+pub mod text_filters;
 pub mod trust;
 pub mod user_commands;
 pub mod watch;
@@ -87,8 +89,8 @@ pub use lfs::{LfsChange, LfsPattern, LfsPointer, LfsStatus};
 pub use localhistory::{LocalHistory, LocalHistoryProblem, LocalVersion};
 pub use notkept::{NotKept, PushedCommit, SizedFile};
 pub use operation::{
-    Chunk, ConflictFile, ConflictSide, ConflictSource, MergeMethod, MergePreview, MergeTool, Operation, OperationKind,
-    Pick, Renamed, Resolution,
+    Chunk, ConflictDiff, ConflictFile, ConflictHistory, ConflictRevision, ConflictSide, ConflictSource, MergeMethod,
+    MergePreview, MergeTool, Operation, OperationKind, Pick, Renamed, Resolution,
 };
 pub use oplog::{HeadState, OpEntry, RefMove, SnapshotComparison, StashMove, StashRecord, Trees};
 pub use patches::{PatchFile, PatchPreview};

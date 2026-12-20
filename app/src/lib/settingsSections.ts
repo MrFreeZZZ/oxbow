@@ -1,6 +1,7 @@
 // The Settings window's sections for Oxbow's own settings, which save at once to settings.json
 // and reach the main window through prefs: General, Appearance, Diff & Text and External Tools.
 
+import { builtInFiltersGroup, textFiltersGroup } from "./settingsTextFilters";
 import { ABSTRACT_PRESETS, isAbstractBackground, resolveBackgroundSource } from "./abstractBackgrounds";
 import {
   backgroundIntensity, previewIntensity, saveIntensity,
@@ -380,15 +381,15 @@ export const diffSection: Section = {
         }),
         prefRow("oxbow.diff.contextLines", "Context lines", "popup", { sub: "Unchanged lines kept around each change", options: () => opts(1, 3, 5, 10) }),
         prefRow("oxbow.diff.wordHighlight", "Highlight changed words", "switch"),
+        prefRow("oxbow.diff.renderIndicators", "Show + and − markers", "switch"),
         prefRow("oxbow.diff.wrap", "Wrap long lines", "switch", { sub: () => `Off, long lines run on and scroll sideways${shortcut("wrap") ? ` · ${shortcut("wrap")}` : ""}` }),
-        prefRow("oxbow.diff.ignoreWhitespace", "Ignore whitespace changes", "switch", {
-          sub: "In commits and stashes. Changes stays exact, so staging matches what you see",
-        }),
         prefRow("oxbow.diff.boldFileNames", "Bold file names", "switch", {
           sub: "In diff file headers; folder paths stay regular",
         }),
       ],
     },
+    builtInFiltersGroup(),
+    textFiltersGroup(),
     {
       title: "File folding & large diffs",
       rows: [

@@ -7,7 +7,7 @@ import { pickWorkbenchColors, themeHex } from "./workbenchTheme.ts";
 export type CachedTheme = { revision: string; theme: CodeTheme };
 export const THEME_SLOTS = ["oxbow.theme.manual", "oxbow.theme.light", "oxbow.theme.dark"] as const;
 const paletteKeys = ["bg", "fg", "kw", "str", "type", "fn", "num", "com", "add", "del"];
-const layerKeys = ["foreground", "addLine", "delLine", "addWord", "delWord", "lineNumber"];
+const layerKeys = ["foreground", "addLine", "delLine", "addBorder", "delBorder", "addWord", "delWord", "lineNumber"];
 
 function validColors(value: unknown, keys: string[], required = false) {
   return !!value && typeof value === "object" && !Array.isArray(value)

@@ -215,7 +215,7 @@
         role="combobox" aria-controls={listId} aria-expanded="true" aria-autocomplete="list"
         aria-activedescendant={current ? listId + "-" + indices.get(current.value) : undefined}
         aria-label="Search branches, tags and commits" placeholder="Branch, tag, commit message, SHA or author" autocomplete="off" spellcheck="false"/>
-      {#if query}<button class="clear" tabindex="-1" aria-label="Clear the filter" title="Clear the filter" onclick={() => { query = ""; reset(); input.focus(); }}><LucideIcon name="x" size={13} /></button>{/if}
+      {#if query}<button class="clear" tabindex="-1" aria-label="Clear the filter" data-tooltip="Clear the filter" onclick={() => { query = ""; reset(); input.focus(); }}><LucideIcon name="x" size={13} /></button>{/if}
     </div>
   </div>
   <div class="list" id={listId} role="listbox" aria-label="Revisions" bind:this={list}>
@@ -228,7 +228,7 @@
           <button role="option" aria-selected={current === item} aria-current={field?.value === item.value ? "true" : undefined}
             class:on={current === item} disabled={item.disabled}
             id={i >= 0 ? listId + "-" + i : undefined} tabindex="-1" class="item" class:commit={!!row}
-            title={row ? row.summary + " · " + row.authorEmail + " · " + new Date(row.time * 1000).toLocaleString() : item.title}
+            data-tooltip={row ? row.summary + " · " + row.authorEmail + " · " + new Date(row.time * 1000).toLocaleString() : item.title}
             onmousemove={() => { if (i >= 0) { active = item.value; submitSha = false; } }} onmousedown={e => e.preventDefault()} onclick={() => onPick(item.value)}>
             <span class="icon" class:tag={item.icon === "tag"} style:color={item.icon === "git-branch" ? lane(0) : undefined}><LucideIcon name={item.icon} size={16} /></span>
             <span class="text">

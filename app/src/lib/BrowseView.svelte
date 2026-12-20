@@ -7,7 +7,7 @@
   import FileList from "./FileList.svelte";
   import FileListRow from "./FileListRow.svelte";
   import { fileListDefaults } from "./fileListSettings";
-  import type { FileFilterState } from "./fileFilter";
+  import { fileFilterActive, optionCount, type FileFilterCounts, type FileFilterState } from "./fileFilter";
   import { listView } from "./listView.svelte";
   import { activateFile, fileFocusDirection, focusFileRow, moveHistoryFileFocus } from "./diffFileNavigation";
   import { pressed } from "./shortcuts";
@@ -44,6 +44,7 @@
     rev: requestedRev,
     label = null,
     path: requestedPath = null,
+    line,
     lookup,
     copy,
     onPath,
@@ -60,6 +61,7 @@
     label?: string | null;
     /** The file shown. */
     path?: string | null;
+    line?: number;
     lookup: (id: string) => HistoryRow | undefined;
     copy: (text: string, done: string) => void;
     /** Another file was picked: Back comes back to it. */
@@ -97,7 +99,9 @@
   let error = $state<string | null>(null);
   let filter = $state.raw<FileFilterState>({ text: "" });
   const query = $derived(filter.text.trim());
-  const paged = $derived(!listView.tree || !!query);
+  const filtering = $derived(fileFilterActive(filter));
+  const paged = $derived(!listView.tree || filtering);
+  let counts = $state.raw<FileFilterCounts>();
   let closedMatches = $state.raw(new Set<string>());
   let anchor: { key: string; offset: number } | undefined;
   let mode = $state<"path" | "content">("path");
@@ -127,7 +131,8 @@
   let comparing = $state(false);
   let picked = $state.raw<(BrowseJump & { rev: string; path: string }) | null>(null);
   const readerText = $derived(file?.text != null && !picture && !comparing ? browseText(file.text) : null);
-  const jump = $derived(picked?.rev === rev && picked.path === path ? picked : null);
+  const jump = $derived(picked?.rev === rev && picked.path === path ? picked :
+    line && path && path === requestedPath ? { rev, path, line, query: "", matchCase: false } : null);
   let findOpen = $state(false);
   let findField = $state<FindField>();
   let find = $state({ text: "", matchCase: false });
@@ -281,6 +286,7 @@
       closedMatches = new Set();
       folders = new Map();
       pathCount = undefined;
+      counts = undefined;
       open = new Set();
       error = null;
       find = { text: "", matchCase: false };
@@ -305,7 +311,7 @@
     path;
     content;
     listView.tree;
-    query;
+    filter;
     untrack(() => {
       if (content) return;
       if (!paged) void revealTree();
@@ -380,27 +386,27 @@
   function restorePosition() {
     if (content || list?.contains(document.activeElement)) return;
     if (path) revealHistoryFile(list, path);
-    else if (!query && anchor) {
+    else if (!filtering && anchor) {
       const top = historyFileTop(fileViewport.view, anchor.key);
       if (top !== undefined) fileViewport.view.scrollTo(top + anchor.offset);
     }
   }
 
   function filterFiles(next: FileFilterState) {
-    if (!query && next.text.trim()) {
+    if (!filtering && fileFilterActive(next)) {
       const top = fileViewport.view.node?.scrollTop ?? 0;
       const hit = historyFileAt(fileViewport.view, top, true);
       anchor = hit && { key: hit.key, offset: top - hit.top };
     }
     filter = next;
     closedMatches = new Set();
-    if (query) fileViewport.view.scrollTo(0);
+    if (filtering) fileViewport.view.scrollTo(0);
   }
 
   function toggle(dir: string) {
-    const next = new Set(query ? closedMatches : open);
+    const next = new Set(filtering ? closedMatches : open);
     if (!next.delete(dir)) next.add(dir);
-    if (query) closedMatches = next;
+    if (filtering) closedMatches = next;
     else {
       open = next;
       if (open.has(dir)) void readFolder(rev, dir);
@@ -408,7 +414,7 @@
   }
 
   function collapseFolders() {
-    if (query) closedMatches = new Set(matchesTree.keys());
+    if (filtering) closedMatches = new Set(matchesTree.keys());
     else open = new Set();
     const parent = path?.split("/")[0];
     focusAfterLayout(entries => entries.find(entry => entry.key === parent) ?? entries[0]);
@@ -435,13 +441,13 @@
     }
   }
 
-  let pathsResult = $state.raw<{ rev: string; query: string; hits: string[]; next: FileSearchCursor | null } | null>(null);
-  const page = $derived(pathsResult?.rev === rev && pathsResult.query === query ? pathsResult : null);
+  let pathsResult = $state.raw<{ rev: string; filter: FileFilterState; hits: string[]; next: FileSearchCursor | null } | null>(null);
+  const page = $derived(pathsResult?.rev === rev && pathsResult.filter === filter ? pathsResult : null);
   const matchesTree = $derived(matchingFolders(page?.hits ?? []));
-  const expanded = $derived(query ? new Set([...matchesTree.keys()].filter(dir => dir && !closedMatches.has(dir))) : open);
+  const expanded = $derived(filtering ? new Set([...matchesTree.keys()].filter(dir => dir && !closedMatches.has(dir))) : open);
   const rows = $derived.by(() => {
     if (!listView.tree) return (page?.hits ?? []).map(key => ({ key, item: pathItem(key), depth: 0 }));
-    return treeRows(query ? matchesTree : folders, expanded).map(row => ({ ...row, key: row.item.path }));
+    return treeRows(filtering ? matchesTree : folders, expanded).map(row => ({ ...row, key: row.item.path }));
   });
   let pathError = $state<string | null>(null);
   let pathBusy = $state(false);
@@ -459,21 +465,21 @@
     };
   });
   $effect(() => {
-    const text = query;
+    const state = filter;
     const at = rev;
     const suppressed = content || !paged;
     ++searchId;
     pathsResult = null;
     pathError = null;
     pathBusy = false;
-    if (!suppressed) untrack(() => void filterPaths(at, text));
+    if (!suppressed) untrack(() => void filterPaths(at, state));
   });
 
-  async function filterPaths(at: string, text: string, after: FileSearchCursor | null = null) {
+  async function filterPaths(at: string, state: FileFilterState, after: FileSearchCursor | null = null) {
     const id = ++searchId;
     pathBusy = true;
     pathError = null;
-    const current = () => id === searchId && at === rev && text === query && !content && paged;
+    const current = () => id === searchId && at === rev && state === filter && !content;
     const fail = (err: unknown) => {
       if (!current()) return;
       pathBusy = false;
@@ -495,9 +501,11 @@
       worker.onmessage = (event: MessageEvent<FileSearchResult>) => {
         if (!current() || event.data.id !== id) return;
         const { hits, next } = event.data;
-        const focused = more && document.activeElement === more;
-        pathsResult = { rev: at, query: text, hits: after ? [...(page?.hits ?? []), ...hits] : hits, next };
+        if (event.data.counts) counts = event.data.counts;
         pathBusy = false;
+        if (!paged) return;
+        const focused = more && document.activeElement === more;
+        pathsResult = { rev: at, filter: state, hits: after ? [...(page?.hits ?? []), ...hits] : hits, next };
         if (!after) void tick().then(restorePosition);
         else if (focused) {
           const added = new Set(hits);
@@ -506,7 +514,7 @@
       };
       worker.onerror = (event) => fail(event.message || "Couldn’t filter the files.");
       const reveal = path ?? anchor?.key;
-      worker.postMessage({ ...(all ? { paths: all } : {}), query: text, id, after, reveal } satisfies FileSearchRequest);
+      worker.postMessage({ ...(all ? { paths: all } : {}), filter: state, needCounts: !counts, id, after, reveal } satisfies FileSearchRequest);
     } catch (error) {
       fail(error);
     } finally {
@@ -622,7 +630,7 @@
     aria-disabled={submodule || undefined}
     onclick={event => { event.currentTarget.focus({ preventScroll: true }); pick(item); }}
     onkeydown={event => rowKey(event, r)} oncontextmenu={event => rowMenu(event, item)}
-    title={submodule ? `${item.path}: a submodule, another repository's commit` : item.path}>
+    data-tooltip={submodule ? `${item.path}: a submodule, another repository's commit` : item.path}>
     {#snippet metadata()}
       {#if item.size}<span class="size">{bytes(item.size)}</span>{/if}
     {/snippet}
@@ -633,8 +641,8 @@
   <section class="side" aria-label="Files at {shortId(rev)}">
     <div class="top">
       <span class="sha mono">{shortId(rev)}</span>
-      {#if label}<span class="label" title={label}>{label}</span>{/if}
-      <span class="summary" title={row?.summary}>{row?.summary ?? ""}</span>
+      {#if label}<span class="label" data-tooltip={label}>{label}</span>{/if}
+      <span class="summary" data-tooltip={row?.summary}>{row?.summary ?? ""}</span>
     </div>
     {#key rev}
       {#if content}
@@ -642,6 +650,9 @@
       {:else}
         <div class="standalone-files expanded-capsule active" style:--cap-lane={lane(row?.graph.color ?? 0)}>
           <FileList bind:this={field} variant={snapshot ? "saved" : "browse"} total={fileCount} {filter}
+            source={counts ?? []} noMatches={paged && page?.hits.length === 0}
+            partial={counts ? undefined : pathError ? "Couldn’t load file types." : "Reading file types…"}
+            onOpenFilters={() => { if (!counts && !pathBusy) void filterPaths(rev, filter); }}
             onFilter={filterFiles} onFilterCleared={restorePosition} onkeydown={filterKey} color={row?.graph.color}>
             {#snippet header(controls)}
               <div class="file-heading">
@@ -679,12 +690,12 @@
               {:else if !paged && !folders.has("")}
                 <p class="hint" role="status">Reading the files…</p>
               {:else if !paged || !pathError}
-                <p class="hint" role="status">{query ? `No file of ${shortId(rev)} has “${query}” in its path.` : "This commit has no files."}</p>
+                <p class="hint" role="status">{optionCount(filter) ? "No files match the filter." : query ? `No file of ${shortId(rev)} has “${query}” in its path.` : "This commit has no files."}</p>
               {/if}
               {#if paged && (pathError || page?.next)}
                 {#if pathError}<p class="error" role="alert">{pathError}</p>{/if}
                 <button class="button small path-more" bind:this={more} aria-disabled={pathBusy} onclick={() => {
-                  if (!pathBusy) void filterPaths(rev, query, page?.next);
+                  if (!pathBusy) void filterPaths(rev, filter, page?.next);
                 }}>{pathBusy ? "Listing the files…" : pathError ? "Retry" : "Show More"}</button>
               {/if}
             </div>
@@ -696,19 +707,19 @@
 
   <section class="main" style:width={`${panelWidth}px`} style:max-width={panelMaxWidth}
     aria-label={comparing ? "Compare with Working Copy" : (path ?? "File")}>
-    <button class="vertical-splitter" title="Drag to resize" tabindex="-1" onpointerdown={onGrip} aria-label="Resize file tree"></button>
+    <button class="vertical-splitter" data-tooltip="Drag to resize" tabindex="-1" onpointerdown={onGrip} aria-label="Resize file tree"></button>
     {#if path && comparing}
       <WorkingCopyPanel commit={rev} summary={row?.summary ?? null} file={asFile(path)} color={row?.graph.color ?? 0} {version} onClose={() => (comparing = false)} />
     {:else if path}
       {@const where = splitPath(path)}
       <div class="head">
-        <span class="path" title={path}><span class="dir">{where.dir}</span><b>{where.name}</b></span>
+        <span class="path" data-tooltip={path}><span class="dir">{where.dir}</span><b>{where.name}</b></span>
         {#if file}<span class="muted">{bytes(file.size)}{lineCount !== null ? ` · ${lineCount.toLocaleString()} ${lineCount === 1 ? "line" : "lines"}` : ""}</span>{/if}
         <span class="spacer"></span>
-        {#if !snapshot}<button class="button" onclick={() => fileHistory(path)} title="The commits that changed it, from {shortId(rev)} back">
+        {#if !snapshot}<button class="button" onclick={() => fileHistory(path)} data-tooltip="The commits that changed it, from {shortId(rev)} back">
           <LucideIcon name="history" size={13} />File History
         </button>{/if}
-        <button class="button" onclick={() => saveAs(path)} title="Write it somewhere as it is in {shortId(rev)}">Save As…</button>
+        <button class="button" onclick={() => saveAs(path)} data-tooltip="Write it somewhere as it is in {shortId(rev)}">Save As…</button>
       </div>
       {#if fileError}
         <p class="error" role="alert">{fileError}</p>

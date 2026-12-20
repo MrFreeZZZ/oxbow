@@ -36,7 +36,9 @@
   import { addProblem, commentable, covers, liveThreads, lineKey, placeOf, pushedText, spotLabel, spotOf, type Thread, type Writing } from "./reviewDraft";
   import { hunkText, suggestedRange, suggestionBlock, type BodyPart } from "./suggestion";
 
+  import { ignoreSpaces } from "./textFilters";
   const scope = useRepoScope();
+  const ignoring = $derived(scope.textSelection.has(ignoreSpaces));
   const { api } = scope;
 
   let {
@@ -153,10 +155,10 @@
     const editor = untrack(() => session);
     const switching = !!display && !!display.reviewBase !== !!fromReview;
     const wholeFile = switching ? whole : false;
-    const settings = switching ? diffSettings() : null;
+    const settings = switching ? diffSettings(ignoring) : null;
     let active = true;
     const current = () => active && session === editor && snapshot === target && choice === mode
-      && (!mode.since || reviewed === fromReview) && (!switching || (whole === wholeFile && diffSettings() === settings));
+      && (!mode.since || reviewed === fromReview) && (!switching || (whole === wholeFile && diffSettings(ignoring) === settings));
     comparing = true;
     compare(fromReview ?? base, head, fromReview ? "tips" : "split").then(async (c) => {
       if (!current()) return;
@@ -164,7 +166,7 @@
       const same = previous?.from === c.from && previous.targetId === c.targetId && !firstPageFailed;
       // Keep the old mode on screen until there is a page ready for the requested mode.
       const page = switching && !same && c.files.length
-        ? await api.compareDiffPage(c.from, c.targetId, 0, PAGE_LINES, wholeFile, MODE_DIFF)
+        ? await api.compareDiffPage(c.from, c.targetId, 0, PAGE_LINES, wholeFile, MODE_DIFF, ignoring)
         : null;
       if (!current()) return;
       if (!same) {
@@ -216,7 +218,7 @@
   $effect(() => {
     const c = comparison;
     const wholeFile = whole;
-    const settings = diffSettings();
+    const settings = diffSettings(ignoring);
     if (!c) return;
     const page = prepared?.comparison === c ? prepared.page : null;
     prepared = null;
@@ -225,9 +227,9 @@
     counts = null;
     more = null;
     firstPageFailed = false;
-    const still = () => currentDiff === still && comparison === c && whole === wholeFile && diffSettings() === settings;
+    const still = () => currentDiff === still && comparison === c && whole === wholeFile && diffSettings(ignoring) === settings;
     currentDiff = still;
-    if (!page && c.files.length) api.compareDiffPage(c.from, c.targetId, 0, PAGE_LINES, wholeFile, DIFF).then(
+    if (!page && c.files.length) api.compareDiffPage(c.from, c.targetId, 0, PAGE_LINES, wholeFile, DIFF, ignoring).then(
       (page) => {
         if (!still()) return;
         diffs = page.diffs;
@@ -254,7 +256,7 @@
     if (more) return more;
     const start = next;
     const wholeFile = whole;
-    const pending = api.compareDiffPage(c.from, c.targetId, start, PAGE_LINES, wholeFile, DIFF).then(
+    const pending = api.compareDiffPage(c.from, c.targetId, start, PAGE_LINES, wholeFile, DIFF, ignoring).then(
       (page) => {
         if (!current() || next !== start) return;
         diffs = [...diffs, ...page.diffs];
@@ -451,7 +453,7 @@
     role="checkbox"
     aria-checked={on}
     aria-label="Viewed"
-    title={viewedTitle(path)}
+    data-tooltip={viewedTitle(path)}
     onclick={(e) => {
       e.stopPropagation();
       setViewed(path, !on);
@@ -465,6 +467,7 @@
 <div class="files-tab">
   <div class="list" style:--file-deletion-width={fileDeletionWidth(files)}>
     <FileListPane variant="pull" title="Files changed" groups={[{ label: "Files", files }]} {color}
+      partial={counts ? undefined : "Binary counts may be incomplete."}
       selected={picked} loading={!comparison && loading ? "Reading files…" : undefined}
       change={file => file} onOpen={file => reveal(file.path)} onMenu={fileMenu}
       check={({ path }) => ({
@@ -473,7 +476,7 @@
       })}>
       {#snippet summary()}
         {#if session.files}
-          <div class="progress" title={session.lab ? "Files ticked Viewed, on this computer" : "Files ticked Viewed, here and on GitHub"}>
+          <div class="progress" data-tooltip={session.lab ? "Files ticked Viewed, on this computer" : "Files ticked Viewed, here and on GitHub"}>
             <span>Viewed {session.viewedCount} of {session.files}</span>
             <span class="bar"><span style:width="{(session.viewedCount * 100) / session.files}%"></span></span>
           </div>
@@ -482,12 +485,12 @@
       {/snippet}
       {#snippet metadata(file)}
         {#if session.dismissed.has(file.path)}
-          <span class="changed" title="Changed since you viewed it">changed</span>
+          <span class="changed" data-tooltip="Changed since you viewed it">changed</span>
         {:else if reviewed && changed?.has(file.path)}
-          <span class="changed" title="Changed since your review started">changed</span>
+          <span class="changed" data-tooltip="Changed since your review started">changed</span>
         {/if}
         {#if talk.get(file.path)}
-          <span class="talk" title="Comments on it"><LucideIcon name="message-square" size={12} />{talk.get(file.path)}</span>
+          <span class="talk" data-tooltip="Comments on it"><LucideIcon name="message-square" size={12} />{talk.get(file.path)}</span>
         {/if}
       {/snippet}
     </FileListPane>
@@ -514,6 +517,7 @@
     {/if}
     {#if comparison}
       <DiffView
+        {ignoring}
         bind:this={diffView}
         foldable
         {diffs}
@@ -526,7 +530,7 @@
         pending={next !== null ? comparison.files.length - diffs.length : 0}
         onMore={() => void loadMore()}
         onToggleWhole={() => (whole = !whole)}
-        loadFull={(d) => api.compareDiff(comparison!.from, comparison!.targetId, d.file.path, whole, true, FULL).then((all) => all[0])}
+        loadFull={(d) => api.compareDiff(comparison!.from, comparison!.targetId, d.file.path, whole, true, FULL, ignoring).then((all) => all[0])}
         command={(d) => `git diff ${comparison!.from.slice(0, 7)} ${comparison!.targetId.slice(0, 7)} -- ${d.file.path}`}
       />
     {/if}

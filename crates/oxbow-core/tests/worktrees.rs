@@ -782,7 +782,8 @@ fn a_moved_main_folder_is_reconnected_with_its_worktrees() {
     let known = [path.clone()];
     assert_eq!(gone_folder(fx.path(), &known).unwrap().why, GoneWhy::Missing);
     let open = reconnect_folder(fx.path(), &moved, &known).unwrap();
-    assert_eq!(open, moved.canonicalize().unwrap());
+    // On Windows, gix can return the same folder without the verbatim path prefix.
+    assert_eq!(open.canonicalize().unwrap(), moved.canonicalize().unwrap());
     // The worktree finds its repository again.
     let repo = Repo::open(&path).unwrap();
     assert_eq!(repo.head().unwrap().branch.as_deref(), Some("fix/login"));

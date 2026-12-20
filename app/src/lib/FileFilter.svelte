@@ -35,7 +35,7 @@
   <LucideIcon name="search" size={13} />
   <input bind:this={input} bind:value={() => text, change} placeholder="Filter files" aria-label="Filter files" spellcheck="false" autocomplete="off" onkeydown={keydown} />
   {#if text}
-    <button type="button" class="clear" onclick={() => { change(""); input?.focus(); }} aria-label="Clear the filter" title="Clear the filter">
+    <button type="button" class="clear" onclick={() => { change(""); input?.focus(); }} aria-label="Clear the filter" data-tooltip="Clear the filter">
       <LucideIcon name="x" size={14} />
     </button>
   {/if}

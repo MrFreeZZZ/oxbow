@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { themedSyntaxStyle } from "../src/lib/browseCodeSyntax.ts";
+import { markWhitespace } from "../src/lib/textFilters.ts";
 import { syntaxClass } from "../src/lib/syntaxPaint.ts";
 import { resolveCodeTheme, themeVariables } from "../src/lib/themes.ts";
 
@@ -40,7 +41,7 @@ test("plain changed text inherits row ink while Find still gets a span", () => {
   assert.match(diff, /\{#if color \|\| piece\.found\}<span/);
   assert.match(diff, /data-hit=\{counted \? piece\.hit : undefined\}/);
   assert.doesNotMatch(diff, /piece\.changed/);
-  for (const view of ["DiffView", "DiffPreview", "InterDiff", "FileHistoryView", "ConflictsView"]) {
+  for (const view of ["DiffView", "DiffPreview", "InterDiff", "FileHistoryView", "ConflictCode"]) {
     const component = source(`lib/${view}.svelte`);
     assert.match(component, /syntaxClass\(piece\)/);
     assert.doesNotMatch(component, /style:color=\{themeInk|inkTable/);
@@ -67,4 +68,17 @@ test("Repository Files fallback comments use the themed syntax class", () => {
 
 test("Repository Files notes use the secondary text color", () => {
   assert.match(source("lib/RepoFileEditor.svelte"), /\.note \{[^}]*color: var\(--text2\);/);
+});
+
+test("invisible marks have a budget for the entire line, including syntax and search fragments", () => {
+  assert.equal(markWhitespace("a b\tc"), true);
+  assert.equal(markWhitespace("x".repeat(4095) + " "), true);
+  assert.equal(markWhitespace("x".repeat(4096) + " "), false);
+  assert.equal(markWhitespace("a\t".repeat(257)), false);
+  assert.equal(markWhitespace("a\t".repeat(500_000)), false);
+  const view = source("lib/DiffView.svelte");
+  assert.match(view, /invisible && markWhitespace\(text\)/);
+  assert.match(view, /codePieces\(run.parts, counted, mark\)/);
+  assert.match(view, /codePieces\(parts, counted, mark\)/);
+  assert.match(view, /inkText\(shownText, mark\)/);
 });

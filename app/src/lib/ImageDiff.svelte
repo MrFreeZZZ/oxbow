@@ -14,7 +14,7 @@
   import type { FileDiff, Source } from "./types";
   import { scrollerOf } from "./diffRows";
   import { imageZoomKey } from "./shortcuts";
-  import { imageCanvas, imageFrame, middle, zoomStep, type ImageZoom } from "./imageZoom";
+  import { imageCanvas, imageFrame, middle, wheelZoomFactor, zoomStep, type ImageZoom } from "./imageZoom";
   import { bytes, imageType } from "./unusual";
   import { Urls, inTurn, loadPair, type Size } from "./pictures";
 
@@ -139,18 +139,20 @@
     ["width", "Width", "Fit width"],
     [1, "100%", "Actual size (1)"],
   ];
-  let zoom = $state<ImageZoom>("fit");
+  let manualZoom = $state<ImageZoom | null>(null);
   let center = $state({ ...middle });
   let width = $state(0);
-  let height = $state(0);
+  let availableHeight = $state(220);
+  let toolsHeight = $state(0);
+  let footerHeight = $state(0);
   const pair = $derived(both && mode === "2up");
   const overlay = $derived(both && !pair);
   const canvas = $derived(imageCanvas(before, after, pair));
   const paneWidth = $derived(Math.max(1, pair ? (width - 14) / 2 : width));
   const frame = $derived(imageFrame(canvas, {
     width: paneWidth,
-    height: Math.max(1, height - 26), // Captions above the picture.
-  }, zoom, center));
+    height: Math.max(1, availableHeight - toolsHeight - footerHeight - 26), // Captions above the picture.
+  }, manualZoom, center));
   const sides = $derived([before, overlay ? null : after].filter((s): s is Side => !!s));
   // Keep the captions apart even for tiny icons or at the smallest zoom.
   const labelWidth = $derived(Math.min(paneWidth, Math.max(120, frame.visibleWidth)));
@@ -163,7 +165,8 @@
     const header = node.closest(".file")?.querySelector("header");
     const resize = () => {
       const room = scroll.clientHeight - (header?.offsetHeight ?? 0) - 24;
-      node.style.height = `${Math.max(220, room)}px`;
+      availableHeight = Math.max(220, room);
+      node.style.setProperty("--bar-gap", header ? getComputedStyle(header).paddingBottom : "0px");
     };
     const observer = new ResizeObserver(resize);
     observer.observe(scroll);
@@ -173,13 +176,13 @@
   }
 
   function preset(value: ImageZoom) {
-    zoom = value;
+    manualZoom = value;
     center = { ...middle };
   }
 
-  function magnify(target: number, x = 0, y = 0) {
+  function magnify(target: number, x?: number, y?: number) {
     const next = frame.zoomAt(target, x, y);
-    zoom = next.scale;
+    manualZoom = next.scale;
     center = next.center;
   }
 
@@ -188,12 +191,11 @@
   }
 
   function wheel(event: WheelEvent & { currentTarget: HTMLElement }) {
-    if (event.shiftKey || event.metaKey || event.altKey || !event.deltaY) return;
+    const factor = wheelZoomFactor(event, frame.visibleHeight);
+    if (factor === null) return;
     event.preventDefault();
     const rect = event.currentTarget.getBoundingClientRect();
-    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
-    const delta = Math.min(200, Math.max(-200, event.deltaY * unit));
-    magnify(frame.scale * Math.exp(-delta * 0.0025),
+    magnify(frame.scale * factor,
       event.clientX - rect.left - rect.width / 2, event.clientY - rect.top - rect.height / 2);
   }
 
@@ -224,7 +226,7 @@
 
   function keys(event: KeyboardEvent) {
     const action = imageZoomKey(event);
-    if (!action || (event.key === "Escape" && zoom === "fit")) return;
+    if (!action || (event.key === "Escape" && (manualZoom === null || manualZoom === "fit"))) return;
     event.preventDefault();
     if (action === "in" || action === "out") step(action === "in" ? 1 : -1);
     else preset(action === "fit" ? "fit" : 1);
@@ -256,7 +258,7 @@
 </script>
 
 {#snippet caption(label: string, side: Side, kind: "before" | "after")}
-  <span class="cap {kind}" title="{dimensions(side)} · {bytes(side.size)}">{label}</span>
+  <span class="cap {kind}" data-tooltip="{dimensions(side)} · {bytes(side.size)}">{label}</span>
 {/snippet}
 
 <div class="image" bind:this={box} style:min-height={kept && !before && !after ? `${kept}px` : null}>
@@ -272,18 +274,18 @@
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Local shortcuts for the focused comparison and its controls.) -->
     <div class="viewer" use:sizeViewer role="group" aria-label="Image comparison" onkeydown={keys}>
-      <div class="tools">
+      <div class="tools" bind:clientHeight={toolsHeight}>
         <div class="zoom">
           <div class="segmented" role="group" aria-label="Image size">
             {#each presets as [value, label, title]}
-              <button aria-pressed={zoom === value} {title} onclick={() => preset(value)}>{label}</button>
+              <button aria-pressed={frame.zoom === value} data-tooltip={title} onclick={() => preset(value)}>{label}</button>
             {/each}
           </div>
-          <button class="bar-button" aria-label="Zoom out" title="Zoom out (−)" disabled={frame.scale <= frame.min} onclick={() => step(-1)}>
+          <button class="bar-button" aria-label="Zoom out" data-tooltip="Zoom out (−)" disabled={frame.scale <= frame.min} onclick={() => step(-1)}>
             <LucideIcon name="minus" size={15} />
           </button>
           <output aria-label="Zoom">{percent}%</output>
-          <button class="bar-button" aria-label="Zoom in" title="Zoom in (+)" disabled={frame.scale >= frame.max} onclick={() => step(1)}>
+          <button class="bar-button" aria-label="Zoom in" data-tooltip="Zoom in (+)" disabled={frame.scale >= frame.max} onclick={() => step(1)}>
             <LucideIcon name="plus" size={15} />
           </button>
         </div>
@@ -296,7 +298,7 @@
           </div>
         {/if}
       </div>
-      <div class="stage" bind:clientWidth={width} bind:clientHeight={height}>
+      <div class="stage" bind:clientWidth={width}>
         {#each sides as side}
           {@const old = side === before}
           {@const label = old ? (both ? "Before" : "Deleted") : (both ? "After" : "Added")}
@@ -337,13 +339,13 @@
           </div>
         {/each}
       </div>
-      <footer>
+      <footer bind:clientHeight={footerHeight}>
         {#if mode === "onion"}
           <label>Before<input type="range" min="0" max="100" bind:value={onion} aria-label="Opacity of the new version" />After</label>
         {:else}
           {#if mode === "difference"}Brighter areas show larger differences. {/if}
           {#if mode === "swipe"}{frame.canPan ? "Drag the handle to compare." : "Drag across the picture to compare."} {/if}
-          {frame.canPan ? "Drag the image to pan. " : ""}Scroll to zoom.
+          {frame.canPan ? "Drag the image to pan. " : ""}Hold Ctrl and scroll to zoom.
         {/if}
       </footer>
     </div>
@@ -383,7 +385,8 @@
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 6px;
-    padding: 10px 0;
+    --tool-gap: 10px;
+    padding: var(--tool-gap) 0 calc(var(--tool-gap) + var(--bar-gap, 0px));
   }
   .segmented {
     gap: 2px;
@@ -415,10 +418,8 @@
   .stage {
     display: flex;
     gap: 14px;
-    align-items: center;
+    align-items: flex-start;
     justify-content: center;
-    flex: 1;
-    min-height: 0;
   }
   .pane {
     flex: none;
@@ -560,7 +561,7 @@
   @container (max-width:555px) {
     .tools {
       justify-content: center;
-      padding: 6px 0;
+      --tool-gap: 6px;
     }
     .segmented button {
       padding: 0 7px;

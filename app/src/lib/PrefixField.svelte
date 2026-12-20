@@ -220,7 +220,7 @@
       class:open
       aria-haspopup="menu"
       aria-expanded={open}
-      title="What the branch is for"
+      data-tooltip="What the branch is for"
       onclick={() => (open ? hide() : show())}
     >
       {parts.prefix ?? "No prefix"}
@@ -263,7 +263,7 @@
           id="{id}-branch-{i}"
           aria-selected={i === active}
           class:hovered={i === hovered}
-          title={ref.name}
+          data-tooltip={ref.name}
           onpointermove={(event) => { if (event.pointerType !== "touch") hovered = i; }}
           onpointerleave={() => { if (hovered === i) hovered = -1; }}
           onmousedown={(event) => event.preventDefault()}

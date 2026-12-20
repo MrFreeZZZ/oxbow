@@ -1,3 +1,4 @@
+import { filtersProblem, type TextRule } from "./textFilters";
 import { commandsProblem, type UserCommand } from "./userCommands";
 // The user's settings, shared by every window: loaded from settings.json once, then kept in
 // step through the backend's "settings-changed" event. The file holds only values that differ
@@ -72,9 +73,11 @@ export const defaults = {
   /** The Conflicts screen shows the version both sides started from beside them. */
   "oxbow.conflicts.showBase": false,
   "oxbow.diff.wordHighlight": true,
+  "oxbow.diff.renderIndicators": true,
+  "oxbow.diff.defaultTextFilters": [] as string[],
+  "oxbow.diff.textFilters": [] as TextRule[],
   /** File names in diff headers are bold; folder paths stay regular. */
   "oxbow.diff.boldFileNames": true,
-  "oxbow.diff.ignoreWhitespace": false,
   /** Blame gives a line whose only change was whitespace to the commit before (-w). */
   "oxbow.blame.ignoreWhitespace": false,
   /** Blame skips the commits of the repository's .git-blame-ignore-revs, as GitHub does. */
@@ -202,7 +205,7 @@ export const internal: Record<string, "number" | "boolean"> = { "oxbow.history.d
 const named = (type: string) => (type === "null" ? "null" : type === "boolean" ? "true or false" : `${/^[aeiou]/.test(type) ? "an" : "a"} ${type}`);
 const quoted = (words: readonly string[]) => words.map((word) => `"${word}"`).join(", ");
 
-const retiredSetting = (key: string) => key === "oxbow.diff.panes" || key === "oxbow.appearance"
+const retiredSetting = (key: string) => key === "oxbow.diff.ignoreWhitespace" || key === "oxbow.diff.panes" || key === "oxbow.appearance"
   || key === "oxbow.theme" || key === "oxbow.theme.variant" || key === "oxbow.theme.textContrast";
 
 /** Whether settings.json may hold the key. */
@@ -234,6 +237,12 @@ export function problemOf(key: string, value: unknown): string | null {
   }
   if (key === "oxbow.commands") return commandsProblem(value as unknown[]);
   if (key === "oxbow.secrets.patterns") return patternsProblem(value as unknown[]);
+  if (key === "oxbow.diff.defaultTextFilters") {
+    const ids = value as unknown[];
+    if (ids.length > 22 || new Set(ids).size !== ids.length || ids.some(id => typeof id !== "string" || !id.trim() || id.length > 90))
+      return "Expected up to 22 unique text filter identifiers";
+  }
+  if (key === "oxbow.diff.textFilters") return filtersProblem(value as unknown[]);
   if (key === "oxbow.branch.prefixes") return prefixesProblem(value as unknown[]);
   if (key === TAB_TAG_COLOR_KEY || key === TAB_TAG_STYLE_KEY || key === TAB_TAG_ASSIGNMENT_KEY) return tabTagSettingProblem(key, value as Record<string, unknown>);
   if (key === "oxbow.keyboard.shortcuts") return shortcutsProblem(value as Record<string, unknown>);
@@ -279,8 +288,7 @@ class PrefSlot {
   unsaved = $state.raw<unknown>(undefined);
   latest = $derived(this.unsaved === undefined ? this.stored : this.unsaved);
   // Publish these settings once the backend can serve the new diff or apply the new window mode.
-  #visible = $derived.by(() => this.key === "oxbow.diff.ignoreWhitespace"
-    || this.key === "oxbow.windows.repositoryTabs" || this.key === "oxbow.theme.detectSystem"
+  #visible = $derived.by(() => this.key === "oxbow.windows.repositoryTabs" || this.key === "oxbow.theme.detectSystem"
     ? this.stored : this.latest);
   value = $derived(this.#valueOrDefault(this.#visible));
 
@@ -611,8 +619,8 @@ function isDefault(key: PrefKey, value: unknown): boolean {
 
 /** Read inside an effect that loads diffs, so it loads them again when Diff & Text changes how
  *  the backend makes them. */
-export function diffSettings(): string {
-  return `${prefs.get("oxbow.diff.contextLines")}:${prefs.get("oxbow.diff.ignoreWhitespace")}:${prefs.get("oxbow.diff.maxLines")}`;
+export function diffSettings(ignoreWhitespace = false): string {
+  return `${prefs.get("oxbow.diff.contextLines")}:${ignoreWhitespace}:${prefs.get("oxbow.diff.maxLines")}`;
 }
 
 /** Whether code views start on the whole file, from Diff & Text. */
@@ -751,6 +759,9 @@ export function followLook(graph = false) {
     for (const name in next) {
       if (next[name] !== appliedCodeTokens?.[name]) root.style.setProperty(name, next[name]);
     }
+    const borders = ["add", "del"].filter(side => next[`--diff-${side}-border`]).join(" ");
+    if (borders) root.dataset.diffBorders = borders;
+    else delete root.dataset.diffBorders;
     appliedCodeTokens = next;
   }
   const branchInput = $derived.by(() => {

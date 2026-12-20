@@ -45,10 +45,11 @@ const conflictFiles = (app, n) =>
   app.js(
     async (page, n) => {
       // Continue can keep the screen mounted while the next step loads its new files.
-      const rows = () => page.all(".conflicts button[data-path]:not([aria-disabled])");
+      const rows = () => page.all(".conflicts button[data-path]").filter(b => !page.words(b).endsWith(" Staged"));
       await page.until(() => {
-        if (!page.all(".conflicts .files").length) page.button("Resolve Conflicts")?.click();
-        return rows().length >= n && page.all(".conflicts .filebar .fname").length;
+        if (!document.querySelector(".conflicts .files")) page.button("Resolve Conflicts")?.click();
+        else if (!page.all(".conflicts .files").length) page.button("Show files")?.click();
+        return rows().length >= n && page.all(".conflicts nav[aria-label='File conflicts'] strong").length;
       }, "the conflicted files");
       await page.sleep(300);
       return rows().map(page.words);
@@ -58,18 +59,11 @@ const conflictFiles = (app, n) =>
 
 const openConflict = (app, name) =>
   app.js(async (page, name) => {
+    if (!page.all(".conflicts .files").length) await page.click("Show files");
     page.all(".conflicts button[data-path]:not([aria-disabled])", name)[0].click();
-    await page.until(() => page.words(document.querySelector(".filebar .fname") ?? document.body).includes(name), name);
+    await page.until(() => document.querySelector(".conflicts nav[aria-label='File conflicts'] strong")?.dataset.tooltip === name, name);
     await page.paint();
   }, name);
-
-/** Explicitly leave the working result before choosing index sides. The text remains an old draft. */
-const chooseConflictSides = (app) => app.js(async (page) => {
-  await page.click("Choose from Sides");
-  const confirm = await page.until(() => page.all(".leaving button", "Choose from Sides")[0], "the choice to keep the working text as an old draft");
-  confirm.click();
-  await page.until(() => page.all(".result .open .pick").length, "index-side choices");
-});
 
 /** Shows the changed file `name` in Changes. */
 const openChanged = (app, name, action = "Stage Hunk") =>
@@ -138,7 +132,7 @@ export const SCENARIOS = [
           filter.value = " F1.TXT ";
           filter.dispatchEvent(new Event("input", { bubbles: true }));
           await page.until(() => root.querySelectorAll("[data-path]").length === 1 && leaf(), "old path");
-          if (leaf().title !== "src/f1.txt → src/new.txt" || !page.words(root).includes("Modified") ||
+          if (leaf().dataset.tooltip !== "src/f1.txt → src/new.txt" || !page.words(root).includes("Modified") ||
             page.words(leaf().querySelector(".diff-list-badge")) !== "R") throw Error("Rename identity or status");
           await page.click("File list view");
           await page.click("View as List");
@@ -180,7 +174,7 @@ export const SCENARIOS = [
       await app.js(async page => {
         const row = page.all(".history [role=treeitem]", "Commit 2")[0];
         row.click();
-        (await page.until(() => document.getElementById(row.getAttribute("aria-controls"))?.querySelector('[title="src/f2.txt"]'), "second commit file")).click();
+        (await page.until(() => document.getElementById(row.getAttribute("aria-controls"))?.querySelector('[data-tooltip="src/f2.txt"]'), "second commit file")).click();
         await page.until(() => page.all(".head-title", "Commit 2").length && page.button("Summary")?.disabled === false, "second commit");
         await page.click("Summary");
       });
@@ -212,7 +206,7 @@ export const SCENARIOS = [
       await app.js(async page => {
         await page.click("Local History");
         const root = await page.until(() => document.querySelector('[data-file-list="local"]'), "saved file list");
-        const rows = () => [...root.querySelectorAll('button[title="src/removed.txt"]')];
+        const rows = () => [...root.querySelectorAll('button[data-tooltip="src/removed.txt"]')];
         const selected = () => root.querySelector('[aria-current=true]');
         const detail = () => page.words(document.querySelector('[aria-label="Saved version"]'));
         const key = (node, key) => node.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
@@ -288,13 +282,18 @@ export const SCENARIOS = [
         await page.until(() => page.all('[role=treeitem]', "Include artwork").length, "selected commit");
         await open();
         await page.until(() => page.words(root()).includes("In the selected commit"), "commit files");
+        root().querySelector('button[aria-label="File Filters"]').click();
+        await page.click(".txt");
+        if (page.all("[role=menu]", "Change Type").length) throw Error("Quick Open has no change statuses");
+        key(document.activeElement, "Escape");
+        await page.until(() => root()?.querySelector('button[aria-label="File Filters"]') === document.activeElement, "quick filter menu closed");
         type("ozxtx");
         const best = "zoo/ozone-x.txt";
-        await page.until(() => rows().length === 2 && selected()?.title === best, "ranked fuzzy results");
+        await page.until(() => rows().length === 2 && selected()?.dataset.tooltip === best, "ranked fuzzy results");
         for (const mode of ["List", "Tree"]) {
           root().querySelector('[aria-label="File list view"]').click();
           await page.click("View as " + mode);
-          await page.until(() => selected()?.title === best && rows()[0] === selected(), "best result in " + mode);
+          await page.until(() => selected()?.dataset.tooltip === best && rows()[0] === selected(), "best result in " + mode);
           if (input().value !== "ozxtx" || [...selected().querySelectorAll(".hit")].map(el => el.textContent).join("") !== "ozxtx")
             throw Error("lost query or highlights");
           input().focus();
@@ -304,22 +303,25 @@ export const SCENARIOS = [
           await page.until(() => selected() === rows()[0], "previous visible result");
         }
         type("zoo");
-        const folder = await page.until(() => root().querySelector(".folder-name[title=zoo] .hit"), "folder highlight");
+        const folder = await page.until(() => root().querySelector(".folder-name[data-tooltip=zoo] .hit"), "folder highlight");
         if (folder.textContent !== "zoo") throw Error("wrong directory match");
         folder.closest("button").focus();
         key(document.activeElement, "Escape");
         await page.until(() => !input().value && document.activeElement === input(), "clear from tree");
+        if (root().querySelector('button[aria-label="File Filters"]').innerText !== "1") throw Error("Typing cleared the extension");
+        key(input(), "Escape");
+        await page.until(() => root() && !root().querySelector('button[aria-label="File Filters"]').innerText, "reset type without closing Quick Open");
         type("ozxtx");
         await page.until(() => rows().length === 2, "fuzzy tree");
         root().querySelector(".folder-name").click();
         await page.until(() => rows().length === 1, "collapsed best result");
         input().focus();
         key(input(), "ArrowDown");
-        await page.until(() => selected()?.title === "alpha/long-other-zebra-x.txt", "visible match");
+        await page.until(() => selected()?.dataset.tooltip === "alpha/long-other-zebra-x.txt", "visible match");
         key(input(), "Enter");
         await page.until(() => !root() && page.all('[aria-label="Commits that changed the file"]').length, "File History");
         await open();
-        await page.until(() => page.words(root()).includes("Recently opened") && rows()[0]?.title === "alpha/long-other-zebra-x.txt", "recent path");
+        await page.until(() => page.words(root()).includes("Recently opened") && rows()[0]?.dataset.tooltip === "alpha/long-other-zebra-x.txt", "recent path");
         type(">branch");
         const palette = await page.until(() => document.querySelector('[aria-label="Command Palette"] input'), "command palette");
         if (palette.value !== ">branch") throw Error("lost command text");
@@ -327,7 +329,7 @@ export const SCENARIOS = [
         await page.until(() => !palette.isConnected, "closed palette");
         (await page.until(() => page.all("button.lfs", "*.art")[0], "Git LFS pattern")).click();
         await page.click("Show Matching Files");
-        await page.until(() => root() && rows().length === 1 && selected()?.title === "assets/ozone-x.art", "LFS scope");
+        await page.until(() => root() && rows().length === 1 && selected()?.dataset.tooltip === "assets/ozone-x.art", "LFS scope");
         type("ozxtx");
         await page.until(() => !rows().length, "no matching artwork");
         key(input(), "Escape");
@@ -420,6 +422,12 @@ export const SCENARIOS = [
           await page.until(() => document.activeElement === row("tools/bin/tool-198.sh"), "first appended file focus");
           if (row(last).closest("[data-history-file-index]").dataset.historyFileIndex !== "202")
             throw Error("List continuation lost an entry");
+          root().querySelector('button[aria-label="File Filters"]').click();
+          await page.click(".md");
+          await page.until(() => row("README.md") && !more() && !row(last), "extension without a path query");
+          if (listings !== 3 || trees || files) throw Error("Filtering read the repository again");
+          await page.click("Reset All Filters");
+          await page.until(() => row("tools/bin/tool-190.sh") && !row("README.md"), "restore scroll near the end of the list");
           await mode("Tree");
           await page.until(() => row("module") && row("tools"), "unexpanded root");
           row("module").click();
@@ -587,6 +595,210 @@ export const SCENARIOS = [
       }, layout, last);
     },
   })),
+  {
+    name: "history shows local and remote tips separately in the graph and commit header",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/history-tips`, 6);
+      git(dir, "branch", "-m", "feature/vf-new-card");
+      git(dir, "branch", "preview", "HEAD~2");
+      // Keep the split tips stable even if a background fetch runs during the test.
+      const origin = `${ctx.dir}/origin.git`;
+      git(dir, "clone", "--bare", dir, origin);
+      git(origin, "branch", "docs/release-workflow-for-desktop", "HEAD~1");
+      git(origin, "branch", "feature/ui", "HEAD~4");
+      git(dir, "remote", "add", "origin", origin);
+      git(dir, "fetch", "origin");
+      git(dir, "update-ref", "refs/remotes/upstream/docs/release-workflow-for-desktop", "HEAD~1");
+      git(dir, "branch", "feature/ui", "HEAD~3");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        const row = (n) => page.all('[aria-label="Commits"] [role=treeitem]', `Commit ${n}`)[0];
+        const graph = await page.until(() => row(4)?.closest(".viewport"), "branch tips");
+        const check = (el, selector, expected) => {
+          const badges = [...el.querySelectorAll(selector)];
+          const bounds = el.getBoundingClientRect();
+          if (badges.length !== expected.length) throw new Error(`Expected ${expected}, got ${el.textContent}`);
+          badges.forEach((badge, i) => {
+            const icon = badge.querySelector("svg")?.getBoundingClientRect();
+            const box = badge.getBoundingClientRect();
+            if (badge.dataset.tooltip !== expected[i] || badge.textContent.trim() !== expected[i].split(": ")[1] ||
+                icon?.width !== 12 || icon.height !== 12 || box.left < bounds.left || box.right > bounds.right ||
+                (i && box.left <= badges[i - 1].getBoundingClientRect().right))
+              throw new Error(`Missing or clipped branch badge: ${expected[i]}`);
+          });
+        };
+        const compact = row(6).classList.contains("compact");
+        const resize = async (width) => {
+          graph.style.width = `${width}px`;
+          await page.paint();
+          await page.paint();
+        };
+        const folded = (n, names) => {
+          const more = row(n).querySelector(".branch-count");
+          if (row(n).querySelector(".pill.remote") || !more?.querySelector("svg") ||
+              more.textContent.trim() !== "+" + names.length || more.dataset.tooltip !== names.join("\n"))
+            throw new Error(`Expected hidden branches ${names} on commit ${n}`);
+          return more.getBoundingClientRect();
+        };
+        const remote = "origin/feature/vf-new-card";
+        const pair = ["Local: feature/vf-new-card", "Remote: " + remote];
+        const header = await page.until(() => document.querySelector("aside h1 .remote")?.closest("h1"), "remote in header");
+        await resize(360);
+        const before = folded(6, [remote]);
+        folded(5, ["origin/docs/release-workflow-for-desktop", "upstream/docs/release-workflow-for-desktop"]);
+        const counter = row(6).querySelector(".branch-count");
+        const icon = counter.querySelector("svg");
+        const tip = () => document.querySelector('.action-tooltip[role="tooltip"]');
+        const start = performance.now();
+        icon.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+        const description = await page.until(tip, "hidden branch tooltip");
+        if (performance.now() - start < 230 || description.textContent !== remote ||
+            counter.closest("[title]") || counter.getAttribute("aria-describedby") !== description.id)
+          throw new Error("Expected one delayed tooltip for the counter, including its icon");
+        icon.dispatchEvent(new PointerEvent("pointerout", { relatedTarget: counter, bubbles: true }));
+        if (!tip()) throw new Error("Moving within the counter dismissed its tooltip");
+        graph.dispatchEvent(new Event("scroll"));
+        if (tip() || counter.hasAttribute("aria-describedby")) throw new Error("Tooltip stayed after scrolling");
+        for (const expanded of [false, true]) {
+          if (expanded) {
+            row(6).click();
+            await page.until(() => row(6).querySelector(".show-file-filter"), "file filter button");
+          }
+          const open = row(6).querySelector(".open-changes");
+          open.focus();
+          await page.paint();
+          const more = folded(6, [remote]);
+          if (!compact) {
+            const box = selector => row(6).querySelector(selector).getBoundingClientRect();
+            const count = box(".file-count");
+            const time = box(".meta-time");
+            const center = rect => rect.top + rect.height / 2;
+            let right = count.left;
+            for (const selector of expanded ? [".show-file-filter", ".open-changes"] : [".open-changes"]) {
+              const action = box(selector);
+              if (!action.width || Math.abs(center(action) - center(count)) > 1 || action.right > right)
+                throw new Error(`Misplaced ${selector} on expanded=${expanded}`);
+              right = action.left;
+            }
+            if (Math.abs(more.right - before.right) > 1 || Math.abs(time.left - more.right - 5) > 1)
+              throw new Error("Branch count moved away from the time");
+          }
+          open.blur();
+        }
+        await resize(452);
+        folded(6, [remote]);
+        check(header, ".branch", pair);
+        await resize(760);
+        if (!compact) check(row(6), ".pill.local, .pill.remote", pair);
+        check(row(4), ".pill.local, .pill.remote", ["Local: preview", "Remote: origin/preview"]);
+        check(row(3), ".pill.local, .pill.remote", ["Local: feature/ui"]);
+        check(row(2), ".pill.local, .pill.remote", ["Remote: origin/feature/ui"]);
+        row(3).querySelector(".open-changes").click();
+        await page.until(() => document.querySelector("aside h1")?.textContent.includes("Commit 3"), "local tip");
+        check(document.querySelector("aside h1"), ".branch", ["Local: feature/ui"]);
+        row(2).querySelector(".open-changes").click();
+        await page.until(() => document.querySelector("aside h1")?.textContent.includes("Commit 2"), "remote tip");
+        check(document.querySelector("aside h1"), ".branch", ["Remote: origin/feature/ui"]);
+        row(1).querySelector(".open-changes").click();
+        await page.until(() => document.querySelector("aside h1")?.textContent.includes("Commit 1"), "older commit");
+        if (document.querySelector("aside h1 .remote")) throw new Error("Remote badge below the tip");
+        graph.style.removeProperty("width");
+      });
+    },
+  },
+  {
+    name: "history fits branch and tag labels between author and time",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/history-labels`, 1);
+      git(dir, "commit", "--allow-empty", "--author=Alexandra Montgomery-Williams von Rosenberg <alex@example.com>", "-m", "Commit 2");
+      git(dir, "commit", "--allow-empty", "-m", "Commit 3");
+      const file = "validate-documentation-links-and-project-dependencies.txt";
+      write(dir, file, "latest");
+      git(dir, "add", file);
+      git(dir, "commit", "-m", "Commit 4");
+      git(dir, "tag", "preview-0123456789abcdef0123456789abcdef01234567");
+      git(dir, "branch", "feature/validate-documentation-links-and-dependencies", "HEAD~2");
+      for (let i = 0; i < 6; i++) git(dir, "tag", `preview-1234567890-${i}`, "HEAD~3");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        const graph = await page.until(() => document.querySelector('[aria-label="Commits"] .tag')?.closest(".viewport"), "History labels");
+        const row = (n) => [...graph.querySelectorAll(".row")].find(el => el.querySelector(".summary")?.textContent.trim() === `Commit ${n}`);
+        const box = el => el.getBoundingClientRect();
+        await page.until(() => [1, 2, 3, 4].every(n => row(n)?.querySelector(".file-count")), "History file counts");
+        for (const n of [1, 2, 3, 4]) {
+          const title = getComputedStyle(row(n).querySelector(".summary"));
+          if (title.fontSize !== "13px" || title.fontWeight !== (n === 4 ? "700" : "500"))
+            throw new Error(`Unexpected History title style on commit ${n}`);
+        }
+        const positions = el => [".file-count", ".meta-time"].flatMap(selector => {
+          const item = el.querySelector(selector);
+          if (getComputedStyle(item).opacity !== "1" || !box(item).width) throw new Error(`Hidden ${selector}`);
+          return [box(item).right, box(item).top];
+        });
+        for (const width of [360, 760, 360]) {
+          graph.style.width = `${width}px`;
+          await page.paint();
+          await page.paint();
+          for (const n of [1, 2, 3, 4]) {
+            const meta = row(n).querySelector(".meta");
+            const author = meta.querySelector(".author");
+            const time = row(n).querySelector(".meta-time");
+            const count = row(n).querySelector(".file-count");
+            if (count.textContent.trim() !== (n === 2 || n === 3 ? "0" : "1") || Math.abs(box(time).right - box(count).right) > 1)
+              throw new Error(`Wrong or misaligned file count on commit ${n}`);
+            const labels = [...meta.querySelectorAll(".pill")];
+            if (Math.abs(box(author).left - box(meta).left) > 1 || Math.abs(box(time).right - box(row(n)).right + 12) > 1)
+              throw new Error(`Misaligned author or time on commit ${n} at ${width}px`);
+            if (getComputedStyle(time, "::before").content !== "none")
+              throw new Error(`Unexpected time separator on commit ${n}`);
+            if (labels.length && (box(labels[0]).left < box(author).right || Math.abs(Math.min(box(count).left, box(time).left) - box(labels.at(-1)).right - 5) > 1))
+              throw new Error(`Misplaced labels on commit ${n}`);
+          }
+          if (!row(1).querySelector(".more") || !row(4).querySelector(".local")) throw new Error("Missing overflow or current branch");
+          const branch = row(2).querySelector(".local .pill-text");
+          const tag = row(4).querySelector(".tag");
+          const name = "preview-0123456789abcdef0123456789abcdef01234567";
+          if (!tag?.querySelector("svg") || !tag.dataset.tooltip.startsWith(name)) throw new Error("Missing tag icon or tooltip");
+          if (width === 360) {
+            if (branch.scrollWidth <= branch.clientWidth) throw new Error("Long branch should truncate");
+            if (tag.textContent.trim() || box(tag).width > 24) throw new Error("Long tag should show just its icon");
+          } else {
+            const text = tag.querySelector(".pill-text");
+            if (text?.textContent !== name || text.scrollWidth > text.clientWidth + 1 || branch.scrollWidth > branch.clientWidth + 1)
+              throw new Error("Label clipped with space available");
+          }
+        }
+        const before = positions(row(2));
+        const open = row(2).querySelector(".open-changes");
+        open.focus();
+        await page.until(() => getComputedStyle(open).opacity === "1", "Open Changes on focus");
+        if (positions(row(2)).some((value, i) => Math.abs(value - before[i]) > 1) ||
+            box(open).right > box(row(2).querySelector(".file-count")).left)
+          throw new Error("Open Changes displaced or covered History metadata");
+        open.blur();
+        const commit = row(4);
+        commit.click();
+        await page.until(() => commit.getAttribute("aria-expanded") === "true" && commit.querySelector(".tag .pill-text"), "expanded commit tag");
+        if (!document.querySelector("aside .tag-name")?.textContent.startsWith("preview-")) throw new Error("Missing tag in diff");
+        commit.click();
+        await page.until(() => commit.getAttribute("aria-expanded") === "false" && commit.querySelector(".tag") && !commit.querySelector(".tag .pill-text"), "collapsed commit tag");
+        graph.style.width = "760px";
+        const tagText = () => row(4).querySelector(".tag .pill-text");
+        await page.until(tagText, "tag before searching");
+        const search = document.querySelector('input[aria-label="Search history"]');
+        const setSearch = text => {
+          search.value = text;
+          search.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        setSearch("path:documentation-links");
+        await page.until(() => row(4)?.querySelector(".found-note")?.textContent.includes("dependencies.txt"), "file match next to tag");
+        if (tagText() || !row(4).querySelector(".tag svg")) throw new Error("Tag should yield to the search match");
+        setSearch("");
+        await page.until(() => !row(4)?.querySelector(".found-note") && tagText(), "tag restored after clearing search");
+        graph.style.removeProperty("width");
+      });
+    },
+  },
   {
     name: "history shares graph, diff and list controls between changes and commits",
     async run(ctx) {
@@ -784,7 +996,7 @@ export const SCENARIOS = [
       const app = await ctx.start(dir);
       await app.js(async page => {
         (await page.until(() => page.all('.history [role="treeitem"]', "Commit 1")[0], "commit")).click();
-        const file = await page.until(() => document.querySelector('.history button[title="src/f1.txt"]'), "changed file");
+        const file = await page.until(() => document.querySelector('.history button[data-tooltip="src/f1.txt"]'), "changed file");
         file.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 450, clientY: 260 }));
         await page.click("Compare with Working Copy");
         const list = await page.until(() => document.querySelector('[data-file-list="working"]'), "working comparison");
@@ -793,7 +1005,7 @@ export const SCENARIOS = [
           await page.click("View as " + name);
         };
         const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-        const leaf = () => list.querySelector('button[title="src/f1.txt"]');
+        const leaf = () => list.querySelector('button[data-tooltip="src/f1.txt"]');
         await mode("List");
         list.querySelector('[aria-label="Show file filter"]').click();
         const input = await page.until(() => list.querySelector("input") === document.activeElement && document.activeElement, "filter focus");
@@ -854,7 +1066,7 @@ export const SCENARIOS = [
         document.querySelector(wide + ' [aria-label="File list view"]').click();
         await page.click("View as Tree");
         const folder = await page.until(() => document.querySelector(wide + " .folder-name"), "filtered Amend tree");
-        if (input(wide).value !== " B.TS " || folder.title !== "src" || page.all(wide + " .folder-name").length !== 1)
+        if (input(wide).value !== " B.TS " || folder.dataset.tooltip !== "src" || page.all(wide + " .folder-name").length !== 1)
           throw new Error("Amend Tree lost its query or included hidden folders");
         key(folder, "ArrowDown");
         await page.until(() => document.activeElement === leaves(wide)[0], "focus on b.ts");
@@ -978,7 +1190,7 @@ export const SCENARIOS = [
             counts.length === 2 && counts[0].textContent === "+301" && counts[1].textContent === "−0";
         }, "Many files: 301 files, +301 −0 in the right diff");
         if (fileRows().length >= 100 || scroll.scrollHeight < 7000) throw new Error("Files were not virtualized in History");
-        const assertSpacing = (elements, label) => {
+        const assertSpacing = (elements, label, step) => {
           const field = filter().closest(".search-control").getBoundingClientRect();
           const tools = filter().closest(".tools").getBoundingClientRect();
           const top = field.top - tools.top;
@@ -990,16 +1202,39 @@ export const SCENARIOS = [
             return top + height / 2;
           });
           const intervals = centers.slice(1).map((center, i) => center - centers[i]);
-          if (intervals.some((interval) => Math.abs(interval - 24) > 0.5))
-            throw new Error(`${label}: expected 24 px between rows, got ${intervals.join(", ")}`);
+          if (intervals.some((interval) => Math.abs(interval - step) > 0.5))
+            throw new Error(`${label}: expected ${step} px between rows, got ${intervals.join(", ")}`);
         };
         const commitRows = files().querySelectorAll(".diff-list-file");
-        assertSpacing([commitRows[0], commitRows[1]], "commit files");
+        assertSpacing([commitRows[0], commitRows[1]], "commit files", 25);
         const commitFilter = filter().closest(".search-control").getBoundingClientRect();
-        if (Math.abs(commitFilter.right - commitRows[0].getBoundingClientRect().right) > 0.5)
+        const filterButton = () => filter().closest(".tools").querySelector('button[aria-label="File Filters"]');
+        if (Math.abs(filterButton().getBoundingClientRect().right - commitRows[0].getBoundingClientRect().right) > 0.5)
           throw new Error("Filter files and the commit file rows do not share the same right edge");
         if (Math.abs(commitFilter.left - commitRows[0].querySelector(".history-file-icon").getBoundingClientRect().left) > 0.5)
           throw new Error("Filter files does not align with the commit file icons");
+        filterButton().click();
+        const option = name => page.all('[role=menuitemcheckbox]', name)[0];
+        await page.until(() => option(".md") && option(".ts") && option("Added"), "extensions and change types");
+        option("Added").click();
+        await page.paint();
+        option(".ts").click();
+        await page.paint();
+        option(".md").dispatchEvent(new MouseEvent("click", { bubbles: true, altKey: true }));
+        await page.until(() => summary()?.querySelector(".diff-count").textContent === "1 of 301" &&
+          option(".ts").ariaChecked === "false" && option(".md").ariaChecked === "true", "isolate Markdown");
+        const escape = () => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        escape();
+        await page.until(() => document.activeElement === filterButton() && !option(".md"), "restore focus after Escape");
+        filter().focus();
+        setFilter("src/");
+        await page.until(() => !fileRows().length && page.button("Reset All Filters"), "no matches");
+        escape();
+        await page.until(() => fileRows().length === 1 && filterButton().innerText === "2", "Escape clears just the text");
+        setFilter("src/");
+        await page.click("Reset All Filters");
+        await page.until(() => summary()?.querySelector(".diff-count").textContent === "301" && scroll.scrollHeight > 7000,
+          "reset path, status and extension together");
         const capsule = scroll.querySelector(".expanded-capsule.active");
         const capsuleStyle = capsule && getComputedStyle(capsule);
         if (!capsule || capsuleStyle.backgroundColor === "rgba(0, 0, 0, 0)" || capsuleStyle.boxShadow === "none" || capsuleStyle.pointerEvents !== "none" || pinnedTitle())
@@ -1060,11 +1295,14 @@ export const SCENARIOS = [
         const before = scroll.scrollTop;
         if (before < 3000) throw new Error(`The scroll never reached the middle: ${before}`);
         const pinned = await page.until(() => pinnedTitle()?.textContent.trim() === "Many files" && pinnedTitle(), "pinned title of the file list");
-        const pinnedBox = pinned.getBoundingClientRect();
-        if (Math.abs(pinnedBox.top - scroll.getBoundingClientRect().top) > 1 ||
-            pinnedBox.left < files().getBoundingClientRect().left ||
+        const pinnedBox = pinned.parentElement.getBoundingClientRect();
+        const cap = capsule.getBoundingClientRect();
+        if (scroll.querySelector(".day-divider")) throw new Error("Today's commits should have no date strip");
+        if (Math.abs(pinnedBox.top - scroll.getBoundingClientRect().top - 13) > 1 ||
+            pinnedBox.left !== cap.left || pinnedBox.right !== cap.right ||
+            pinnedBox.height !== filterButton().getBoundingClientRect().height || pinned.parentElement.querySelector("b") ||
             pinned.getAttribute("aria-label") !== "Scroll to start of files in Many files")
-          throw new Error("The pinned title must stay at the top of the file column and offer a way back to its start");
+          throw new Error("The pinned title must span the capsule below the date and offer a way back to the list");
         await chain("parent");
         await page.until(() => opened().length === 2 && isOpen("Commit 2") && active("Commit 2"), "parent expanded");
         const singleRow = await page.until(() => files()?.querySelector(".list .diff-list-file"), "the parent’s single file");
@@ -1089,11 +1327,14 @@ export const SCENARIOS = [
         const staged = document.querySelector('.history [data-group=staged][data-path="src/f1.txt"]');
         if (!staged) throw new Error("The staged side of the same path disappeared");
         assertSpacing([document.querySelector('.history .ghead[data-group=unstaged]'), unstaged,
-          document.querySelector('.history .ghead[data-group=staged]'), staged], "working copy groups");
+          document.querySelector('.history .ghead[data-group=staged]'), staged], "working copy groups", 24);
         const stageAll = page.all('.history .ghead[data-group=unstaged] button', "Stage All")[0];
+        if (filter() || !stageAll) throw new Error("One partially staged path should show Stage All and a magnifier");
+        commit("Uncommitted changes").querySelector(".show-file-filter").click();
+        await page.until(() => filter() && document.activeElement === filter(), "working copy filter focus");
         const worktreeFilter = filter().closest(".search-control").getBoundingClientRect();
-        if (!stageAll || Math.abs(stageAll.getBoundingClientRect().right - worktreeFilter.right) > 0.5)
-          throw new Error("Filter files and Stage All do not share the same right edge");
+        if (Math.abs(filterButton().getBoundingClientRect().right - unstaged.getBoundingClientRect().right) > 0.5)
+          throw new Error("File Filters and the working copy file rows do not share the same right edge");
         const workingIconLeft = unstaged.querySelector(".history-file-icon").getBoundingClientRect().left;
         if (Math.abs(worktreeFilter.left - workingIconLeft) > 0.5)
           throw new Error(`Filter files does not align with the working copy file icons: ${worktreeFilter.left} vs ${workingIconLeft}`);
@@ -1252,7 +1493,7 @@ export const SCENARIOS = [
         if (staged().querySelector("button.more")) throw new Error("The shared budget should fit this entire section");
         original.scrollIntoView({ block: "center" });
         await page.paint();
-        const unstage = await page.until(() => staged()?.querySelector('section.file[data-path="src/short-001.ts"] header button[title="Take the whole file out of the next commit"]:not(:disabled)'),
+        const unstage = await page.until(() => staged()?.querySelector('section.file[data-path="src/short-001.ts"] header button[data-tooltip="Take the whole file out of the next commit"]:not(:disabled)'),
           "the first staged file can be unstaged");
         unstage.click();
         await page.until(() => root.querySelector('.diff-section:has([aria-label="Unstaged changes"]) section.file[data-path="src/short-001.ts"]'),
@@ -1271,7 +1512,7 @@ export const SCENARIOS = [
       await app.js(async (page) => {
         const row = title => page.all('.history [role="treeitem"]', title)[0];
         const block = title => document.getElementById(row(title)?.getAttribute("aria-controls"));
-        const file = (title, path) => block(title)?.querySelector(`button[title^="${path}"], [data-path="${path}"] button.name`);
+        const file = (title, path) => block(title)?.querySelector(`button[data-tooltip^="${path}"], [data-path="${path}"] button.name`);
         const key = (node, value, extra = {}) => {
           node.focus({ preventScroll: true });
           node.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true, ...extra }));
@@ -1409,11 +1650,11 @@ export const SCENARIOS = [
         mergeBase.click();
         await page.until(() => page.all('.compare [role="radio"][aria-checked="true"]', "From Common Ancestor").length &&
           page.button("Base origin/feature/payments") &&
-          document.querySelector('.compare button[title="topic.txt"]'), "changes from the common ancestor");
-        if (document.querySelector('.compare button[title="src/f3.txt"], .compare button[title="payments.txt"]'))
+          document.querySelector('.compare button[data-tooltip="topic.txt"]'), "changes from the common ancestor");
+        if (document.querySelector('.compare button[data-tooltip="src/f3.txt"], .compare button[data-tooltip="payments.txt"]'))
           throw new Error("Merge base comparison included a change from the parent branch");
         await page.click("Tip to Tip");
-        await page.until(() => document.querySelector('.compare button[title="src/f3.txt"]'), "parent-only file in Tip to Tip");
+        await page.until(() => document.querySelector('.compare button[data-tooltip="src/f3.txt"]'), "parent-only file in Tip to Tip");
       });
       assert.equal(git(dir, "config", "--local", "--get", "branch.topic.vscode-merge-base"), "origin/feature/payments");
     },
@@ -1474,10 +1715,10 @@ export const SCENARIOS = [
         item.click();
         await page.until(() => document.querySelector(`.compare [aria-label="Base ${base}"]`) &&
           document.querySelector(`.compare [aria-label="Compare ${target}"]`) &&
-          document.querySelector('.compare button[title="src/f3.txt"]'), "selected snapshots and file");
+          document.querySelector('.compare button[data-tooltip="src/f3.txt"]'), "selected snapshots and file");
         const titled = (label, sha, subject) => {
           const button = document.querySelector(`.compare [aria-label="${label} ${sha}"]`);
-          return button?.innerText.includes(subject) && button.title.endsWith(" · " + subject);
+          return button?.innerText.includes(subject) && button.dataset.tooltip.endsWith(" · " + subject);
         };
         if (!titled("Base", base, "Commit 2") || !titled("Compare", target, "Commit 3"))
           throw new Error("Missing commit titles in Compare");
@@ -1536,7 +1777,7 @@ export const SCENARIOS = [
           await page.until(() => field.isConnected && !field.value, "Escape clears " + label);
         }
         const fileMenu = async () => {
-          const file = await page.until(() => page.all('.compare [data-file-focus][title="src/f31.txt"]')[0]);
+          const file = await page.until(() => page.all('.compare [data-file-focus][data-tooltip="src/f31.txt"]')[0]);
           file.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
           return page.until(() => page.all('[role="menuitem"]', "Compare with Working Copy")[0], "file menu");
         };
@@ -1605,7 +1846,7 @@ export const SCENARIOS = [
         const commit = await page.until(() => row("Commit 2"), "commit to compare");
         commit.querySelector('button[aria-label="Open Changes"]').click();
         await page.until(() => page.all("aside.panel h1", "Commit 2")[0], "Commit 2 open in the details");
-        const demo = await page.until(() => document.querySelector('nav[aria-label="Sidebar"] button[title^="libs/demo ·"]'),
+        const demo = await page.until(() => document.querySelector('nav[aria-label="Sidebar"] button[data-tooltip^="libs/demo ·"]'),
           "submodule sidebar row");
         demo.click();
         await page.until(() => page.all("aside.panel h2", "demo Submodule")[0], "submodule details");
@@ -1621,7 +1862,7 @@ export const SCENARIOS = [
       });
       await app.js(standaloneFiles, "lost", "src/lost.txt", true);
       await app.js(async page => {
-        const file = document.querySelector('.standalone-files button[title="src/lost.txt"]');
+        const file = document.querySelector('.standalone-files button[data-tooltip="src/lost.txt"]');
         file.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
         await page.until(() => page.button("Cherry-Pick This File"), "cherry-pick a lost file");
         if (page.button("Revert This File")) throw new Error("Lost file offers Revert");
@@ -1716,11 +1957,11 @@ export const SCENARIOS = [
       await app.js(async (page) => {
         const row = (title) => page.all('.history [role="treeitem"]', title)[0];
         const block = (title) => document.getElementById(row(title)?.getAttribute("aria-controls"));
-        const folder = (scope, path) => scope?.querySelector(`button.folder-name[title="${path}"]`);
+        const folder = (scope, path) => scope?.querySelector(`button.folder-name[data-tooltip="${path}"]`);
         const commit = "Nested files";
         const worktree = "Uncommitted changes";
         const path = "app/src/lib/alpha.ts";
-        const file = () => block(commit)?.querySelector(`button.diff-list-file[title="${path}"]`);
+        const file = () => block(commit)?.querySelector(`button.diff-list-file[data-tooltip="${path}"]`);
         const modeButton = () => document.querySelector('.history .graph-tools button[aria-label="File list view"]');
         const chooseMode = async (name) => {
           (await page.until(modeButton, "the graph's file list menu")).click();
@@ -1814,18 +2055,18 @@ export const SCENARIOS = [
       const restarted = await ctx.start(dir);
       await restarted.js(async (page) => {
         (await page.until(() => page.all('.history [role="treeitem"]', "Nested files")[0], "commit after restart")).click();
-        await page.until(() => document.querySelector('.inline-files.active button.folder-name[title="app/src/lib"]'), "Tree preference restored");
+        await page.until(() => document.querySelector('.inline-files.active button.folder-name[data-tooltip="app/src/lib"]'), "Tree preference restored");
         await page.click("File list view");
         const selected = await page.until(() => page.button("View as Tree"), "Tree choice");
         if (selected.getAttribute("aria-checked") !== "true" || document.activeElement !== selected)
           throw new Error("The menu did not mark and focus the active choice");
         selected.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
         (await page.until(() => page.all('.history [role="treeitem"]', "Uncommitted changes")[0], "working copy")).click();
-        const folder = await page.until(() => document.querySelector('.group[data-drop="staged"] button.folder-name[title="app/src/lib"]'), "staged folder menu");
+        const folder = await page.until(() => document.querySelector('.group[data-drop="staged"] button.folder-name[data-tooltip="app/src/lib"]'), "staged folder menu");
         const box = folder.getBoundingClientRect();
         folder.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left + 12, clientY: box.bottom }));
         await page.click("Unstage 2 Files");
-        await page.until(() => !document.querySelector('.group[data-drop="staged"] button.folder-name[title="app/src/lib"]') &&
+        await page.until(() => !document.querySelector('.group[data-drop="staged"] button.folder-name[data-tooltip="app/src/lib"]') &&
           document.querySelector('.group[data-drop="staged"] [data-path="README.md"]'), "only the requested folder was unstaged");
       });
       assert.equal(git(dir, "diff", "--cached", "--name-only"), "README.md");
@@ -1872,13 +2113,26 @@ export const SCENARIOS = [
       const dir = repo(`${ctx.dir}/pinned-history-files`, 4);
       for (let i = 0; i < 100; i++) write(dir, `src/commit-${i}.txt`, "Committed file\n");
       git(dir, "add", "-A");
-      git(dir, "commit", "-qm", "Long commit");
+      const yesterday = new Date();
+      yesterday.setDate(yesterday.getDate() - 1);
+      git(dir, "commit", "--date", yesterday.toISOString(), "-qm", "Long commit");
       git(dir, "commit", "--allow-empty", "-qm", "Newer commit");
       for (let i = 0; i < 100; i++) write(dir, `src/working-${i}.txt`, "Working copy file\n");
       const app = await ctx.start(dir);
       await app.js(async (page, commitId) => {
         const viewport = document.querySelector(".history .viewport");
         const commit = (title) => page.all('[aria-label="Commits"] [role=treeitem]', title)[0];
+        const checkNewList = async (container) => {
+          const action = container.querySelector('button[aria-label="New Changelist…"]');
+          if (!page.visible(action)) throw Error("Missing New Changelist");
+          const top = viewport.scrollTop;
+          action.click();
+          await page.until(() => document.querySelector('[role=alertdialog] input[aria-label="Name"]'), "New changelist name");
+          await page.answer("Cancel");
+          if (viewport.scrollTop !== top) throw Error("New Changelist moved the history list");
+        };
+        await checkNewList(commit("Uncommitted changes"));
+        if (commit("Uncommitted changes").ariaExpanded !== "false") throw Error("New Changelist expanded the working copy");
         for (const [title, group, path] of [
           ["Long commit", commitId, "src/commit-0.txt"],
           ["Uncommitted changes", "untracked", "src/working-0.txt"],
@@ -1888,7 +2142,8 @@ export const SCENARIOS = [
           const row = await page.until(() => commit(title), title);
           const canvas = viewport.querySelector(".canvas");
           const before = canvas.offsetHeight;
-          const start = parseFloat(row.style.top);
+          const day = row.classList.contains("worktree") ? 0 : 30;
+          const start = parseFloat(row.style.top) - day;
           row.click();
           const id = await page.until(() => row.getAttribute("aria-controls"), `${step}: expanded list`);
           const block = () => document.getElementById(id);
@@ -1902,12 +2157,31 @@ export const SCENARIOS = [
             const height = list.offsetHeight;
             return height > 960 && Math.abs(canvas.offsetHeight - before - height) <= 1 && list;
           }, `${step}: selected file and measured list`);
+          const filter = measured.querySelector('button[aria-label="File Filters"]');
+          filter.click();
+          (await page.until(() => page.all('[role=menuitemcheckbox]', ".txt")[0], "text files")).click();
+          await page.paint();
+          document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          await page.until(() => document.activeElement === filter && filter.innerText === "1", "active file filter");
+          const slot = viewport.getBoundingClientRect().top + day + 13;
           const target = parseFloat(measured.style.top) + 960;
           viewport.scrollTop = target;
           const pinned = await page.until(() => {
             const button = block()?.querySelector(".file-list-title");
-            return Math.abs(viewport.scrollTop - target) <= 1 && button && page.words(button) === title && page.visible(button) && button;
+            return Math.abs(viewport.scrollTop - target) <= 1 && button && page.words(button.querySelector(".sticky-text")) === title && page.visible(button) && button;
           }, `${step}: pinned title at ${target}`);
+          const bar = pinned.parentElement;
+          const box = bar.getBoundingClientRect();
+          const indicator = bar.querySelector("b")?.parentElement;
+          if (box.top !== slot || box.height !== filter.offsetHeight || indicator?.innerText !== "1" ||
+              indicator.closest("button, [tabindex]")) throw new Error(`${step}: invalid pinned indicator`);
+          if (row.classList.contains("worktree")) await checkNewList(bar);
+          for (const selector of ["svg", "b"]) {
+            const original = filter.querySelector(selector).getBoundingClientRect();
+            const copy = indicator.querySelector(selector).getBoundingClientRect();
+            if (original.left !== copy.left || original.top - filter.getBoundingClientRect().top !== copy.top - box.top)
+              throw new Error(`${step}: ${selector} moves when pinned`);
+          }
           pinned.click();
           await page.until(() => {
             const list = block();
@@ -1920,6 +2194,40 @@ export const SCENARIOS = [
           }, `${step}: return to ${start} with the selected file visible`);
         }
       }, git(dir, "rev-parse", "HEAD~1"));
+    },
+  },
+  {
+    name: "file filters limit Stage Shown without staging a hidden checked path",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/filtered-stage`, 1);
+      write(dir, "a.ts", "original\n");
+      write(dir, "b.ts", "original\n");
+      git(dir, "add", ".");
+      git(dir, "commit", "-qm", "Three files");
+      write(dir, "src/f1.txt", "index\n");
+      git(dir, "add", "src/f1.txt");
+      write(dir, "src/f1.txt", "working\n");
+      for (const file of ["a.ts", "b.ts"]) write(dir, file, "new\n");
+      const app = await ctx.start(dir);
+      await app.js(async page => {
+        (await page.until(() => page.all('[aria-label=Commits] [role=treeitem]', "Uncommitted changes")[0])).click();
+        const row = (group, path) => document.querySelector(`.history [data-group="${group}"][data-path="${path}"]`);
+        const hidden = () => row("unstaged", "src/f1.txt");
+        (await page.until(() => hidden()?.querySelector('[role=checkbox]'))).click();
+        await page.until(() => hidden()?.querySelector('[aria-checked=true]'), "checked working side");
+        await page.click("File Filters");
+        await page.click(".ts");
+        document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.until(() => !hidden() && page.button("Stage Shown"), "only the TypeScript files");
+        await page.click("Stage Shown");
+        await page.until(() => row("staged", "a.ts") && row("staged", "b.ts"), "both visible files staged");
+        await page.click("File Filters");
+        await page.click("Reset All Filters");
+        await page.until(() => hidden()?.querySelector('[aria-checked=true]') && row("staged", "src/f1.txt"), "partial selection restored");
+      });
+      assert.equal(git(dir, "show", ":src/f1.txt"), "index");
+      assert.equal(git(dir, "diff", "--name-only"), "src/f1.txt");
+      assert.equal(git(dir, "diff", "--cached", "--name-only"), "a.ts\nb.ts\nsrc/f1.txt");
     },
   },
   {
@@ -1959,6 +2267,9 @@ export const SCENARIOS = [
         await page.until(() => !block(), "second click closes the working-copy list");
         row.click();
         await page.until(() => file("unstaged", "src/f1.txt") && file("untracked", "tests/new.txt"), "reopening the list expands the groups again");
+        if (block().querySelector(".tools")) throw Error("Two working paths should use a magnifier");
+        row.querySelector(".show-file-filter").click();
+        await page.until(() => block().querySelector(".search-control"), "working copy filter");
         for (const mode of ["List", "Tree"]) {
           await page.click("File list view");
           await page.click(`View as ${mode}`);
@@ -1991,6 +2302,13 @@ export const SCENARIOS = [
         if (!remaining.querySelector(".partial") || !indexed.querySelector(".partial")) throw new Error("Missing partial staging markers");
         remaining.querySelector(".name").dispatchEvent(new KeyboardEvent("keydown", { key: " ", shiftKey: true, bubbles: true, cancelable: true }));
         await page.until(() => remaining.querySelector('[aria-checked="true"]') && indexed.querySelector('[aria-checked="false"]'), "independent checkboxes");
+        block().querySelector('button[aria-label="File Filters"]').click();
+        (await page.until(() => page.all('[role=menuitemcheckbox]', "Untracked")[0], "untracked filter")).click();
+        await page.until(() => !file("unstaged", "src/f1.txt") && !file("staged", "src/f1.txt") &&
+          file("untracked", "tests/new.txt") && totals() && page.words(totals()) === "+2 −0", "untracked changes only");
+        await page.click("Reset All Filters");
+        await page.until(() => file("unstaged", "src/f1.txt")?.querySelector('[aria-checked="true"]') &&
+          file("staged", "src/f1.txt")?.querySelector('[aria-checked="false"]'), "status reset restores both sides");
         filter.value = "tests/";
         filter.dispatchEvent(new Event("input", { bubbles: true }));
         await page.until(() => totals() && page.words(totals()) === "+2 −0", "filtered totals follow the visible changes");
@@ -2035,9 +2353,9 @@ export const SCENARIOS = [
         await page.until(() => icon.querySelector("img")?.naturalWidth > 0, "Material file icon");
         if (document.querySelector(`${inline} ${field}`)) throw new Error("A single file showed a filter");
         await select("Four paths");
-        await page.until(() => rows().length === 4 && rows()[0].title.includes("4-path"), "four files");
+        await page.until(() => rows().length === 4 && rows()[0].dataset.tooltip.includes("4-path"), "four files");
         const renamed = await page.until(() => [...rows()].find((row) =>
-          row.title === "src/f1.txt → src/4-path-1.txt" && row.querySelector(".file-line-counts")), "rename paths and counts");
+          row.dataset.tooltip === "src/f1.txt → src/4-path-1.txt" && row.querySelector(".file-line-counts")), "rename paths and counts");
         if (renamed.querySelector(".diff-list-badge")?.textContent !== "R") throw new Error("Rename marker is missing");
         if (page.words(renamed).includes("Renamed")) throw new Error("Duplicate Renamed label in History");
         if (document.querySelector(`${inline} ${field}`)) throw new Error("Four files showed a filter");
@@ -2050,7 +2368,7 @@ export const SCENARIOS = [
             commit.click();
             await page.until(() => {
               const rows = document.querySelectorAll(".history .inline-files.active .diff-list-file");
-              return rows.length === 5 && rows[0].title.includes("5-path");
+              return rows.length === 5 && rows[0].dataset.tooltip.includes("5-path");
             }, "five files");
           }
           graph.focus();
@@ -2103,7 +2421,7 @@ export const SCENARIOS = [
         small.value = "shared";
         small.dispatchEvent(new Event("input", { bubbles: true }));
         await page.until(() => four.querySelectorAll(".diff-list-file").length === 1 && rows().length === 5, "independent small filter");
-        const sharedKey = (list) => list.querySelector('[title="src/shared.txt"]').dataset.fileFocus;
+        const sharedKey = (list) => list.querySelector('[data-tooltip="src/shared.txt"]').dataset.fileFocus;
         const key = sharedKey(four);
         if (!key || key === sharedKey(document.querySelector(inline))) throw new Error("Shared file has the same key across two commits");
         await page.click("File list view");
@@ -2127,7 +2445,7 @@ export const SCENARIOS = [
           throw Error("Returning to the filter button lost its keyboard focus ring");
         filter.value = "src/4-path-1.txt";
         filter.dispatchEvent(new Event("input", { bubbles: true }));
-        await page.until(() => rows().length === 1 && rows()[0].title.includes("5-path-1"), "filter matches the old rename path");
+        await page.until(() => rows().length === 1 && rows()[0].dataset.tooltip.includes("5-path-1"), "filter matches the old rename path");
         filter.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
         await page.until(() => rows().length === 5 && !filter.value, "Escape clears the filter");
         filter.focus();
@@ -2142,7 +2460,7 @@ export const SCENARIOS = [
         await page.until(() => !document.querySelector('.inline-files[aria-label="Files in Four paths"]') && filter.isConnected,
           "clicking the already open Four paths closes only its list");
         await select("Four paths");
-        await page.until(() => rows().length === 4 && rows()[0].title.includes("4-path"), "all four files after switching from a filtered commit");
+        await page.until(() => rows().length === 4 && rows()[0].dataset.tooltip.includes("4-path"), "all four files after switching from a filtered commit");
         await select("Four paths");
         await page.until(() => !document.querySelector(inline), "second click closes the four-file list");
         await select("Four paths");
@@ -2155,7 +2473,13 @@ export const SCENARIOS = [
           return five?.querySelector(field)?.value === "no matching path" && !five.querySelector(".diff-list-file");
         }, "the five-file filter survived hiding the graph");
         await select("Uncommitted changes");
-        await page.until(() => document.querySelector(`${inline} [aria-label="Working copy"] ${field}`), "the working copy still has its filter");
+        const worktree = await page.until(() => document.querySelector(`${inline} [aria-label="Working copy"]`), "working copy");
+        const worktreeIcon = await page.until(() => document.querySelector(".row.worktree .show-file-filter"), "working copy magnifier");
+        if (worktree.querySelector(field)) throw Error("One working file showed a filter");
+        worktreeIcon.click();
+        const opened = await page.until(() => worktree.querySelector(field), "manual working copy filter");
+        opened.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.until(() => !opened.isConnected && document.activeElement.matches(".show-file-filter"), "Escape returns to the magnifier");
       });
     },
   },
@@ -2402,7 +2726,7 @@ export const SCENARIOS = [
 
         setSearch("Commit 3");
         await page.until(() => row("Commit 3") && !page.all("strong", "No matching commits").length, "matching child");
-        (await page.until(() => document.querySelector('aside.panel .head-chain button[title$=" Commit 2"]'), "parent in CommitChain")).click();
+        (await page.until(() => document.querySelector('aside.panel .head-chain button[data-tooltip$=" Commit 2"]'), "parent in CommitChain")).click();
         await page.until(() => row("Commit 2")?.ariaSelected === "true" && row("Commit 3") && file("f2.txt"), "selected parent above the results");
 
         await page.click("Changes");
@@ -2728,7 +3052,7 @@ export const SCENARIOS = [
         await page.until(() => option("Commit 3")?.getAttribute("aria-selected") === "true", "keyboard result");
         key(base, "Enter");
         await page.until(() => button("Base", third) && button("Compare", tip) && mode() &&
-          document.querySelector('.compare button[title="src/f4.txt"]'), "changed only Base");
+          document.querySelector('.compare button[data-tooltip="src/f4.txt"]'), "changed only Base");
         const compare = await open("Compare", tip);
         type(compare, "@example.com 4");
         const match = await page.until(() => option("fixture@example.com"), "combined email and subject");
@@ -2771,12 +3095,12 @@ export const SCENARIOS = [
         target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left + 60, clientY: box.top + 8 }));
         (await page.comparisonItem("Selected Commit")).click();
         const changes = ".compare [data-comparison-files]";
-        const first = await page.until(() => document.querySelector(`${changes} button[title="src/router.ts"]`), "router.ts in File changes");
+        const first = await page.until(() => document.querySelector(`${changes} button[data-tooltip="src/router.ts"]`), "router.ts in File changes");
         first.click();
         const sha = await page.until(() => first.closest("[data-file-row]")?.querySelector("button.sha"), "router.ts SHA");
         sha.focus();
         sha.dispatchEvent(new KeyboardEvent("keydown", { code: "ArrowDown", key: "ArrowDown", bubbles: true, cancelable: true }));
-        await page.until(() => document.activeElement?.matches('button[title="src/settings.ts"]') &&
+        await page.until(() => document.activeElement?.matches('button[data-tooltip="src/settings.ts"]') &&
           first.getAttribute("aria-current") === "true", "ArrowDown moves off the SHA and keeps the open file");
         sha.focus();
         for (const [key, code] of [[" ", "Space"], ["Enter", "Enter"]]) {
@@ -2795,17 +3119,17 @@ export const SCENARIOS = [
           throw new Error("The aggregate and commit file lists should stay open together");
         await page.click("File list view");
         await page.click("View as List");
-        const first = await page.until(() => files.querySelector('button[title="src/router.ts"]'), "router.ts");
+        const first = await page.until(() => files.querySelector('button[data-tooltip="src/router.ts"]'), "router.ts");
         if (first.getBoundingClientRect().height !== 24) throw new Error("The new list uses the History file row height");
         first.click();
         await page.until(() => first.getAttribute("aria-current") === "true" && document.activeElement === first, "first file selected and focused");
         first.dispatchEvent(new KeyboardEvent("keydown", { code: "ArrowDown", key: "ArrowDown", bubbles: true, cancelable: true }));
-        await page.until(() => document.activeElement?.matches('button[title="src/settings.ts"]') &&
+        await page.until(() => document.activeElement?.matches('button[data-tooltip="src/settings.ts"]') &&
           first.getAttribute("aria-current") === "true" &&
           diff.querySelector('[data-path="src/router.ts"]') && !diff.querySelector('[data-path="src/settings.ts"]'),
         "keyboard focus moves to settings.ts while the diff stays on router.ts");
         document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { code: "Space", key: " ", bubbles: true, cancelable: true }));
-        await page.until(() => document.activeElement?.matches('button[title="src/settings.ts"][aria-current="true"]') &&
+        await page.until(() => document.activeElement?.matches('button[data-tooltip="src/settings.ts"][aria-current="true"]') &&
           diff.querySelector('[data-path="src/settings.ts"]'), "Space opens settings.ts without moving focus");
         await page.click("File list view");
         await page.click("View as Tree");
@@ -2813,22 +3137,22 @@ export const SCENARIOS = [
         const filter = files.querySelector("input");
         filter.value = "settings";
         filter.dispatchEvent(new Event("input", { bubbles: true }));
-        await page.until(() => files.querySelector('button[title="src/settings.ts"][aria-current="true"]') &&
-          !files.querySelector('button[title="src/router.ts"]'), "file filter retains the selected file");
+        await page.until(() => files.querySelector('button[data-tooltip="src/settings.ts"][aria-current="true"]') &&
+          !files.querySelector('button[data-tooltip="src/router.ts"]'), "file filter retains the selected file");
         filter.focus();
         filter.value = "router";
         filter.dispatchEvent(new Event("input", { bubbles: true }));
         await page.until(() => !files.querySelector("[aria-current=true]") && diff.querySelector('[data-path="src/router.ts"]'),
           "filtered commit overview");
         filter.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-        await page.until(() => document.activeElement === filter && files.querySelector('button[title="src/settings.ts"][aria-current=true]') &&
+        await page.until(() => document.activeElement === filter && files.querySelector('button[data-tooltip="src/settings.ts"][aria-current=true]') &&
           diff.querySelector('[data-path="src/settings.ts"]'), "clear restores the selected commit file");
         filter.value = "router";
         filter.dispatchEvent(new Event("input", { bubbles: true }));
-        (await page.until(() => files.querySelector('button[title="src/router.ts"]'))).click();
+        (await page.until(() => files.querySelector('button[data-tooltip="src/router.ts"]'))).click();
         filter.value = "";
         filter.dispatchEvent(new Event("input", { bubbles: true }));
-        await page.until(() => files.querySelector('button[title="src/router.ts"][aria-current=true]'), "explicit target wins");
+        await page.until(() => files.querySelector('button[data-tooltip="src/router.ts"][aria-current=true]'), "explicit target wins");
         filter.value = "settings";
         filter.dispatchEvent(new Event("input", { bubbles: true }));
         const summary = document.querySelector('.compare [data-compare-row=""]');
@@ -2855,7 +3179,7 @@ export const SCENARIOS = [
           field.dispatchEvent(new Event("input", { bubbles: true }));
           await page.until(() => page.words(container).includes("No matching files"), "no matches in " + label);
           field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-          await page.until(() => container.querySelector('button[title="' + path + '"]') && !field.value, path);
+          await page.until(() => container.querySelector('button[data-tooltip="' + path + '"]') && !field.value, path);
           if (filter.value || aggregate.value) throw Error("A small list changed another filter");
         }
       });
@@ -2875,7 +3199,7 @@ export const SCENARIOS = [
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
         (await page.comparisonItem("Branch, Tag or Commit…")).click();
         (await page.until(() => page.all('[role="dialog"] [role="option"]', "main")[0])).click();
-        const removed = '.compare .history-file-list button[title="src/f3.txt"]';
+        const removed = '.compare .history-file-list button[data-tooltip="src/f3.txt"]';
         await page.until(() => page.all(removed).length && page.all(".compare .section-head").length === 0, "Tip to Tip shows a single deletion");
         const total = await page.until(() => page.all('.compare [data-compare-row=""] .del', "−2968")[0], "File changes deletion total");
         const text = document.createRange();
@@ -2886,7 +3210,7 @@ export const SCENARIOS = [
         (await page.until(() => page.all('.compare [aria-label="More actions for f3.txt"]')[0])).click();
         await page.until(() => page.all('[role="menu"]', "added in " + sha).length, "file menu belongs to the original addition");
         page.all('[role="menuitem"]', "Open Commit")[0].click();
-        await page.until(() => page.all('.compare .item.active .history-file-list button[title="src/f3.txt"]').length &&
+        await page.until(() => page.all('.compare .item.active .history-file-list button[data-tooltip="src/f3.txt"]').length &&
           page.all(".compare .detail", sha).length, "the SHA opens the base commit and its actual file list");
         await page.click("From Common Ancestor");
         await page.until(() => page.button("Compare Tip to Tip") && !page.all(removed).length, "no incoming changes");
@@ -2934,7 +3258,7 @@ export const SCENARIOS = [
         await page.until(() => page.all('[role="menu"]', "final.txt · renamed in " + sha).length, "the menu targets the last rename");
         page.all('[role="menuitem"]', "Open Commit")[0].click();
         await page.until(() => page.all(".compare .detail", sha + " Final rename").length &&
-          page.all('.compare .item.active button[title="middle.txt → final.txt"]').length, "the actual rename opens");
+          page.all('.compare .item.active button[data-tooltip="middle.txt → final.txt"]').length, "the actual rename opens");
       }, sha);
     },
   },
@@ -2955,7 +3279,7 @@ export const SCENARIOS = [
         }
         await page.until(() => page.all(".compare .group", "1 of 5").length &&
           page.all('.compare section.file[data-path="src/f2.txt"]').length &&
-          !page.all('.compare button[title="src/f6.txt"]').length, "both filters are active");
+          !page.all('.compare button[data-tooltip="src/f6.txt"]').length, "both filters are active");
       });
       git(r, "branch", "-f", "feature", "HEAD~1");
       await app.keys("F5");
@@ -2965,7 +3289,7 @@ export const SCENARIOS = [
           page.all('.compare input[aria-label="Filter files"]')[0], "only the file filter remains");
         if (input.value !== "f2.txt") throw Error("Lost file filter");
         input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-        await page.until(() => page.all('.compare button[title="src/f6.txt"]').length &&
+        await page.until(() => page.all('.compare button[data-tooltip="src/f6.txt"]').length &&
           page.all('.compare section.file[data-path="src/f6.txt"]').length, "the remaining file and diff are visible");
       });
     },
@@ -3021,7 +3345,7 @@ export const SCENARIOS = [
       await app.keys("Ctrl+PageUp");
       await app.js(async page => {
         const list = document.querySelector('.compare [aria-label="Comparison"]');
-        const last = () => list.querySelector('button[title="src/f1600.txt"]');
+        const last = () => list.querySelector('button[data-tooltip="src/f1600.txt"]');
         const mounted = () => list.querySelectorAll("[data-history-file-key]").length;
         await page.until(() => last()?.matches('[aria-current=true]') && document.activeElement === last(), "last file focused");
         if (mounted() > 120) throw Error("Too many Compare rows mounted");
@@ -3035,7 +3359,7 @@ export const SCENARIOS = [
         field.focus();
         field.value = "f0001";
         field.dispatchEvent(new Event("input", { bubbles: true }));
-        await page.until(() => !last() && list.querySelector('button[title="src/f0001.txt"]'), "hidden selected file");
+        await page.until(() => !last() && list.querySelector('button[data-tooltip="src/f0001.txt"]'), "hidden selected file");
         field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
         await page.paint();
         await page.paint();
@@ -3072,8 +3396,8 @@ export const SCENARIOS = [
         }, row + " with expected focus");
       }, row, focusSelector);
       const all = '.compare [data-compare-row=""]';
-      const first = '.compare button[title="src/f2.txt"]';
-      const last = '.compare button[title="src/f6.txt"]';
+      const first = '.compare button[data-tooltip="src/f2.txt"]';
+      const last = '.compare button[data-tooltip="src/f6.txt"]';
       await app.keys("Ctrl+PageDown");
       await verify(first);
       await app.keys("Ctrl+PageUp");
@@ -3090,9 +3414,9 @@ export const SCENARIOS = [
       const filter = '.compare input[aria-label="Filter files"]';
       await focus(first);
       await app.keys("ArrowDown");
-      await verify(all, '.compare button[title="src/f3.txt"]');
+      await verify(all, '.compare button[data-tooltip="src/f3.txt"]');
       await app.keys("Space");
-      await verify('.compare button[title="src/f3.txt"]');
+      await verify('.compare button[data-tooltip="src/f3.txt"]');
       await focus(filter);
       await app.keys("f6");
       await verify(all, filter);
@@ -3178,7 +3502,7 @@ export const SCENARIOS = [
         find('[aria-label="File list view"]').click();
         await page.click("View as Tree");
         const folder = await page.until(() => find(".folder-name"));
-        if (mixed() || folder.title !== "z" || !page.words(root).includes("whole only")) throw Error("Unexpected filtered split tree");
+        if (mixed() || folder.dataset.tooltip !== "z" || !page.words(root).includes("whole only")) throw Error("Unexpected filtered split tree");
         const key = (node, key, shiftKey = false) => {
           node.focus();
           node.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true }));
@@ -3241,19 +3565,194 @@ export const SCENARIOS = [
     async run(ctx) {
       const r = rebaseInConflict(`${ctx.dir}/r`);
       let app = await ctx.start(r);
-      assert.deepEqual(await conflictFiles(app, 2), ["a.txt 1 conflict left · as text", "b.txt Conflicted"]);
+      assert.deepEqual(await conflictFiles(app, 2), ["a.txt 1 unresolved", "b.txt Conflicted"]);
       await openConflict(app, "a.txt");
-      await chooseConflictSides(app);
-      await app.js(async (page) => page.all(".result .open .pick", "feature")[0].click());
+      await app.js(async (page) => {
+        await page.click("Base");
+        const reader = await page.until(() => document.querySelector('.conflicts .base .cm-content[aria-readonly="true"]'), "common ancestor");
+        if (reader.isContentEditable || !reader.textContent.includes("a 1") || !reader.textContent.includes("a 10"))
+          throw Error("Expected the full, read-only ancestor");
+        await page.until(() => reader.querySelector(".browse-result-line")?.textContent === "a 2", "ancestor at conflict");
+        const panel = reader.closest(".analysis");
+        panel.querySelector('[data-version="ours"]').click();
+        await page.until(() => panel.querySelector(".compared .added .selection-text")?.innerText === "a 2 main", "upstream comparison");
+        panel.querySelector('[data-version="theirs"]').click();
+        await page.until(() => panel.querySelector(".compared .added .selection-text")?.innerText === "a 2 feature 1", "replayed commit comparison");
+        const history = await page.until(() => panel.querySelector('[data-action="theirsHistory"]:enabled'), "replayed commit history");
+        history.click();
+        await page.until(() => panel.querySelector(".list strong")?.innerText === "Feature step 1", "range history");
+        panel.querySelector('[data-view="Blame"]').click();
+        await page.until(() => panel.querySelector(".inside code")?.innerText === "a 2 feature 1", "blame at replayed commit");
+        panel.querySelector(".back").click();
+        await page.until(() => panel.querySelector(".end .primary:enabled"), "Use Base");
+        panel.querySelector(".end .primary").click();
+        const grid = document.querySelector(".conflicts .work");
+        await page.until(() => grid.querySelector(".middle .cm-content")?.innerText.split("\n")[1] === "a 2", "Base in Result");
+        grid.querySelector('button[data-tooltip="Undo"]').click();
+        await page.until(() => grid.querySelector(".take.right"), "undo Use Base");
+      });
+      await app.js(async (page) => {
+        const row = await page.until(() => document.querySelector(".conflicts .change .grid"), "conflict block");
+        const columns = () => [...document.querySelectorAll(".conflicts .panes .cm-content")];
+        const editors = columns();
+        if (editors.length !== 3 || editors.some((el,i) => el.isContentEditable !== (i === 1)))
+          throw Error("Expected three CodeMirror documents with only Result editable");
+        const position = () => page.words(document.querySelector('.conflicts [aria-label="Prev Conflict"] + .position button'));
+        const originalPosition = position();
+        if (!/^(Conflict )?1 of 1$/.test(originalPosition)) throw Error("Missing file conflict position");
+        const panel = row.closest(".work");
+        const sources = panel.querySelectorAll(".pane:not(.middle) .cm-line.conflict-source");
+        if (!sources.length || [...sources].some(line => getComputedStyle(line, "::before").content !== "none"))
+          throw Error("Conflict sides must not show addition or deletion signs");
+        const icons = row.querySelectorAll("button svg");
+        if (!icons.length || [...icons].some(icon => icon.getAttribute("width") !== "18" || icon.getAttribute("height") !== "18"))
+          throw Error("Conflict actions must match the 18 px arrows");
+        row.querySelector('[data-action="theirsBlame"]').click();
+        await page.until(() => panel.querySelector(".analysis .inside code")?.innerText === "a 2 feature 1", "blame from the block");
+        panel.querySelector(".analysis .close").click();
+        const pick = await page.until(() => panel.querySelector(".pane:last-child .pick"), "line checkbox");
+        const paneRight = pick.closest(".pane");
+        const editor = paneRight.querySelector(".cm-editor");
+        const centerY = ({ top, height }) => top + height / 2;
+        const aligned = wrapped => {
+          const number = [...paneRight.querySelectorAll(".cm-lineNumbers .cm-gutterElement")]
+            .find(el => el.textContent === pick.dataset.line && el.offsetHeight);
+          const line = paneRight.querySelector(".cm-line.conflict-source");
+          if (!number || !line) return false;
+          const ink = document.createRange();
+          ink.selectNodeContents(number);
+          const code = line.getBoundingClientRect();
+          return (code.height > parseFloat(getComputedStyle(line).lineHeight) * 1.5) === wrapped &&
+            [ink, pick].every(el => Math.abs(centerY(el.getBoundingClientRect()) - centerY(code)) <= 1);
+        };
+        try {
+          editor.style.maxWidth = paneRight.querySelector(".cm-gutters").offsetWidth + 65 + "px";
+          await page.until(() => aligned(true), "number and checkbox centered on wrapped code");
+        } finally {
+          editor.style.removeProperty("max-width");
+        }
+        await page.until(() => aligned(false), "number and checkbox centered after widening");
+        pick.click();
+        await page.until(() => pick.getAttribute("aria-checked") === "true", "checked source line");
+        const rightX = () => row.querySelector('[data-side="theirs"] svg').getBoundingClientRect().left;
+        const arrowX = rightX();
+        if (arrowX < row.querySelector(".middle").getBoundingClientRect().right)
+          throw Error("The incoming arrow belongs outside Result");
+        const checkContour = async () => {
+          const contour = await page.until(() => row.querySelector(".contour path[stroke][d]"), "conflict outline");
+          const separators = getComputedStyle(row, "::after");
+          const stroke = getComputedStyle(contour).stroke;
+          if (stroke === "none" || separators.borderLeftWidth !== "0px" || separators.borderRightWidth !== "0px"
+            || [...row.querySelectorAll(".cell")].some(cell => getComputedStyle(cell).outlineStyle !== "none"))
+            throw Error("A conflict must have a single outer contour without column borders");
+          return stroke;
+        };
+        row.querySelector(".take.right").click();
+        const finish = await page.until(() => row.querySelector(".middle .finish"), "finish partial choice in this block");
+        await page.paint();
+        if (page.words(finish) !== "Mark Block Resolved" || !panel.querySelector(".bulk").disabled)
+          throw Error("The sole in-progress block needs an explicit finish action and no bulk action");
+        if (finish.getBoundingClientRect().top < panel.querySelector(".pane.middle .cm-line.diff-row-added").getBoundingClientRect().bottom - 1)
+          throw Error("Mark Block Resolved overlaps Result");
+        const partialStroke = await checkContour();
+        if (partialStroke !== getComputedStyle(row.querySelector(".cell"), "::before").backgroundColor)
+          throw Error("A partial result must keep the unresolved marker color");
+        if (panel.querySelector(".heads button") || !panel.querySelector('button[data-tooltip="Save and Stage"]').disabled)
+          throw Error("A partial result needs a local action and must keep staging disabled");
+        if (Math.abs(rightX() - arrowX) > 1) throw Error("The cross moved away from the arrow");
+        panel.querySelector(".review-button").click();
+        const review = await page.until(() => panel.querySelector(".review .comparison"), "partial result comparison");
+        const pane = review.closest("section");
+        if (!pane.querySelector("footer button:last-child").disabled || !pane.innerText.includes("Upstream"))
+          throw Error("Review must keep unfinished picks open and preserve rebase roles");
+        pane.querySelector('[data-version="base"]').click();
+        await page.until(() => pane.querySelector(".comparison .removed .selection-text")?.textContent === "a 2", "Base vs draft");
+        pane.querySelector("footer button").click();
+        await page.until(() => !panel.querySelector(".review .comparison"), "return to draft");
+        row.querySelector(".clear-choice").click();
+        await page.until(() => row.querySelector(".take.right"), "removed partial side");
+        row.querySelector(".take.right").click();
+        await page.until(() => editors[1].textContent.includes("a 2 feature 1"), "the feature side in Result");
+        if (await checkContour() === partialStroke) throw Error("Resolving must change the contour color");
+        if (position() !== originalPosition) throw Error("Resolving changed the conflict total");
+        panel.querySelector(".position button").click();
+        const entry = await page.until(() => panel.querySelector(".jump button"), "resolved conflict in jump list");
+        if (!entry.innerText.includes("Your commit")) throw Error("Rebase jump list swapped stages");
+        entry.click();
+        const search = panel.querySelector('input[aria-label="Search file"]');
+        search.focus();
+        search.value = "result:feature 1";
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.until(() => panel.querySelector(".middle .current-hit"), "live Result match");
+        if (panel.querySelector(".place")?.innerText !== "1 of 1" || panel.querySelector(".pane:not(.middle) .column-hit"))
+          throw Error("Result search included a source");
+        search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        await page.until(() => !panel.querySelector(".column-hit"), "cleared search");
+        search.blur();
+        const viewport = row.closest(".scroll");
+        const center = () => {
+          const rect = row.querySelector(".toggle.fromLeft").getBoundingClientRect();
+          return rect.top + rect.height / 2;
+        };
+        try {
+          for (const height of ["", "160px"]) {
+            viewport.style.maxHeight = height;
+            await page.paint();
+            const y = center();
+            for (const action of [".add-side.fromLeft", ".clear-choice.fromLeft"]) {
+              row.querySelector(action).click();
+              await page.paint();
+              await page.paint();
+              if (!!row.querySelector(".middle .swap") !== action.startsWith(".add-side"))
+                throw Error("Swap Order belongs inside a Both block");
+              for (const icon of row.querySelectorAll(".inspect svg, .toggle svg, .swap svg")) {
+                const bounds = icon.getBoundingClientRect();
+                const block = row.getBoundingClientRect();
+                if (Math.abs(bounds.top + bounds.height / 2 - block.top - block.height / 2) > 1)
+                  throw Error("Conflict actions must stay on the block centerline");
+              }
+              if (Math.abs(center() - y) > 1) throw Error("Adding or removing a side moved the button");
+            }
+          }
+        } finally {
+          viewport.style.removeProperty("max-height");
+        }
+        if (editors.some((editor,i) => editor !== columns()[i])) throw Error("A side choice replaced a column");
+      });
       await openConflict(app, "b.txt");
-      await chooseConflictSides(app);
-      await app.js(async (page) => page.all(".result .open .pick", "Edit")[0].click());
-      await app.tap(() => document.querySelector(".typed .cm-content"));
-      await app.keys("Ctrl+a", "typed by hand");
+      await app.js(async (page) => {
+        const marker = await page.until(() => document.querySelector(".conflicts .marker"), "select conflict");
+        marker.click();
+        await page.paint();
+        if (!marker.closest(".overlay.current") || document.activeElement === document.querySelector(".conflicts .pane.middle .cm-content"))
+          throw Error("Selecting a conflict must not start an edit");
+        // Keep the eighth line near the bottom even on tall test windows.
+        const viewport = marker.closest(".scroll");
+        viewport.style.maxHeight = "180px";
+        try {
+          await page.paint();
+          viewport.scrollTop += marker.getBoundingClientRect().bottom - viewport.getBoundingClientRect().bottom + 24;
+          await page.paint();
+          const top = viewport.scrollTop;
+          if (!top) throw Error("Expected a scrolled conflict grid");
+          marker.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));
+          await page.until(() => document.activeElement === document.querySelector(".conflicts .pane.middle .cm-content"), "caret in Result");
+          await page.paint();
+          if (Math.abs(viewport.scrollTop - top) > 1) throw Error("Starting a manual edit moved the conflict grid");
+        } finally {
+          viewport.style.removeProperty("max-height");
+        }
+      });
+      await app.keys("typed by hand");
       await app.js(async page => {
+        await page.click("Review Result");
+        await page.until(() => document.querySelector(".conflicts .review .added .no.marked[data-tooltip*=Edited]") &&
+          document.querySelector(".conflicts .review .comparison")?.innerText.includes("typed by hand"), "live edit in Review Result");
+        await page.click("Back to Editor");
+        if (!page.all(".conflicts .files").length) await page.click("Show files");
         const root = document.querySelector('[data-file-list="conflicts"]');
         const field = await page.openSmallFileFilter(root);
-        const editor = document.querySelector(".typed .cm-content");
+        const editor = document.querySelector(".conflicts .pane.middle .cm-content");
         field.value = "a.txt";
         field.dispatchEvent(new Event("input", { bubbles: true }));
         await page.paint();
@@ -3270,29 +3769,130 @@ export const SCENARIOS = [
       await app.js((page) => page.click("History"));
       app = await ctx.start(r);
       const again = await conflictFiles(app, 2);
-      assert.match(again[0], /^a.txt Ready to mark resolved/, "side choice kept over a restart");
-      assert.match(again[1], /^b.txt Ready to mark resolved/, "typed choice kept over a restart");
+      assert.match(again[0], /^a.txt Ready to stage/, "side choice kept over a restart");
+      assert.match(again[1], /^b.txt Ready to stage/, "typed choice kept over a restart");
       await openConflict(app, "b.txt");
-      assert.match(await screen(app), /typed by you .*typed by hand/, "typed lines kept over a restart");
-      await app.js((page) => page.act("Mark Resolved"));
-      await openConflict(app, "a.txt");
+      assert.match(await screen(app), /typed by hand/, "typed lines kept over a restart");
+      await app.js((page) => page.act("Save and Stage"));
       await app.js(async page => {
-        const done = await page.until(() => document.querySelector('.conflicts [data-path="b.txt"][aria-disabled=true]'), "resolved file");
+        if (!page.all(".conflicts .files").length) await page.click("Show files");
+        const done = await page.until(() => page.all('.conflicts [data-path="b.txt"]', "Staged")[0], "staged file");
         done.click();
-        done.focus();
-        done.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
-        await page.paint();
-        if (!document.querySelector('.conflicts [data-path="a.txt"][aria-current=true]') || !page.words(document.querySelector(".filebar .fname")).includes("a.txt"))
-          throw Error("A resolved file replaced the editable conflict");
+        await page.until(() => document.querySelector(".conflicts .filebar + .staged"), "read-only staged text");
+        if (page.button("Save and Stage")) throw Error("Staged content must be read-only");
       });
-      await app.js((page) => page.act("Mark Resolved"));
+      await openConflict(app, "a.txt");
+      await app.js((page) => page.act("Save and Stage"));
       await app.js((page) => page.until(() => page.button("Continue Rebase") && !page.button("Continue Rebase").disabled, "Continue"));
       await app.js((page) => page.act("Continue Rebase"));
-      assert.deepEqual(await conflictFiles(app, 1), ["b.txt 1 conflict left · as text"]);
+      assert.deepEqual(await conflictFiles(app, 1), ["b.txt 1 unresolved"]);
       const step2 = await screen(app);
       assert.match(step2, /Commit 2 of 2/);
-      assert.match(step2, /Result · Working file/, "the next step starts from its new working conflict");
+      assert.match(step2, /1 unresolved/, "the next step starts from its new working conflict");
       assert.equal(read(r, "b.txt").includes("typed by hand"), true, "step 1's typed lines are in its commit");
+    },
+  },
+  {
+    name: "conflicts restore previous drafts without losing edits",
+    async run(ctx) {
+      const r = repo(path.join(ctx.dir, "drafts"), 1);
+      const save = (size, message) => {
+        for (const name of ["restore.ts", "previous.ts", "delete.ts"]) {
+          if (name === "delete.ts" && size === 100) git(r, "rm", name);
+          else write(r, name, "const size = " + size + "\n");
+        }
+        git(r, "add", "-A");
+        git(r, "commit", "-qm", message);
+      };
+      save(25, "Base");
+      git(r, "switch", "-qc", "topic");
+      save(100, "Incoming");
+      git(r, "switch", "-q", "main");
+      save(50, "Current");
+      assert.throws(() => git(r, "merge", "topic"));
+      const before = git(r, "ls-files", "-u");
+      const kept = "const size = 50\n";
+      const changed = async (name, value) => {
+        await openConflict(app, name === "delete.ts" ? "restore.ts" : "delete.ts");
+        write(r, name, value);
+        await openConflict(app, name);
+      };
+      const click = label => app.js((page, label) => page.click(label), label);
+      const takeAll = label => app.js(async (page, label) => {
+        await page.click("All unresolved (1)");
+        (await page.until(() => page.all('[role=menuitem]', label)[0], label)).click();
+        await page.paint();
+      }, label);
+      const compare = () => app.js(async page => {
+        if (!page.button("Close Comparison")) await page.click("Compare");
+        return (await page.until(() => document.querySelector(".olddraft + pre"), "previous draft")).textContent;
+      });
+      const editor = () => app.js(async page => {
+        const view = await page.until(() => document.querySelector(".conflicts .editor .cm-content"), "text editor");
+        return [...view.querySelectorAll(".cm-line")].map(line => line.textContent).join("\n");
+      });
+
+      let app = await ctx.start(r);
+      await conflictFiles(app, 3);
+      await openConflict(app, "previous.ts");
+      await takeAll("Take Current");
+      await changed("previous.ts", read(r, "previous.ts").replace("HEAD", "original"));
+      await takeAll("Take Incoming");
+      assert.equal(await compare(), kept);
+      await click("Edit as Text");
+      await click("Choose from Sides");
+      assert.equal(await compare(), kept);
+      await openConflict(app, "restore.ts");
+      await takeAll("Take Current");
+      await changed("restore.ts", "external text\n");
+      assert.equal(await compare(), kept);
+      await click("Use as Text");
+      assert.equal(await editor(), kept);
+      await app.js(async page => {
+        const search = document.querySelector('.conflicts input[aria-label="Search file"]');
+        search.focus();
+        search.value = "result:size";
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.until(() => document.querySelector(".editor .current-hit"), "restored text search");
+        search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        document.querySelector(".editor .cm-content").focus();
+      });
+      await app.keys("// restored ");
+      const edited = "// restored " + kept;
+      assert.equal(await editor(), edited);
+      await click("Review Result");
+      await app.js(page => page.until(() => document.querySelector(".review .comparison")?.innerText.includes("// restored const size = 50"), "review edited draft"));
+      await click("Back to Editor");
+
+      await openConflict(app, "delete.ts");
+      await click("Delete File");
+      await changed("delete.ts", "temporary\n");
+      await changed("delete.ts", kept);
+      assert.equal(await compare(), "Empty file");
+      await app.js(async page => {
+        const use = page.button("Use as Text");
+        if (use && !use.disabled) throw Error("A modify/delete conflict cannot accept free-form text");
+      });
+      await click("Keep File");
+      await shows(app, "Draft saved");
+      await click("History");
+      app = await ctx.start(r);
+      await conflictFiles(app, 3);
+      await openConflict(app, "previous.ts");
+      assert.equal(await compare(), kept);
+      await click("Edit as Text");
+      await app.js(async () => document.querySelector(".editor .cm-content").focus());
+      await app.keys("// typed ");
+      await click("Choose from Sides");
+      await click("Choose from Sides");
+      assert.equal(await compare(), "// typed const size = 100\n");
+      await openConflict(app, "restore.ts");
+      assert.equal(await editor(), edited);
+      assert.equal(git(r, "ls-files", "-u"), before);
+      await app.js(page => page.act("Save and Stage"));
+      await eventually(() => !git(r, "ls-files", "-u", "--", "restore.ts"), "restored draft staged");
+      assert.equal(read(r, "restore.ts"), edited);
+      assert.equal(execFileSync("git", ["show", ":restore.ts"], { cwd: r, encoding: "utf8" }), edited);
     },
   },
   {
@@ -3357,7 +3957,7 @@ export const SCENARIOS = [
           sample();
           try {
             if (via === "picker") {
-              document.querySelector('button[title="Check out a branch"]').click();
+              document.querySelector('button[data-tooltip="Check out a branch"]').click();
               (await page.until(() => page.all('[role="menuitemradio"]', branch)[0], branch)).click();
             } else if (via === "sidebar") {
               const row = document.querySelector(`.local-branch[data-ref="${branch}"]`);

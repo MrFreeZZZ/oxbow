@@ -50,19 +50,19 @@
 {:else}
   <span class="keys">
     {#each combos as combo (combo)}
-      <button class="combo" onclick={() => shortcutEdit.start(id, combo)} title="Change {keys(combo)}">{@render capsule(combo)}</button>
+      <button class="combo" onclick={() => shortcutEdit.start(id, combo)} data-tooltip="Change {keys(combo)}">{@render capsule(combo)}</button>
     {:else}
       <button class="none" onclick={() => shortcutEdit.start(id)}>Add Key</button>
     {/each}
   </span>
   <span class="tools">
     {#if combos.length}
-      <button class="tool add" onclick={() => shortcutEdit.start(id)} aria-label="Add another key for {commandOf(id).title}" title="Add Another Key">
+      <button class="tool add" onclick={() => shortcutEdit.start(id)} aria-label="Add another key for {commandOf(id).title}" data-tooltip="Add Another Key">
         <LucideIcon name="plus" size={16} />
       </button>
     {/if}
     {#if changedKeys(id)}
-      <button class="tool" onclick={() => shortcutEdit.reset(id)} aria-label="Reset to the default keys" title="Reset to Default">
+      <button class="tool" onclick={() => shortcutEdit.reset(id)} aria-label="Reset to the default keys" data-tooltip="Reset to Default">
         <LucideIcon name="rotate-ccw" size={16} />
       </button>
     {/if}

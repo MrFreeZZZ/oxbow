@@ -14,9 +14,9 @@
   import FileTree from "./FileTree.svelte";
   import HistoryFileRows from "./HistoryFileRows.svelte";
 
-  let { id, files, total, counted, query, trigger = $bindable(), color, current, view, metadata, base, target,
+  let { id, files, source, counted, query, trigger = $bindable(), color, current, view, metadata, base, target,
     onFilter, onOpen, onCommit, onMenu, onParent }: {
-    id: string; files: FileChange[]; total: number; counted: boolean; query: FileFilterState; trigger?: Snippet; color: number;
+    id: string; files: FileChange[]; source: FileChange[]; counted: boolean; query: FileFilterState; trigger?: Snippet; color: number;
     current: string | null; view: HistoryFilesViewport; metadata?: Map<string, CompareFile>;
     base: string; target: string;
     onFilter: (query: FileFilterState) => void; onOpen: (path: string, focus: boolean) => void;
@@ -73,7 +73,7 @@
       {#if meta?.last}
         {@const sha = meta.last}
         <button class="sha mono" aria-label="Open commit {shortId(sha)}"
-          title={`Latest change on ${meta.onlyBase ? base : target} · ${shortId(sha)}`}
+          data-tooltip={`Latest change on ${meta.onlyBase ? base : target} · ${shortId(sha)}`}
           onclick={() => onCommit(sha)}>{meta.onlyBase ? "Only " + base : shortId(sha)}</button>
       {/if}
     {/snippet}
@@ -81,7 +81,8 @@
 {/snippet}
 
 <div bind:this={root} use:registerHistoryFiles={view} style:--file-deletion-width={fileDeletionWidth(files)}>
-  <FileList variant="compare" sharedMode externalTrigger bind:trigger {total} filter={query} {onFilter} onFilterCleared={revealSelection} {color}>
+  <FileList variant="compare" sharedMode externalTrigger bind:trigger total={source.length} {source} noMatches={!files.length}
+    partial={counted ? undefined : "Binary counts may be incomplete."} filter={query} {onFilter} onFilterCleared={revealSelection} {color}>
     {#if !files.length}
       <div class="none" role="status">{fileFilterActive(query) ? "No matching files" : "No changed files"}</div>
     {:else if listView.tree}

@@ -43,7 +43,7 @@
       <span class="grow"></span>
       {#if !editing}
         <button class="button mini text" onclick={() => (session.editing = { kind: "edit", id, body })}>Edit</button>
-        <button class="button mini text" onclick={() => session.edit(id, null)} title="Take it out of the review">Delete</button>
+        <button class="button mini text" onclick={() => session.edit(id, null)} data-tooltip="Take it out of the review">Delete</button>
       {/if}
     </div>
     {#if editing}

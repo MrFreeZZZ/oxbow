@@ -216,7 +216,7 @@ test("Undo renders the shared recovery list with its own search, size and view c
   assert.match(html, /aria-label="Size: 1–8 MiB"/);
   assert.match(html, /aria-label="File list view"/);
   assert.equal(html.match(/aria-label="Filter files"/g)?.length, 1);
-  assert.ok(html.includes('title="' + sha + '"'));
+  assert.ok(html.includes('data-tooltip="' + sha + '"'));
   log.menu.filterDeep({ text: "no match" });
   assert.match(undo(), /No matching files/);
   log.menu.filterDeep({}, "commits");
@@ -238,7 +238,7 @@ test("object ID and size filter precede the visible page", () => {
   log.screen.deep.filters.text = " AA ";
   const html = renderLog(log)();
   assert.match(html, /Unknown/);
-  assert.match(html, new RegExp('title="' + sha + '"'));
+  assert.match(html, new RegExp('data-tooltip="' + sha + '"'));
   assert.doesNotMatch(html, /Show More/);
   assert.deepEqual([...html.matchAll(/data-key="([^"]+)"/g)].map(match => match[1]), [sha]);
   const sizes = [0, 1048575, 1048576, 8388608, 8388609].map(size => ({ size, id: "abc" + size }));

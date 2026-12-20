@@ -5,6 +5,7 @@ mod about_window;
 mod accounts;
 mod actions;
 mod background;
+mod ci;
 mod commit_summary_window;
 mod conflicts;
 mod console_window;
@@ -260,6 +261,7 @@ fn main() {
             setup::plan_new_repo,
             setup::create_repo,
             history::history,
+            history::commit_file_counts,
             history::commit_detail,
             history::commit_diff,
             history::commit_diff_page,
@@ -301,6 +303,8 @@ fn main() {
             working::edit_changelists,
             working::source_bytes,
             working::source_lines,
+            working::filtered_diff,
+            working::preview_filter,
             working::source_totals,
             working::open_source,
             working::deletion_check,
@@ -310,6 +314,11 @@ fn main() {
             working::patch_range,
             conflicts::conflict_file,
             conflicts::conflict_syntax,
+            conflicts::conflict_revisions,
+            conflicts::conflict_comparison,
+            conflicts::conflict_review,
+            conflicts::conflict_history,
+            conflicts::staged_conflict_text,
             conflicts::merge_tool,
             conflicts::open_merge_tool,
             conflicts::conflict_draft,
@@ -443,6 +452,21 @@ fn main() {
             gitlab_accounts::gitlab_sign_in_stop,
             gitlab_accounts::gitlab_sign_out,
             pulls::github_repo,
+            ci::ci_targets,
+            ci::ci_resolve,
+            ci::ci_related,
+            ci::ci_summary,
+            ci::ci_runs,
+            ci::ci_detail,
+            ci::ci_previous_jobs,
+            ci::ci_stage_jobs,
+            ci::ci_log,
+            ci::ci_artifacts,
+            ci::save_ci_file,
+            ci::ci_workflows,
+            ci::ci_refs,
+            ci::ci_workflow_inputs,
+            ci::ci_execute,
             pulls::gitlab_projects,
             pulls::gitlab_merge_requests,
             pulls::gitlab_merge_request,

@@ -129,13 +129,13 @@
       <LucideIcon name="search" size={13} />
       <input bind:this={input} bind:value={query} onkeydown={onKey} placeholder="Search {KINDS.find((k) => k.kind === kind)?.title.toLowerCase()} by name or path" spellcheck="false" autocomplete="off" aria-label="Search" />
       <span class="keys">{shortcut("goToBranch")}</span>
-      {#if query}<button type="button" class="clear" onclick={() => (query = "")} aria-label="Clear the filter" title="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
+      {#if query}<button type="button" class="clear" onclick={() => (query = "")} aria-label="Clear the filter" data-tooltip="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
     </div>
   </div>
   <div class="tabs" role="tablist" aria-label="Types">
     {#each KINDS as k (k.kind)}
       {@const n = found[k.kind].length}
-      <button role="tab" class="tab" class:on={kind === k.kind} class:none={!n} aria-selected={kind === k.kind} title={query.trim() ? `${countOf(k.kind, n)} match` : countOf(k.kind, n)} onclick={() => ((kind = k.kind), input?.focus())}>
+      <button role="tab" class="tab" class:on={kind === k.kind} class:none={!n} aria-selected={kind === k.kind} data-tooltip={query.trim() ? `${countOf(k.kind, n)} match` : countOf(k.kind, n)} onclick={() => ((kind = k.kind), input?.focus())}>
         <LucideIcon name={objectIconNames[k.kind]} size={16} />
         {k.title}
         <span class="count">{n}</span>
@@ -177,7 +177,7 @@
     <span class="hint"><kbd>{keys("Tab")}</kbd> next type</span>
     <span class="grow"></span>
     {#each actions as action, k (action.id)}
-      <button class="button small act" class:primary={k === 0} onclick={() => current && go(current, action)} title="{action.label} ({keys(ENTER[k])})">
+      <button class="button small act" class:primary={k === 0} onclick={() => current && go(current, action)} data-tooltip="{action.label} ({keys(ENTER[k])})">
         <LucideIcon name={ACTION_ICONS[action.id]} size={16} />
         {action.label}
         <kbd>{keys(ENTER[k])}</kbd>

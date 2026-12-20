@@ -31,7 +31,7 @@ test("release notes render the Download table with compact package labels", () =
   assert.match(html, /<th\b[^>]*>Platform<\/th>/);
   assert.equal(html.match(/<td\b/g)?.length, 4);
   assert.equal(html.match(/<button\b/g)?.length, 2);
-  assert.match(html, /title="Oxbow_2026\.11\.3_darwin-aarch64\.zip"/);
+  assert.match(html, /data-tooltip="Oxbow_2026\.11\.3_darwin-aarch64\.zip"/);
   assert.match(html, /aria-label="ZIP for macOS \(Apple Silicon\)"/);
   assert.match(html, />Setup \(EXE\)<\/button>/);
   assert.doesNotMatch(html.replace(/<[^>]*>/g, ""), /https:|\[ZIP\]|\| ---/);

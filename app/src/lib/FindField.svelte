@@ -52,7 +52,7 @@
     spellcheck="false"
     autocomplete="off"
     aria-label={label}
-    title={withKeys(label, combo("find"))}
+    data-tooltip={withKeys(label, combo("find"))}
   />
   <button
     class="case"
@@ -60,16 +60,16 @@
     onclick={() => (model.find = { ...model.find, matchCase: !model.find.matchCase })}
     aria-pressed={model.find.matchCase}
     aria-label="Match case"
-    title={model.find.matchCase ? "Matching letter case" : "Ignoring letter case"}>Aa</button
+    data-tooltip={model.find.matchCase ? "Matching letter case" : "Ignoring letter case"}>Aa</button
   >
   {#if active}
     <span class="place" class:pending={model.pending} aria-live="polite" aria-busy={model.pending}>
       {model.found.count && model.found.at < 0 ? `– of ${model.found.count}` : model.found.count ? `${model.found.at + 1} of ${model.found.count}` : "None"}
     </span>
-    <button class="arrow" onclick={() => model.findStep(-1)} disabled={!model.found.count} aria-label="Previous match" title={withKeys("Previous Match", "Shift+Enter")}>
+    <button class="arrow" onclick={() => model.findStep(-1)} disabled={!model.found.count} aria-label="Previous match" data-tooltip={withKeys("Previous Match", "Shift+Enter")}>
       <LucideIcon name="chevron-up" size={16} />
     </button>
-    <button class="arrow" onclick={() => model.findStep(1)} disabled={!model.found.count} aria-label="Next match" title={withKeys("Next Match", "Enter")}>
+    <button class="arrow" onclick={() => model.findStep(1)} disabled={!model.found.count} aria-label="Next match" data-tooltip={withKeys("Next Match", "Enter")}>
       <LucideIcon name="chevron-down" size={16} />
     </button>
     <button class="clear" onclick={clear} aria-label="Clear"><LucideIcon name="x" size={14} /></button>

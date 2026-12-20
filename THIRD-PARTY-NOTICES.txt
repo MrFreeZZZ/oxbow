@@ -472,3 +472,63 @@ Redistribution and use in source and binary forms, with or without modification,
 * Neither the name “Markdown” nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
 
 This software is provided by the copyright holders and contributors “as is” and any express or implied warranties, including, but not limited to, the implied warranties of merchantability and fitness for a particular purpose are disclaimed. In no event shall the copyright owner or contributors be liable for any direct, indirect, incidental, special, exemplary, or consequential damages (including, but not limited to, procurement of substitute goods or services; loss of use, data, or profits; or business interruption) however caused and on any theory of liability, whether in contract, strict liability, or tort (including negligence or otherwise) arising in any way out of the use of this software, even if advised of the possibility of such damage.
+
+## CI workflow inputs and downloads
+
+The following dependencies use the MIT License reproduced above.
+
+serde-saphyr 3.1.0, https://github.com/bourumir-wyngs/serde-saphyr
+
+granit-parser 3.1.1, https://github.com/bourumir-wyngs/granit-parser
+Copyright (c) 2015 Chen Yuheng
+Copyright (c) 2023 Ethiraric
+Copyright (c) 2026 Bourumir Wyngs
+
+annotate-snippets 0.12.18, https://github.com/rust-lang/annotate-snippets-rs
+anstyle 1.0.14, https://github.com/rust-cli/anstyle
+Copyright (c) Individual contributors
+
+unicode-width 0.2.3, https://github.com/unicode-rs/unicode-width
+Copyright (c) 2015 The Rust Project Developers
+
+url 2.5.9, https://github.com/servo/rust-url
+Copyright (c) 2013-2025 The rust-url developers
+
+base64 0.22.1, https://github.com/marshallpierce/rust-base64
+Copyright (c) 2015 Alice Maz
+
+encoding_rs_io 0.1.8, https://github.com/BurntSushi/encoding_rs_io
+Copyright (c) 2015 Andrew Gallant
+
+multiversion_no_op 1.0.0, https://github.com/hsivonen/multiversion_no_op
+encoding_rs 0.8.44, https://github.com/hsivonen/encoding_rs
+Copyright Mozilla Foundation
+
+encoding_rs includes data from the WHATWG Encoding Standard.
+
+Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

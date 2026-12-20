@@ -79,7 +79,7 @@
 </div>
 
 {#snippet field(label: string, value: string, entries: (anchor: HTMLButtonElement) => MenuEntry[])}
-  <button class="toolbar-control toolbar-picker" aria-label="{label}: {value}" title={value} aria-haspopup="menu"
+  <button class="toolbar-control toolbar-picker" aria-label="{label}: {value}" data-tooltip={value} aria-haspopup="menu"
     aria-expanded={picker?.label === label}
     onclick={({ currentTarget }) => picker = { anchor: currentTarget, label, entries: entries(currentTarget) }}>
     {#if label === "Date"}

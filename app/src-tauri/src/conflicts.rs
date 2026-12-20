@@ -12,6 +12,19 @@ use crate::recent::drafts_dir;
 use crate::session::{RepoRequest, Session, at, current, logged, read};
 use crate::{CommandResult, drafts};
 
+#[tauri::command]
+pub(crate) async fn staged_conflict_text(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    path: String,
+) -> CommandResult<Option<String>> {
+    let repo = current(&session, &window)?;
+    read(&window, at(&repo), "Read staged result", move || {
+        repo.staged_conflict_text(&path)
+    })
+    .await
+}
+
 /// Both sides of a conflicted file, for the Conflicts screen.
 #[tauri::command]
 pub(crate) async fn conflict_file(
@@ -34,6 +47,70 @@ pub(crate) async fn conflict_syntax(
     let repo = current(&session, &window)?;
     read(&window, at(&repo), "Read conflict syntax sources", move || {
         repo.conflict_syntax(&path, &stages, wanted)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn conflict_revisions(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    path: String,
+    stages: String,
+) -> CommandResult<[Option<oxbow_core::ConflictRevision>; 3]> {
+    let repo = current(&session, &window)?;
+    read(&window, at(&repo), "Identify conflict versions", move || {
+        repo.conflict_revisions(&path, &stages)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn conflict_comparison(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    path: String,
+    stages: String,
+    side: oxbow_core::ConflictSide,
+) -> CommandResult<oxbow_core::ConflictDiff> {
+    let repo = current(&session, &window)?;
+    read(&window, at(&repo), "Compare with the common ancestor", move || {
+        repo.conflict_comparison(&path, &stages, side)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn conflict_review(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    path: String,
+    stages: String,
+    side: Option<oxbow_core::ConflictSide>,
+    picks: Vec<oxbow_core::Resolution>,
+    text: Option<String>,
+) -> CommandResult<oxbow_core::ConflictDiff> {
+    let repo = current(&session, &window)?;
+    read(&window, at(&repo), "Review conflict result", move || {
+        repo.conflict_review(&path, &stages, side, &picks, text.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn conflict_history(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    path: String,
+    rev: String,
+    start: u32,
+    end: u32,
+    lane: String,
+) -> CommandResult<oxbow_core::ConflictHistory> {
+    let repo = current(&session, &window)?;
+    let cancel = session.lane(&window, Some(lane));
+    read(&window, at(&repo), "Read conflict history", move || {
+        repo.conflict_history(&path, &rev, start, end, &cancel)
     })
     .await
 }

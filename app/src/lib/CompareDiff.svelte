@@ -12,6 +12,7 @@
   import type { Comparison, FileChange, FileDiff, FileStatus } from "./types";
   import DiffSectionHeading from "./DiffSectionHeading.svelte";
   import DiffTools from "./DiffTools.svelte";
+  import TextFilterNotice from "./TextFilterNotice.svelte";
   import DiffView from "./DiffView.svelte";
   import FileLineCounts from "./FileLineCounts.svelte";
   import FoldAll from "./FoldAll.svelte";
@@ -135,11 +136,11 @@
 
 <div class="diff-toolbar" style:--file-deletion-width={fileDeletionWidth([], totals?.del)}>
   {#if path !== null}
-    <button class="back" onclick={() => onOpen(null)} title="Show all changes"><LucideIcon name="chevron-left" size={14} />All Changes</button>
+    <button class="back" onclick={() => onOpen(null)} data-tooltip="Show all changes"><LucideIcon name="chevron-left" size={14} />All Changes</button>
     <div class="step">
-      <button class="bar-button" disabled={position <= 0} title="Previous File" aria-label="Previous File" onclick={() => onOpen(visible[position - 1].path)}><LucideIcon name="chevron-left" size={14} /></button>
+      <button class="bar-button" disabled={position <= 0} data-tooltip="Previous File" aria-label="Previous File" onclick={() => onOpen(visible[position - 1].path)}><LucideIcon name="chevron-left" size={14} /></button>
       File {position + 1} of {visible.length}
-      <button class="bar-button" disabled={position >= visible.length - 1} title="Next File" aria-label="Next File" onclick={() => onOpen(visible[position + 1].path)}><LucideIcon name="chevron-right" size={14} /></button>
+      <button class="bar-button" disabled={position >= visible.length - 1} data-tooltip="Next File" aria-label="Next File" onclick={() => onOpen(visible[position + 1].path)}><LucideIcon name="chevron-right" size={14} /></button>
     </div>
   {:else}
     <DiffSectionHeading label={filtering ? "Matching changes" : "All changes"} expanded={groups.some(g => views[g.status]?.hasExpanded())} disabled={!visible.length} onToggle={foldAll}>
@@ -154,8 +155,9 @@
     {/if}
     <FoldAll onFold={foldAll} disabled={!visible.length} />
   {/if}
-  <DiffTools {whole} onToggleWhole={() => whole = !whole} />
+  <DiffTools textFilters {whole} onToggleWhole={() => whole = !whole} />
 </div>
+<TextFilterNotice />
 <div class="scroll diff-paint-contained" class:grouped={groups.length > 1} use:diffScroll={color} role="region" aria-label="Diff" tabindex="-1" bind:this={scroller}>
   {#if error}
     <p role="alert">{error} <button class="button mini" onclick={() => retry++}>Retry</button></p>
@@ -177,7 +179,7 @@
           </div>
         {/if}
         {#if group.diffs.length}
-          <DiffView bind:this={views[group.status]} diffs={group.diffs} fileFolds={folds} {foldPaths} commit={id || null} {onFileHistory}
+          <DiffView textFilters bind:this={views[group.status]} diffs={group.diffs} fileFolds={folds} {foldPaths} commit={id || null} {onFileHistory}
             {color} {whole} onToggleWhole={() => whole = !whole} foldable tools={false} compactFileHeaders fullWidthOneSided
             {alignReplacements} {command} {menuPath} onFileMenu={(event, diff) => onMenu(event, diff.file)}
             pending={group.paths.length - group.diffs.length} autoLoad={!loading && !error}

@@ -392,7 +392,7 @@
 
 <div class="strip" data-tauri-drag-region>
   {#if openMenu || projectEntries.length}
-    <button class="control repository" onclick={showRepositoryMenu} aria-label="Repository menu" aria-haspopup="menu" title="Repository menu">
+    <button class="control repository" onclick={showRepositoryMenu} aria-label="Repository menu" aria-haspopup="menu" data-tooltip="Repository menu">
       <LucideIcon name="chevron-down" size={16} />
     </button>
   {/if}
@@ -415,7 +415,7 @@
           <button class="project-button" data-project-button type="button"
             aria-label={project.collapsed ? `${name}, ${count} hidden ${count === 1 ? "tab" : "tabs"}` : name}
             aria-expanded={!project.collapsed}
-            title={(project.collapsed ? "Expand " : "Collapse ") + (project.name || "project")} tabindex={focusId === entry.key ? 0 : -1}
+            data-tooltip={(project.collapsed ? "Expand " : "Collapse ") + (project.name || "project")} tabindex={focusId === entry.key ? 0 : -1}
             onclick={event => toggleGroup(project, event.currentTarget)} onfocus={() => focused = entry.key}
             onkeydown={event => tabKey(event, undefined, project)}
             oncontextmenu={event => { event.preventDefault(); showProjectContext(event.currentTarget, project.id); }}
@@ -475,7 +475,7 @@
           {/if}
         </button>
         <button class="control close" tabindex={selected ? 0 : -1} aria-label={`Close ${tab.repo.name} tab`}
-          title={`Close ${tab.repo.name} tab`} oncontextmenu={(event) => showContext(event, tab)}
+          data-tooltip={`Close ${tab.repo.name} tab`} oncontextmenu={(event) => showContext(event, tab)}
           onclick={(event) => {
             const closing = close(tab.id);
             if (event.detail === 0) void withTabFocus(closing);
@@ -491,20 +491,20 @@
     {#if home}
       <div class="item home" class:selected={homeSelected} role="presentation">
         <button class="tab-button" aria-current={homeSelected} aria-controls="repo-panel-home"
-          tabindex={focusId === "home" ? 0 : -1} data-tab-id="home" title="Oxbow Home"
+          tabindex={focusId === "home" ? 0 : -1} data-tab-id="home" data-tooltip="Oxbow Home"
           onclick={showHome} onfocus={() => focused = "home"} onkeydown={tabKey}>
           <LucideIcon name="house" size={14} />
           <span class="name">Oxbow Home</span>
         </button>
         <button class="control close" tabindex={homeSelected ? 0 : -1} aria-label="Close Oxbow Home tab"
-          title="Close Oxbow Home tab" onclick={() => void withTabFocus(closeHome())}>
+          data-tooltip="Close Oxbow Home tab" onclick={() => void withTabFocus(closeHome())}>
           <LucideIcon name="x" size={14} />
         </button>
       </div>
     {/if}
   </div>
   <button class="control add" onclick={() => openRecent()} aria-label="Open recent repository" aria-haspopup="dialog"
-    title={withKeys("Open Recent…", combo("openRecent"))}>
+    data-tooltip={withKeys("Open Recent…", combo("openRecent"))}>
     <LucideIcon name="plus" size={20} />
   </button>
   {#if update}
@@ -783,8 +783,8 @@
   }
   .item:not(.selected):has(.tab-button:active)::before { background: var(--press-wash); }
   .item.selected::before {
-    background: color-mix(in srgb, var(--text) 10%, var(--win));
-    box-shadow: 0 2px 5px rgb(0 0 0 / 14%), 0 1px 1.5px rgb(0 0 0 / 10%), inset 0 0 0 1px color-mix(in srgb, var(--text) 22%, transparent), inset 0 1px 0 rgb(255 255 255 / 85%);
+    background: var(--pearl-sheen), var(--pearl-base);
+    box-shadow: var(--pearl-shadow);
   }
   :global(:root[data-theme="dark"]) .item.selected::before {
     background: color-mix(in srgb, var(--text) 19%, var(--track));

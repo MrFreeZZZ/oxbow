@@ -64,6 +64,12 @@ async function reviewFiles(page, lab, base, head) {
       page.all(".viewed-count", "1 of 2 viewed").length, "changed file, comment and full progress");
     find('[aria-label="Show file filter"]').click();
     const input = await page.until(() => find("input"));
+    const trigger = find('button[aria-label="File Filters"]');
+    trigger.click();
+    (await page.until(() => page.all('[role=menuitemcheckbox]', "Modified")[0], "modified files")).click();
+    await page.until(() => file() && !find('[data-path="z/last.txt"]'), "modified file only");
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await page.until(() => document.activeElement === trigger, "file filter focus");
     input.value = " F1.TXT ";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await page.paint();
@@ -81,6 +87,8 @@ async function reviewFiles(page, lab, base, head) {
     key(file(), " ", true);
     await page.until(() => tick && !find(".changed") && find(".progress").textContent.includes("2 of 2"), "mark viewed");
     if (tick.path !== "src/f1.txt" || !tick.viewed || (!lab && tick.kind !== "viewed")) throw Error("Wrong Viewed action");
+    key(input, "Escape");
+    await page.until(() => !input.value && !find('[data-path="z/last.txt"]') && trigger.innerText === "1", "status remains");
     key(input, "Escape");
     find('[aria-label="File list view"]').click();
     await page.click("View as List");

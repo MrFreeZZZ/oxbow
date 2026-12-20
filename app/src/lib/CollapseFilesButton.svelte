@@ -4,6 +4,6 @@
   let { label, disabled, onclick }: { label: string; disabled: boolean; onclick: () => void } = $props();
 </script>
 
-<button type="button" class="bar-button" aria-label={label} title={label} {disabled} {onclick}>
+<button type="button" class="bar-button" aria-label={label} data-tooltip={label} {disabled} {onclick}>
   <LucideIcon name="chevrons-down-up" size={15} />
 </button>

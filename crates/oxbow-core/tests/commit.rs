@@ -6,6 +6,24 @@ use oxbow_core::{DiffContext, Error, FileStatus, LineKind, Repo, Source};
 use support::Fixture;
 
 #[test]
+fn history_counts_distinguish_empty_commits_from_unknown_changes() {
+    let mut fx = Fixture::new();
+    let root = fx.commit("a", "one", "Root");
+    fx.git(&["commit", "--allow-empty", "-m", "Empty"]);
+    let empty = fx.git(&["rev-parse", "HEAD"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let ids = [empty, "missing".into(), root];
+    assert_eq!(
+        repo.commit_file_counts(&ids, &AtomicBool::new(false)).unwrap(),
+        [Some(0), None, Some(1)]
+    );
+    assert!(matches!(
+        repo.commit_file_counts(&ids, &AtomicBool::new(true)),
+        Err(Error::Cancelled)
+    ));
+}
+
+#[test]
 fn commit_detail_lists_changed_files_with_counts() {
     let mut fx = Fixture::new();
     fx.write("keep.txt", "same\n");
@@ -18,6 +36,10 @@ fn commit_detail_lists_changed_files_with_counts() {
 
     let repo = Repo::open(fx.path()).unwrap();
     let detail = repo.commit_detail(&id).unwrap();
+    let counts = repo
+        .commit_file_counts(std::slice::from_ref(&id), &AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(counts, [Some(detail.files.len())]);
     assert_eq!(detail.summary, "Raise timeout");
     assert_eq!(detail.body, "Login needs more time.");
     assert_eq!(detail.author.name, "Alexander");
@@ -238,6 +260,11 @@ fn where_a_shallow_clone_stops_the_commit_waits_for_its_parent() {
     let repo = Repo::open(dir).unwrap();
 
     let detail = repo.commit_detail(&end).unwrap();
+    let counts = || {
+        repo.commit_file_counts(std::slice::from_ref(&end), &AtomicBool::new(false))
+            .unwrap()
+    };
+    assert_eq!(counts(), [None]);
     assert!(detail.shallow_end);
     assert_eq!(detail.parents.len(), 1);
     assert!(detail.files.is_empty());
@@ -245,6 +272,7 @@ fn where_a_shallow_clone_stops_the_commit_waits_for_its_parent() {
 
     clone.git(&["-C", dir, "fetch", "-q", "--deepen=1", "origin"]);
     let detail = repo.commit_detail(&end).unwrap();
+    assert_eq!(counts(), [Some(1)]);
     assert!(!detail.shallow_end);
     assert_eq!(detail.files.len(), 1);
     assert_eq!(repo.commit_diff(&end, None, DiffContext::Compact).unwrap().len(), 1);
@@ -493,4 +521,113 @@ fn symlinks_have_no_line_endings_in_working_staged_or_commit_diffs() {
     let id = fx.git(&["rev-parse", "HEAD"]);
     let diff = repo.commit_diff(&id, Some("link"), DiffContext::Compact).unwrap();
     assert_eq!(diff[0].line_endings, None);
+}
+
+#[test]
+fn filtered_comparison_reads_complete_blobs_and_preserves_original_diff() {
+    use oxbow_core::text_filters::Filters;
+    let mut fx = Fixture::new();
+    let before = "{\n  \"z\": 1,\n  \"values\": [\n1,\n2,\n3,\n4,\n5,\n6\n],\n  \"a\": \"a b\"\n}\n";
+    let after = before.replace("a b", "a  b");
+    fx.commit("config.json", before, "Before");
+    let id = fx.commit("config.json", &after, "After");
+    let mut repo = Repo::open(fx.path()).unwrap();
+    let original = || {
+        repo.commit_diff(&id, Some("config.json"), DiffContext::Compact)
+            .unwrap()
+    };
+    let raw = original();
+    assert!(raw[0].hunks[0].old_start > 1);
+    let sources = [raw[0].old.clone().unwrap(), raw[0].new.clone().unwrap()];
+    assert_eq!(repo.read_source(&sources[0]).unwrap(), before.as_bytes());
+    repo.set_diff_options(oxbow_core::DiffOptions {
+        ignore_whitespace: true,
+        ..repo.diff_options()
+    });
+    let stop = AtomicBool::new(false);
+    let run = |filters| repo.filtered_diff(sources.clone(), filters, &stop).unwrap();
+    assert!(run(Filters::default()).unchanged);
+    let ignored = run(Filters {
+        ignore_whitespace: true,
+        ..Default::default()
+    });
+    assert!(!ignored.unchanged);
+    assert!(ignored.hunks.is_empty());
+    let exact = run(Filters {
+        rules: vec![oxbow_core::text_filters::Rule {
+            pattern: "values".into(),
+            replacement: "items".into(),
+        }],
+        ..Default::default()
+    });
+    assert!(
+        !exact.hunks.is_empty(),
+        "a global preference must not leak into tab filters"
+    );
+    let json = run(Filters {
+        json: true,
+        ignore_whitespace: true,
+        whole: true,
+        ..Default::default()
+    });
+    let lines = &json.hunks[0].lines;
+    assert_eq!(json.total, lines.len() - 1);
+    assert_eq!(lines[1].text, "  \"a\": \"a b\",");
+    assert_eq!(lines[2].text, "  \"a\": \"a  b\",");
+    assert_eq!(lines[lines.len() - 2].text, "  \"z\": 1");
+    assert!(lines.last().unwrap().no_eol);
+    let restored = run(Filters {
+        original: true,
+        ..Default::default()
+    });
+    assert_eq!(
+        serde_json::to_value(restored.hunks).unwrap(),
+        serde_json::to_value(&raw[0].hunks).unwrap()
+    );
+    assert_eq!(repo.read_source(&sources[1]).unwrap(), after.as_bytes());
+    assert!(
+        repo.filtered_diff(
+            [
+                Source::Worktree {
+                    path: "config.json".into()
+                },
+                sources[1].clone()
+            ],
+            Filters::default(),
+            &stop
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn embedded_json_and_build_filter_preserve_real_log_changes() {
+    use oxbow_core::text_filters::{Filters, Rule};
+    let mut fx = Fixture::new();
+    let before = r#"INFO payload={"z":1,"a":2} build=172 status=pending"#;
+    let after = r#"INFO payload={"a":2,"z":1} build=173 status=paid"#;
+    fx.commit("requests.log", before, "Before");
+    let id = fx.commit("requests.log", after, "After");
+    let repo = Repo::open(fx.path()).unwrap();
+    let raw = repo
+        .commit_diff(&id, Some("requests.log"), DiffContext::Compact)
+        .unwrap();
+    let sources = [raw[0].old.clone().unwrap(), raw[0].new.clone().unwrap()];
+    let filters = Filters {
+        embedded: true,
+        rules: vec![Rule {
+            pattern: r"build=\d+".into(),
+            replacement: String::new(),
+        }],
+        ..Default::default()
+    };
+    let result = repo
+        .filtered_diff(sources.clone(), filters, &AtomicBool::new(false))
+        .unwrap();
+    assert!(!result.unchanged);
+    let lines = &result.hunks[0].lines;
+    assert_eq!(lines[0].text, r#"INFO payload={"a":2,"z":1} […] status=pending"#);
+    assert_eq!(lines[1].text, r#"INFO payload={"a":2,"z":1} […] status=paid"#);
+    assert_eq!(repo.read_source(&sources[0]).unwrap(), before.as_bytes());
+    assert_eq!(repo.read_source(&sources[1]).unwrap(), after.as_bytes());
 }

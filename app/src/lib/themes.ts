@@ -27,7 +27,9 @@ export type Look = "light" | "dark";
 export type DiffLayers = {
   addLine?: string;
   delLine?: string;
+  addBorder?: string;
   addWord?: string;
+  delBorder?: string;
   delWord?: string;
   lineNumber?: string;
   foreground?: string;
@@ -306,7 +308,9 @@ function diffColors(theme: CodeTheme) {
   return {
     addLine: layers?.addLine ?? "#9BB95533",
     delLine: layers?.delLine ?? "#FF000033",
+    addBorder: layers?.addBorder,
     addWord: layers?.addWord ?? (theme.look === "dark" ? "#9CCC2C33" : "#9CCC2C40"),
+    delBorder: layers?.delBorder,
     delWord: layers?.delWord ?? "#FF000033",
     lineNumber: layers?.lineNumber ?? diffSources[defaultCodeTheme(theme.look)]?.lineNumber ?? theme.palette.com,
     foreground: layers?.foreground ?? theme.palette.fg,
@@ -418,7 +422,9 @@ export function themeVariables(theme: CodeTheme): PaletteVariables {
     // VS Code draws the word layer over the line layer. Keep each alpha until rendering.
     "--diff-add": vscodeDiffLayer(layers.addLine),
     "--diff-del": vscodeDiffLayer(layers.delLine),
+    ...(layers.addBorder && { "--diff-add-border": layers.addBorder }),
     "--diff-add-word": vscodeDiffLayer(layers.addWord),
+    ...(layers.delBorder && { "--diff-del-border": layers.delBorder }),
     "--diff-del-word": vscodeDiffLayer(layers.delWord),
     "--diff-number": layers.lineNumber,
     ...lineNumberVariables(theme, ui),

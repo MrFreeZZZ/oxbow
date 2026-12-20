@@ -492,3 +492,5 @@ export function imageZoomKey(event: KeyboardEvent) {
     default: return null;
   }
 }
+
+export const saveResolution = (event: KeyboardEvent) => strokeOf(event) === "Mod+S";

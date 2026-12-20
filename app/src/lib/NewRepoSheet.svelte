@@ -271,7 +271,7 @@
 
       <span class="label">Where</span>
       <div class="row">
-        <div class="where" title={path}>
+        <div class="where" data-tooltip={path}>
           <LucideIcon name="folder" size={16} color="var(--accent)" />
           <span class="clip"><span class="grey">{tilde(parent, home)}{parent.endsWith("/") || parent.endsWith("\\") ? "" : "/"}</span>{name.trim()}</span>
         </div>
@@ -298,7 +298,7 @@
         <span class="label top">Start with</span>
         <div class="starts">
           <div class="row wrap">
-            <button class="check" role="checkbox" aria-checked={readme && !hasFiles} disabled={hasFiles} onclick={() => (readme = !readme)} title={hasFiles ? "The folder has files already" : undefined}>
+            <button class="check" role="checkbox" aria-checked={readme && !hasFiles} disabled={hasFiles} onclick={() => (readme = !readme)} data-tooltip={hasFiles ? "The folder has files already" : undefined}>
               <CheckboxMark on={readme && !hasFiles} />
               README.md
             </button>
@@ -334,7 +334,7 @@
         <div class="starts">
           {#if owners}
             <div class="row wrap">
-              <button class="check" role="checkbox" aria-checked={publishing} disabled={!commit} onclick={() => ((publish = !publish), (publishLab = false))} title={commit ? undefined : "Publishing needs the first commit"}>
+              <button class="check" role="checkbox" aria-checked={publishing} disabled={!commit} onclick={() => ((publish = !publish), (publishLab = false))} data-tooltip={commit ? undefined : "Publishing needs the first commit"}>
                 <CheckboxMark on={publishing} />
                 Publish to GitHub
               </button>
@@ -363,7 +363,7 @@
           <span class="label top">GitLab</span>
           <div class="starts">
             <div class="row wrap">
-              <button class="check" role="checkbox" aria-checked={labPublishing} disabled={!commit} onclick={() => ((publishLab = !publishLab), (publish = false))} title={commit ? undefined : "Publishing needs the first commit"}>
+              <button class="check" role="checkbox" aria-checked={labPublishing} disabled={!commit} onclick={() => ((publishLab = !publishLab), (publish = false))} data-tooltip={commit ? undefined : "Publishing needs the first commit"}>
                 <CheckboxMark on={labPublishing} />
                 Publish to GitLab
               </button>
@@ -415,7 +415,7 @@
       >
       {/if}
       <button class="button" onclick={onClose} disabled={running}>Cancel</button>
-      <button class="button primary" onclick={go} disabled={running || (!plan?.repository && !made && !!invalid)} title={plan?.repository || made ? undefined : (invalid ?? undefined)}>
+      <button class="button primary" onclick={go} disabled={running || (!plan?.repository && !made && !!invalid)} data-tooltip={plan?.repository || made ? undefined : (invalid ?? undefined)}>
         {plan?.repository || made ? "Open" : running ? (phase === "publishing" ? "Publishing…" : "Creating…") : publishing || labPublishing ? "Create and Publish" : "Create"}
       </button>
     </div>

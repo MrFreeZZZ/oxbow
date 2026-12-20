@@ -7,6 +7,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { onDestroy, tick } from "svelte";
   import { api } from "./api";
+  import FollowSwitch from "./FollowSwitch.svelte";
   import ConsoleLog from "./ConsoleLog.svelte";
   import ConsoleDetails from "./ConsoleDetails.svelte";
   import FindField from "./FindField.svelte";
@@ -588,7 +589,7 @@
     <header data-tauri-drag-region>
       <strong data-tauri-drag-region>Console</strong>
       <button class="toolbar-control toolbar-picker source" aria-haspopup="menu" aria-expanded={popup?.label === "Repository"}
-        title={source.kind === "current" ? "This Repository · " + sourceName : sourceName}
+        data-tooltip={source.kind === "current" ? "This Repository · " + sourceName : sourceName}
         onclick={event => menu(event, "Repository", pickerEntries(), false)}>
         <LucideIcon name="folder" size={16} />
         <span>{sourceName}</span>
@@ -597,7 +598,7 @@
       <span class="spacer" data-tauri-drag-region></span>
       {#if !narrow}{@render field()}{/if}
       <button class="toolbar-control" bind:this={more} aria-haspopup="menu" aria-expanded={popup?.label === "More"}
-        title="More" aria-label="More" onclick={event => menu(event, "More", [
+        data-tooltip="More" aria-label="More" onclick={event => menu(event, "More", [
           { kind: "item", label: "Clear History…", icon: menuIcons.drop, off: clearInProgress || (!allCount && !entries.length), run: askClear },
         ])}>
         <LucideIcon name="circle-ellipsis" size={16} />
@@ -605,7 +606,7 @@
     </header>
     <div class="tools">
       {#if narrow}
-        <button class="toolbar-control toolbar-picker" aria-haspopup="menu" title="Show" onclick={event => menu(event, "Show",
+        <button class="toolbar-control toolbar-picker" aria-haspopup="menu" data-tooltip="Show" onclick={event => menu(event, "Show",
           filters.map(([value, label]) => ({ kind: "item", label, checked: value === filter, run: () => chooseFilter(value) })), false)}>
           {filters.find(([value]) => value === filter)?.[1]}
           <LucideIcon name="chevron-down" size={16} />
@@ -622,7 +623,7 @@
       </button>
       <span class="spacer"></span>
       {#if narrow}{@render field()}{/if}
-      <button class="toolbar-control toolbar-picker" title="View Options" aria-label="View Options" aria-haspopup="menu"
+      <button class="toolbar-control toolbar-picker" data-tooltip="View Options" aria-label="View Options" aria-haspopup="menu"
         aria-expanded={popup?.label === "View Options"} onclick={event => menu(event, "View Options", viewOptions())}>
         <LucideIcon name="sliders-horizontal" size={16} />
       </button>
@@ -646,7 +647,7 @@
       {#if current}
         <div class="inspector">
           {#if !expanded}
-            <button class="vertical-splitter" aria-label="Resize operation details" title="Drag to resize" onpointerdown={resize}
+            <button class="vertical-splitter" aria-label="Resize operation details" data-tooltip="Drag to resize" onpointerdown={resize}
               onkeydown={event => {
                 const keys = narrow ? ["ArrowUp", "ArrowDown"] : ["ArrowLeft", "ArrowRight"];
                 if (!keys.includes(event.key)) return;
@@ -671,9 +672,7 @@
           {unseen ? unseen.toLocaleString("en-US") + (unseen === 1 ? " new entry" : " new entries") : "Jump to Latest"}
         </button>
       {/if}
-      <button class="follow" role="switch" aria-checked={following} onclick={() => following ? pause() : latest()}>
-        Follow <span class="switch" class:on={following}><span class="knob"></span></span>
-      </button>
+      <FollowSwitch {following} onclick={() => following ? pause() : latest()} />
     </footer>
   </div>
 
@@ -715,7 +714,7 @@
 <style>
   .console, .workspace { height: 100%; background: var(--win); position: relative; }
   .workspace { display: flex; flex-direction: column; }
-  header, .tools, footer, .follow, .link { display: flex; align-items: center; gap: var(--space-2); }
+  header, .tools, footer, .link { display: flex; align-items: center; gap: var(--space-2); }
   header, .tools, footer { flex-shrink: 0; padding: 0 14px; }
   header, .tools { border-bottom: 0.5px solid var(--sep); }
   header { height: 52px; }
@@ -747,32 +746,6 @@
   .narrow footer { height: 30px; }
   footer { height: 36px; border-top: 1px solid var(--sep); font-size: var(--text-small); color: var(--text2); }
   .link { margin-right: 6px; padding-right: 14px; border-right: 1px solid var(--sep); }
-  .follow { color: var(--text); }
-  .switch {
-    position: relative;
-    width: 28px;
-    height: 16px;
-    border-radius: var(--radius-pill);
-    background: var(--switch-off);
-    transition: background-color 0.15s;
-  }
-  .switch.on {
-    background: var(--accent);
-  }
-  .knob {
-    position: absolute;
-    left: 2px;
-    top: 2px;
-    width: 12px;
-    height: 12px;
-    border-radius: var(--radius-pill);
-    background: #fff;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-    transition: transform 0.15s;
-  }
-  .switch.on .knob {
-    transform: translateX(12px);
-  }
   .dim {
     position: absolute;
     inset: 0 0 0 0;

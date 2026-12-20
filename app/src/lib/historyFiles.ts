@@ -1,6 +1,18 @@
+import type { Snippet } from "svelte";
 import { fileListDefaults, fileRowHeight } from "./fileListSettings.ts";
 
+export type HistoryFileTitle = Snippet<[filterCount: number]>;
+export type HistoryFilePane = Snippet<[HistoryFilesViewport, HistoryFileTitle]>;
+
 export const HISTORY_FILE_ROW = fileRowHeight("file");
+export const HISTORY_TITLE_GAP = 13;
+
+// Pin when the filter button reaches its final position below the day divider.
+export function historyTitleVisible(top: number, bottom: number, visibleTop: number) {
+  const titleTop = visibleTop + HISTORY_TITLE_GAP;
+  return titleTop >= top + fileListDefaults.filterPaddingTop && titleTop < bottom;
+}
+
 // The mockup starts at the capsule edge. Offset the rail by the commit lane,
 // but clear every passing lane with the list itself.
 export function historyFileGeometry(firstLane: number, lane: number, outerLane: number, edge: number, settings = fileListDefaults) {
@@ -16,10 +28,10 @@ export type HistoryFilePosition = { key: string; index: number };
 export type HistoryFileLocation = { block: HTMLElement; index: number };
 type HistoryFileBlock = { rows(): readonly HistoryFileRow[]; top(): number; offsets?(): readonly number[] | undefined };
 
-// Only mixed blocks need a table. Its last entry is the total height.
+// Only mixed blocks need a table. Each step includes the gap before the next row.
 export function historyFileOffsets<T>(rows: readonly T[], height: (row: T) => number) {
   const offsets = [0];
-  for (const row of rows) offsets.push(offsets[offsets.length - 1] + height(row));
+  for (const row of rows) offsets.push(offsets[offsets.length - 1] + height(row) + fileListDefaults.rowGap);
   return offsets;
 }
 
@@ -48,6 +60,15 @@ export type HistoryFilesViewport = {
   onBoundary?: (direction: 1 | -1) => void;
 };
 
+export function historyFileStep(view: HistoryFilesViewport) {
+  return (view.rowHeight ?? HISTORY_FILE_ROW) + fileListDefaults.rowGap;
+}
+
+// Include gaps between rows, never after the final row.
+export function historyFileHeight(count: number, step: number, offsets?: readonly number[]) {
+  return count ? (offsets?.[count] ?? count * step) - fileListDefaults.rowGap : 0;
+}
+
 export const historyFileKey = (group: string, value: string) => JSON.stringify([group, value]);
 
 export function historyFilePosition(node: HTMLElement): HistoryFilePosition | null {
@@ -66,18 +87,19 @@ export function historyListTop(view: HistoryFilesViewport, node: HTMLElement): n
 }
 
 export function historyFileAt(view: HistoryFilesViewport, top: number, nearest = false) {
-  const height = view.rowHeight ?? HISTORY_FILE_ROW;
+  const step = historyFileStep(view);
   type Hit = { key: string; top: number; location: HistoryFileLocation };
   let closest: Hit | undefined;
   for (const [node, block] of view.lists) {
     const start = block.top();
     const rows = block.rows();
     const offsets = block.offsets?.();
-    const at = Math.floor(historyFileCoordinate(top - start, height, offsets));
+    if (!nearest && top >= start + historyFileHeight(rows.length, step, offsets)) continue;
+    const at = Math.floor(historyFileCoordinate(top - start, step, offsets));
     const index = nearest ? Math.max(0, Math.min(at, rows.length - 1)) : at;
     const row = rows[index];
     if (!row) continue;
-    const hit = { key: row.key, top: start + (offsets?.[index] ?? index * height), location: { block: node, index } };
+    const hit = { key: row.key, top: start + (offsets?.[index] ?? index * step), location: { block: node, index } };
     if (index === at) return hit;
     if (!closest || Math.abs(hit.top - top) < Math.abs(closest.top - top)) closest = hit;
   }
@@ -88,11 +110,11 @@ function historyFileBounds(view: HistoryFilesViewport, key: string, location?: H
   function bounds(block: HistoryFileBlock, index: number, start: number) {
     const offsets = block.offsets?.();
     return {
-      top: start + (offsets?.[index] ?? index * height),
-      bottom: start + (offsets?.[index + 1] ?? (index + 1) * height),
+      top: start + (offsets?.[index] ?? index * step),
+      bottom: start + historyFileHeight(index + 1, step, offsets),
     };
   }
-  const height = view.rowHeight ?? HISTORY_FILE_ROW;
+  const step = historyFileStep(view);
   const known = location && view.lists.get(location.block);
   if (known && known.rows()[location.index]?.key === key) {
     return bounds(known, location.index, known.top());

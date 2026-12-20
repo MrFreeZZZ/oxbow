@@ -1,10 +1,37 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { GRAPH_FIRST_LANE_X, maxPassingColumn } from "../src/lib/graph.ts";
-import type { History } from "../src/lib/types.ts";
+import { commitBranch, GRAPH_FIRST_LANE_X, historyLabels, maxPassingColumn } from "../src/lib/graph.ts";
+import { commitTimeTooltip, fullDate, historyDayGroup, historyDayLayout, historyRowTime, isAutoTag } from "../src/lib/format.ts";
+import type { History, Label } from "../src/lib/types.ts";
 
 const read = (file: string) => fs.readFileSync(new URL(file, import.meta.url), "utf8");
+
+test("History puts the run link immediately after Summary, outside the commit chain", () => {
+  const panel = read("../src/lib/CommitPanel.svelte");
+  const actions = panel.match(/<div class="commit-actions">([\s\S]*?)<\/div>/)?.[1] ?? "";
+  assert.match(actions, /Summary\s*<\/button>\s*\{@render ciLink\?\.\(\)\}/);
+  assert.match(panel, /<div class="head-chain">\s*<CommitChain /);
+});
+
+test("History pairs only matching branch tips on this commit and keeps other remotes", () => {
+  const local: Label = { kind: "local", name: "feature/ui", head: true, color: 2 };
+  const remote: Label = { ...local, kind: "remote", name: "origin/feature/ui", head: false };
+  const fork = { ...remote, name: "team/fork/feature/ui" };
+  const tag: Label = { ...local, kind: "tag", head: false };
+  const remotes = ["origin", "team/fork"];
+  const pair = { ...local, pairedRemote: remote.name };
+  assert.deepEqual(historyLabels([local, remote, fork, tag], remotes), [pair, fork, tag]);
+  assert.deepEqual(historyLabels([local, fork], remotes), [{ ...local, pairedRemote: fork.name }]);
+  assert.equal(historyLabels([local, { ...remote, name: "origin/ui" }], remotes).length, 2);
+  assert.deepEqual(commitBranch([local, remote], local.name, remotes), pair);
+  assert.equal(commitBranch([local], local.name, remotes), local);
+  assert.equal(commitBranch([remote, tag], local.name, remotes), remote);
+  assert.equal(commitBranch([remote], remote.name, []), remote);
+  assert.equal(commitBranch([remote], "unrelated", remotes), undefined);
+  assert.equal(commitBranch([tag], local.name, remotes), undefined);
+  assert.equal(commitBranch([], local.name, remotes), undefined);
+});
 
 function makeHistory(rows: { column: number; segments?: { from: number; to: number }[] }[], runs: { first: number; last: number; column: number }[] = []): History {
   return {
@@ -85,7 +112,7 @@ test("FileLineCounts trims zeros only when requested and styles additions/deleti
   assert.doesNotMatch(read("../src/lib/ChangesPanel.svelte"), /trimZero/);
 });
 
-test("Light: Mirror floating pill and history capsule tokens stay unified across tabs and inline files", () => {
+test("Pearl surfaces stay unified across tabs and selected files", () => {
   const css = read("../src/app.css");
   for (const [token, expectedCount] of [
     ["--history-cap-fill", 2],
@@ -100,9 +127,11 @@ test("Light: Mirror floating pill and history capsule tokens stay unified across
 
   const tabs = read("../src/lib/RepoTabStrip.svelte");
   const diffList = read("../src/diff-list.css");
-  const mirrorFill = "color-mix(in srgb, var(--text) 10%, var(--win))";
-  assert.ok(tabs.includes(mirrorFill), "RepoTabStrip active light tab must use Light: Mirror fill");
-  assert.ok(diffList.includes(mirrorFill), "History inline selected light file must use Light: Mirror fill");
+  for (const token of ["--pearl-base", "--pearl-sheen", "--pearl-shadow"]) {
+    assert.ok(css.includes(token + ":"));
+    assert.ok(tabs.includes(`var(${token})`));
+    assert.ok(diffList.includes(`var(${token})`));
+  }
   const stashList = read("../src/lib/StashList.svelte");
   assert.ok(stashList.includes("class:expanded-capsule={open}"));
   assert.ok(read("../src/lib/StashFiles.svelte").includes('<FileList variant="stash"'));
@@ -116,5 +145,84 @@ test("Light: Mirror floating pill and history capsule tokens stay unified across
   assert.match(inlineSection, /\.history-inline-files \.diff-list-file > button\.name\.diff-list-row-control::after\s*\{\s*content:\s*none;\s*\}/);
 
   const historyList = read("../src/lib/HistoryList.svelte");
-  assert.match(historyList, /return GRAPH_FIRST_LANE_X - PAD_LEFT \+ LANE \* lanes \+ 15;/);
+  assert.match(historyList, /return GRAPH_FIRST_LANE_X - PAD_LEFT \+ LANE \* lanes \+ 13;/);
+  assert.match(historyList, /class="day-divider"/);
+  assert.match(historyList, /class="time-col meta-time"/);
+  assert.match(historyList, /compact \|\| row.worktree \? undefined : fileCounts.get\(row.id\)/);
+  assert.match(historyList, /class="file-count"[^>]*>\s*\{count\}<LucideIcon name="file" size=\{12\}/);
+  assert.match(historyList, /class:auto-tag=\{isAutoTag\(label\.name\)\}/);
+  assert.match(historyList, /function isMilestone\(/);
+  assert.match(historyList, /\{#if d\.maskR > 0\}/);
+});
+
+test("History layers the open file menu above the newest commit button and date strip", () => {
+  const historyList = read("../src/lib/HistoryList.svelte");
+  const files = historyList.match(/\.inline-files\s*\{[^}]*z-index:\s*(\d+)/);
+  const menu = historyList.match(/\.inline-files:has\(:global\(\[role="menu"\]\)\)\s*\{[^}]*z-index:\s*(\d+)/);
+  const button = historyList.match(/\.top\s*\{[^}]*z-index:\s*(\d+)/);
+  const divider = historyList.match(/\.day-divider\s*\{[^}]*z-index:\s*(\d+)/);
+  assert.ok(button && divider && Number(button[1]) > Number(divider[1]));
+  assert.ok(files && Number(files[1]) < Number(divider[1]));
+  assert.ok(menu && Number(menu[1]) > Number(button[1]));
+});
+
+test("History day grouping, compact row time, and auto-tag detection work consistently", () => {
+  const noonToday = Math.floor(new Date(2026, 11, 18, 15, 30, 0).getTime() / 1000);
+  const fiftyMinAgo = noonToday - 50 * 60;
+  const yesterdayEvening = Math.floor(new Date(2026, 11, 17, 22, 54, 0).getTime() / 1000);
+  const twoDaysAgo = Math.floor(new Date(2026, 11, 16, 14, 10, 0).getTime() / 1000);
+
+  const russian = new Intl.DateTimeFormat().resolvedOptions().locale.startsWith("ru");
+  for (const seconds of [fiftyMinAgo, yesterdayEvening, twoDaysAgo, new Date(2025, 11, 18, 12).getTime() / 1000]) {
+    const date = new Date(seconds * 1000);
+    const expected = russian
+      ? `${date.getDate()} декабря ${date.getFullYear()}`
+      : date.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+    assert.equal(historyDayGroup(seconds).label, expected);
+  }
+  const expectedTime = (sec: number) => new Date(sec * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  assert.equal(historyRowTime(fiftyMinAgo), expectedTime(fiftyMinAgo));
+  assert.equal(historyRowTime(yesterdayEvening), expectedTime(yesterdayEvening));
+  assert.equal(historyRowTime(twoDaysAgo), expectedTime(twoDaysAgo));
+
+  assert.equal(isAutoTag("v2026.12.0"), false);
+  assert.equal(isAutoTag("v1.0.0-rc1"), false);
+  assert.equal(isAutoTag("preview-c0c275c5d0e15afd"), true);
+  assert.equal(isAutoTag("nightly-20261218"), true);
+  assert.equal(isAutoTag("release-candidate-long-name"), true);
+});
+
+test("History keeps distinct day dividers when author dates return to an earlier group", () => {
+  const rows = [18, 18, 17, 18].map((day, i) => ({
+    id: `c${i}`, time: new Date(2026, 11, day, 12).getTime() / 1000, authorName: "A", worktree: null,
+  }));
+  const { headers, sameAuthorAsPrev } = historyDayLayout(rows, false, false, "2026-11-19");
+  assert.deepEqual(headers.map(h => h.index), [0, 2, 3]);
+  assert.deepEqual(headers.map(h => h.height), [30, 30, 30]);
+  assert.equal(headers[0].label, headers[2].label);
+  assert.equal(new Set(headers.map(h => h.key)).size, headers.length);
+  assert.deepEqual(sameAuthorAsPrev, [false, true, false, false]);
+});
+
+test("today has no strip and interrupts an earlier pinned date wherever it occurs", () => {
+  const rows = [19, 19, 18, 19, 18, 17, 19].map((day, i) => ({
+    id: String(i), time: new Date(2026, 11, day, 0, 5).getTime() / 1000, authorName: "A", worktree: null,
+  }));
+  const { headers, sameAuthorAsPrev } = historyDayLayout(rows, false, false, "2026-11-19");
+  assert.deepEqual(headers.map(h => [h.index, h.end, h.height]), [[2, 3, 30], [4, 5, 30], [5, 6, 30]]);
+  assert.deepEqual(sameAuthorAsPrev, [false, true, false, false, false, false, false]);
+  assert.deepEqual(historyDayLayout(rows.slice(0, 2), false, false, "2026-11-19").headers, []);
+  assert.deepEqual(historyDayLayout(rows, false, false, "2026-11-20").headers.map(h => h.index), [0, 2, 3, 4, 5, 6]);
+});
+
+test("History and commit details share the local day across midnight", () => {
+  const local = new Date(2026, 11, 18, 0, 5, 40);
+  const seconds = local.getTime() / 1000;
+  const date = local.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  const time = local.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  assert.equal(historyDayGroup(seconds).key, "2026-11-18");
+  assert.equal(historyRowTime(seconds), time);
+  assert.equal(fullDate(seconds), `${date}, ${time}`);
+  assert.equal(commitTimeTooltip(seconds, seconds + 23 * 3600), `23 hr ago (${date}, ${time})`);
+  assert.equal(commitTimeTooltip(seconds, seconds + 86400), `1 day ago (${date}, ${time})`);
 });

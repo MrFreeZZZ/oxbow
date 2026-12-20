@@ -23,7 +23,15 @@ const file = (over: Partial<ConflictFile> = {}): ConflictFile => ({
   ...over,
 });
 
-const empty = (): DraftState => ({ choices: new Map(), texts: new Map(), stages: new Map(), results: new Map(), old: new Map(), seen: [], merged: new Map() });
+const empty = (): DraftState => ({
+  choices: new Map(),
+  texts: new Map(),
+  stages: new Map(),
+  results: new Map(),
+  old: new Map(),
+  seen: [],
+  merged: new Map(),
+});
 /** Saved and read back the way the backend does: as JSON. */
 const roundTrip = (value: unknown) => readDraft(JSON.parse(JSON.stringify(value)));
 
@@ -62,7 +70,10 @@ const roundTrip = (value: unknown) => readDraft(JSON.parse(JSON.stringify(value)
     ["empty.txt", "crlf.txt", "open.txt", "__proto__"],
   );
   // Text is saved once, not again as the result.
-  assert.deepEqual(draft.files.slice(0, 3).map((f) => f.result), ["", "", ""]);
+  assert.deepEqual(
+    draft.files.slice(0, 3).map((f) => f.result),
+    ["", "", ""],
+  );
   const back = takeDraft(draft, "merge:x:y", conflicted);
   for (const [path, text] of Object.entries(texts)) {
     assert.deepEqual(back.texts.get(path), text);
@@ -89,14 +100,19 @@ const roundTrip = (value: unknown) => readDraft(JSON.parse(JSON.stringify(value)
   assert.equal(mergedCount(state, "done.txt"), 2);
   assert.equal(mergedCount(state, "open.txt"), 0);
   const draft = roundTrip(makeDraft("merge:x:y", state, ["open.txt"], 1));
-  assert.deepEqual(draft?.merged, [["done.txt", 2], ["gone.txt", 1]]);
+  assert.deepEqual(draft?.merged, [
+    ["done.txt", 2],
+    ["gone.txt", 1],
+  ]);
   const back = takeDraft(draft, "merge:x:y", ["open.txt"]);
   assert.equal(mergedCount(back, "done.txt"), 2);
   assert.equal(mergedCount(back, "gone.txt"), 1);
   // Another step starts with none; a draft from before has none.
   assert.equal(takeDraft(draft, "merge:x:z", ["open.txt"]).merged.size, 0);
   assert.deepEqual(readDraft({ version: 1, step: "x", savedAt: 1, seen: [], files: [], old: [] })?.merged, []);
-  assert.deepEqual(readDraft({ version: 1, step: "x", savedAt: 1, seen: [], files: [], old: [], merged: [["a", "two"], "b", ["c", 1]] })?.merged, [["c", 1]]);
+  assert.deepEqual(readDraft({ version: 1, step: "x", savedAt: 1, seen: [], files: [], old: [], merged: [["a", "two"], "b", ["c", 1]] })?.merged, [
+    ["c", 1],
+  ]);
 }
 
 // A file resolved since isn't kept: what was written is in the file now.
@@ -132,10 +148,16 @@ const roundTrip = (value: unknown) => readDraft(JSON.parse(JSON.stringify(value)
     step: "x",
     savedAt: 1,
     seen: [],
-    files: [{ path: "a.txt", stages: "s", choices: ["sideways"], text: null, result: "" }, { path: "b.txt", stages: "s", choices: ["left"], text: null, result: "b" }],
+    files: [
+      { path: "a.txt", stages: "s", choices: ["sideways"], text: null, result: "" },
+      { path: "b.txt", stages: "s", choices: ["left"], text: null, result: "b" },
+    ],
     old: [],
   });
-  assert.deepEqual(draft?.files.map((f) => f.path), ["b.txt"]);
+  assert.deepEqual(
+    draft?.files.map((f) => f.path),
+    ["b.txt"],
+  );
 }
 
 // The result to compare is the file as it would be written: with its last line break or
@@ -147,4 +169,58 @@ const roundTrip = (value: unknown) => readDraft(JSON.parse(JSON.stringify(value)
   const gone = file({ chunks: [{ kind: "conflict", ours: ["x"], base: [], theirs: ["y"] }] });
   assert.equal(resultOf(gone, [{ lines: [] }], null, sides), "");
   assert.equal(resultOf(file(), ["left"], { text: "typed\r\n", start: "", stray: 0 }, sides), "typed\r\n");
+}
+
+import { conflictSides, linesOf, toResolution } from "../src/lib/conflicts.ts";
+{
+  const op = { yours: "ours", oursLabel: "main", theirsLabel: "feature" } as const;
+  const legacy = conflictSides(op);
+  const current = conflictSides(op, true);
+  assert.deepEqual(conflictSides({ ...op, yours: "theirs" }), current);
+  const block = { kind: "conflict", ours: ["A"], theirs: ["B"], base: [] } as const;
+  const decisions = ["left", "right", "both", { lines: ["manual"] }, { lines: ["auto"], merged: true }];
+  const draft = readDraft({
+    version: 1,
+    step: "merge:x:y",
+    savedAt: 1,
+    seen: ["a"],
+    old: [],
+    files: [{ path: "a", stages: "s", choices: decisions, text: null, result: "saved" }],
+  });
+  const restored = takeDraft(draft, "merge:x:y", ["a"]);
+  assert.deepEqual(
+    restored.choices.get("a")!.map((d) => linesOf({ ...block, ours: ["A"], theirs: ["B"], base: [] }, d, legacy)),
+    [["B"], ["A"], ["B", "A"], ["manual"], ["auto"]],
+  );
+  assert.equal(toResolution("both", current), "oursThenTheirs");
+  const saved = makeDraft("merge:x:y", restored, ["a"], 2)!;
+  assert.equal(saved.version, 2);
+  assert.deepEqual(takeDraft(roundTrip(saved), "merge:x:y", ["a"]).choices.get("a"), decisions);
+}
+
+{
+  const data = { version: 2, order: "oursThenTheirs", step: "merge:x:y", savedAt: 1, seen: ["a"], old: [] };
+  const original = { path: "a", stages: "s", choices: ["left"], text: null, result: "saved" };
+  const read = (file: unknown) => readDraft({ ...data, files: [file] });
+  assert.equal(takeDraft(read(original), data.step, ["a"]).old.get("a")?.result, "saved");
+  assert.equal(read({ ...original, choices: [{ lines: ["X"], order: "bad" }] })?.files.length, 0);
+  assert.equal(read({ ...original, text: { text: "keep", start: "", stray: 0, edits: { "1": 42 } } })?.files[0].text?.edits, undefined);
+  assert.deepEqual(toResolution({ lines: ["edited"], order: "oursThenTheirs" }, sides, { kind: "conflict", ours: ["A"], theirs: ["B"], base: [] }), {
+    lines: ["edited"],
+  });
+}
+
+{
+  const path = "choices.txt";
+  const choices = [
+    { lines: ["B", "A"], order: "theirsThenOurs" },
+    { lines: ["a", "typed", "b"], sources: ["ours", null, "theirs"] },
+    { lines: ["merged"], combined: true },
+  ];
+  const data = { version: 2, order: "theirsThenOurs", step: "merge:x:y", savedAt: 1, seen: [path], old: [] };
+  const file = { path, stages: "s", choices, text: null, result: "preview" };
+  assert.deepEqual(takeDraft(readDraft({ ...data, files: [file] }), data.step, [path]).choices.get(path), choices);
+  for (const sources of [[], ["bad"], ["ours", "theirs"]]) {
+    assert.equal(readDraft({ ...data, files: [{ ...file, choices: [{ lines: ["x"], sources }] }] })?.files.length, 0);
+  }
 }

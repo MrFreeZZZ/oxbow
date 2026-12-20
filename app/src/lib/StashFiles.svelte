@@ -4,6 +4,7 @@
   import FileList from "./FileList.svelte";
   import FileListRow from "./FileListRow.svelte";
   import FileTreeFolderIcon from "./FileTreeFolderIcon.svelte";
+  import { untrackedFile } from "./stashView";
   import { fileFilterActive } from "./fileFilter";
   import { fileListDefaults } from "./fileListSettings";
   import FileTreeRow from "./FileTreeRow.svelte";
@@ -142,10 +143,10 @@
   {#if entry.kind === "file"}
     {@const file = entry.file}
     {#snippet warningName()}
-      <span class="warning" role="img" aria-label={warning} title={warning}><LucideIcon name="triangle-alert" size={fileListDefaults.icon} /></span>
+      <span class="warning" role="img" aria-label={warning} data-tooltip={warning}><LucideIcon name="triangle-alert" size={fileListDefaults.icon} /></span>
       <PathName path={file.path} nameFirst folders={!listView.tree && fileListDefaults.folders} />
     {/snippet}
-    <FileListRow fileKey={entry.key} target={file} change={untrackedPaths.has(file.path) ? { ...file, status: "untracked" } : file}
+    <FileListRow fileKey={entry.key} target={file} change={untrackedPaths.has(file.path) ? untrackedFile(file) : file}
       class="file" selected={target?.id === id && target.path === file.path}
       row={{ class: ["pickrow", item.checked.has(file.path) && "marked"] }}
       onclick={(event) => { event.currentTarget.focus({ preventScroll: true }); activate(entry, false); }}
@@ -157,7 +158,7 @@
   {:else}
     <div class="pickrow diff-list-row diff-list-file">
       <button class="name diff-list-row-control tree-folder-label" class:heading={entry.kind === "untracked"}
-        data-file-focus={entry.key} title={entry.kind === "folder" ? entry.path : entry.name} aria-expanded={entry.open}
+        data-file-focus={entry.key} data-tooltip={entry.kind === "folder" ? entry.path : entry.name} aria-expanded={entry.open}
         onclick={(event) => { event.currentTarget.focus({ preventScroll: true }); activate(entry, false); }}
         onkeydown={(event) => rowKey(event, entry)}
         oncontextmenu={entry.kind === "untracked" ? undefined : (event) => onMenu(event, item,
@@ -185,7 +186,8 @@
   {:else if !data}
     <p role="status">Loading changed files…</p>
   {:else}
-    <FileList variant="stash" sharedMode total={data.tracked.length + data.untracked.length} filter={query}
+    <FileList variant="stash" sharedMode source={[...data.tracked, ...data.untracked.map(untrackedFile)]}
+      noMatches={!all.length} total={data.tracked.length + data.untracked.length} filter={query}
       color={item.color} onFilterCleared={revealSelection} onFilter={(next) => { filteredFolders = new Set(); onFilter(id, next); }}>
       {#snippet tools()}{@render checkbox(all, filtering ? "all matching files" : "all files")}{/snippet}
       <div class="rows" class:file-tree={listView.tree} style:--file-deletion-width={fileDeletionWidth(all)}>

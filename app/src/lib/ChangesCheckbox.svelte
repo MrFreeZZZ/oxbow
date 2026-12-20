@@ -9,7 +9,7 @@
 
 <button class="tick" class:on class:some class:heading={placement === "heading"}
   role="checkbox" aria-checked={some ? "mixed" : on} tabindex="-1" aria-label={label}
-  {title} {disabled} {onclick}>
+  data-tooltip={title} {disabled} {onclick}>
   <CheckboxMark {on} {some} />
 </button>
 

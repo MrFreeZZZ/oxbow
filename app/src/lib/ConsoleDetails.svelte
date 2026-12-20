@@ -63,21 +63,21 @@
   {@const result = commandStatus(ran, entryState, own.length)}
   {@const ranges = marks.get("cmd" + i)}
   <section class:helper>
-    <div class="label" title={ran.role}>
+    <div class="label" data-tooltip={ran.role}>
       {#if ran.role}<span>{@render text(ran.role, "role" + i)}</span>{:else}<span>Command</span>{/if}
       {#if result}
         <span class:warning={!helper && entry.failed && failed(ran)}>{@render text(result, "state" + i)}</span>
       {/if}
       {#if layout.duration && (helper || own.length > 1) && !ran.running}<small>{duration(ran.millis)}</small>{/if}
     </div>
-    <div class="cmd" title={ran.role}>
+    <div class="cmd" data-tooltip={ran.role}>
       <div class="mono selectable" class:nowrap={!layout.wrap}>
         {#snippet decorate(value: string, offset: number)}
           <ConsoleMatch text={value} marks={ranges} {offset} />
         {/snippet}
         <CommandWords text={ran.display} decorate={ranges ? decorate : undefined} />
       </div>
-      <button class="toolbar-control" title="Copy Command" aria-label="Copy Command" onclick={() => copy(ran.display)}>
+      <button class="toolbar-control" data-tooltip="Copy Command" aria-label="Copy Command" onclick={() => copy(ran.display)}>
         <LucideIcon name="copy" size={16} />
       </button>
     </div>
@@ -107,7 +107,7 @@
       <LucideIcon name="copy" size={16} /> Copy {@render chevron(true)}
     </button>
     <button class="toolbar-control toolbar-picker" aria-label={expanded ? "Restore Split View" : "Expand Details"}
-      title={expanded ? "Restore Split View" : "Expand Details"} onclick={() => expanded = !expanded}>
+      data-tooltip={expanded ? "Restore Split View" : "Expand Details"} onclick={() => expanded = !expanded}>
       <LucideIcon name={expanded ? "minimize-2" : "maximize-2"} size={16} />
     </button>
   </div>

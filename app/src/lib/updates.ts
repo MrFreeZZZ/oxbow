@@ -68,7 +68,7 @@ export function updateNotice(info: UpdateInfo | null, choice: ChannelChoice, sta
   if (status.state === "installing") return { title: "Installing the update…", message: "Oxbow will restart when installation finishes.", error: false };
   if (status.state === "failed") return { title: "Couldn’t check for updates", message: status.message, error: true };
   if (status.state === "unsupported") return { title: "Updates unavailable on this device", message: status.message, error: false };
-  if (status.state === "available") return { title: `Oxbow ${status.release.version} is available`, message: info.canInstall ? `A ${status.checkedAt === null ? "" : "newer "}${channelLabel(channel)} build is available.` : "Install the package from the release page. In-app installation is unavailable for this build or package type.", error: false };
+  if (status.state === "available") return { title: `Oxbow ${status.release.version} is available`, message: info.canInstall ? "" : "Install the package from the release page. In-app installation is unavailable for this build or package type.", error: false };
   const checked = status.checkedAt === null ? "" : ` Last checked at ${new Date(status.checkedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}.`;
   return { title: "No newer update available", message: `No newer ${channelLabel(channel)} build is available.${checked}`, error: false };
 }

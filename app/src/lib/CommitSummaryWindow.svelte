@@ -5,7 +5,7 @@
   import { SvelteSet } from "svelte/reactivity";
   import { changeBadge } from "./changesList";
   import { activateFile, fileFocusDirection, focusHistoryFileEdge, moveHistoryFileFocus } from "./diffFileNavigation";
-  import { fileFilterActive, filterFileGroups, type FileFilterState } from "./fileFilter";
+  import { fileFilterActive, hasFileFilter, filterFileGroups, type FileFilterState } from "./fileFilter";
   import FileList from "./FileList.svelte";
   import FileListRow from "./FileListRow.svelte";
   import { fileListDefaults } from "./fileListSettings";
@@ -49,7 +49,7 @@
   }
 
   function filterFiles(next: FileFilterState) {
-    if (next.text && !filter.text) {
+    if (hasFileFilter(next) && !hasFileFilter(filter)) {
       const hit = historyFileAt(viewport.view, content.scrollTop, true);
       anchor = hit && { key: hit.key, offset: content.scrollTop - hit.top };
     }
@@ -139,13 +139,13 @@
 </script>
 
 <svelte:window onkeydown={(event) => {
-  if (event.defaultPrevented) return;
+  if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('[role="menu"]'))) return;
   if (pressed("find", event)) {
     event.preventDefault();
     void list?.focus();
   } else if (event.key === "Escape") {
     event.preventDefault();
-    if (filter.text) return filterFiles({ text: "" });
+    if (hasFileFilter(filter)) return filterFiles({ text: "" });
     void win.close().catch((err) => loadError = String(err));
   }
 }} />
@@ -157,12 +157,12 @@
     onclick={event => { event.currentTarget.focus({ preventScroll: true }); pick(); }}
     onkeydown={event => activateFile(event, pick, true)}>
     {#snippet metadata()}
-      {#if file.origin}<span class="origin ellipsis" title={file.origin}>{file.origin}</span>{/if}
+      {#if file.origin}<span class="origin ellipsis" data-tooltip={file.origin}>{file.origin}</span>{/if}
       {#if file.counts}
         <FileLineCounts add={file.counts.additions} del={file.counts.deletions} trimZero={fileListDefaults.trimZero} />
       {/if}
       {@const badge = changeBadge[file.status]}
-      <span class="diff-list-badge {badge.tone}" title={badge.title}>{badge.text}</span>
+      <span class="diff-list-badge {badge.tone}" data-tooltip={badge.title}>{badge.text}</span>
     {/snippet}
   </FileListRow>
 {/snippet}
@@ -171,7 +171,7 @@
   <header data-tauri-drag-region>
     <div class="title" data-tauri-drag-region>Commit Summary</div>
     {#if summary}
-      <button class="button small sha mono" aria-label="Copy SHA" title="Copy SHA {summary.id}" onclick={() => copy("sha")}>
+      <button class="button small sha mono" aria-label="Copy SHA" data-tooltip="Copy SHA {summary.id}" onclick={() => copy("sha")}>
         {shortId(summary.id)}
         <LucideIcon name={status === "Copied SHA" ? "check" : "copy"} size={14} />
       </button>
@@ -208,7 +208,7 @@
         <div class="publication">
           <span>{context.publication}</span>
           {#if context.url}
-            <button class="commit-link" title={context.url} onclick={openCommitLink}>Open commit in browser <LucideIcon name="arrow-up-right" size={14} /></button>
+            <button class="commit-link" data-tooltip={context.url} onclick={openCommitLink}>Open commit in browser <LucideIcon name="arrow-up-right" size={14} /></button>
           {/if}
         </div>
       </div>
@@ -224,7 +224,8 @@
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated file navigation) -->
         <div class="files expanded-capsule active" role="group" aria-label="Files" bind:clientWidth={listWidth} use:registerHistoryFiles={viewport.view}
           style:--file-deletion-width={deletionWidth} onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
-          <FileList bind:this={list} variant="summary" {total} {filter} onFilter={filterFiles} onFilterCleared={restore}
+          <FileList bind:this={list} variant="summary" {total} partial={summary.binaryIncomplete ? "Binary counts may be incomplete." : undefined}
+            source={groups.flatMap(group => group.files)} noMatches={!blocks.length} {filter} onFilter={filterFiles} onFilterCleared={restore}
             onkeydown={event => {
               const by = fileFocusDirection(event);
               if (!by || !(event.target instanceof HTMLElement)) return;

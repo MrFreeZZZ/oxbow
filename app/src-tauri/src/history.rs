@@ -181,6 +181,17 @@ async fn commit_key(repo: &oxbow_core::Repo, cancel: &Arc<AtomicBool>, request: 
 }
 
 #[tauri::command]
+pub(crate) async fn commit_file_counts(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    ids: Vec<String>,
+) -> CommandResult<Vec<Option<usize>>> {
+    let repo = current(&session, &window)?;
+    let cancel = session.lane(&window, Some("history-file-counts".into()));
+    blocking(move || in_lane(&cancel, || repo.commit_file_counts(&ids, &cancel))).await
+}
+
+#[tauri::command]
 pub(crate) async fn commit_detail(
     window: RepoRequest,
     session: State<'_, Session>,
@@ -212,6 +223,14 @@ pub(crate) async fn commit_detail(
     Ok(detail)
 }
 
+// Apply the tab's choice to this read only, before deriving the commit cache key.
+fn diff_source(mut repo: oxbow_core::Repo, ignore_whitespace: Option<bool>) -> oxbow_core::Repo {
+    let mut options = repo.diff_options();
+    options.ignore_whitespace = ignore_whitespace.unwrap_or(false);
+    repo.set_diff_options(options);
+    repo
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn commit_diff(
@@ -222,8 +241,9 @@ pub(crate) async fn commit_diff(
     whole_file: bool,
     full: Option<bool>,
     lane: Option<String>,
+    ignore_whitespace: Option<bool>,
 ) -> CommandResult<Arc<Vec<FileDiff>>> {
-    let repo = current_full(&session, &window, full)?;
+    let repo = diff_source(current_full(&session, &window, full)?, ignore_whitespace);
     let cancel = session.lane(&window, lane);
     let context = if whole_file {
         DiffContext::WholeFile
@@ -257,8 +277,9 @@ pub(crate) async fn commit_diff_page(
     budget: usize,
     whole_file: bool,
     lane: Option<String>,
+    ignore_whitespace: Option<bool>,
 ) -> CommandResult<Arc<DiffPage>> {
-    let repo = current(&session, &window)?;
+    let repo = diff_source(current(&session, &window)?, ignore_whitespace);
     let cancel = session.lane(&window, lane);
     let context = if whole_file {
         DiffContext::WholeFile
@@ -367,8 +388,9 @@ pub(crate) async fn compare_diff_page(
     budget: usize,
     whole_file: bool,
     lane: Option<String>,
+    ignore_whitespace: Option<bool>,
 ) -> CommandResult<DiffPage> {
-    let repo = current(&session, &window)?;
+    let repo = diff_source(current(&session, &window)?, ignore_whitespace);
     let cancel = session.lane(&window, lane);
     let context = if whole_file {
         DiffContext::WholeFile
@@ -392,8 +414,9 @@ pub(crate) async fn compare_diff(
     whole_file: bool,
     full: Option<bool>,
     lane: Option<String>,
+    ignore_whitespace: Option<bool>,
 ) -> CommandResult<Vec<FileDiff>> {
-    let repo = current_full(&session, &window, full)?;
+    let repo = diff_source(current_full(&session, &window, full)?, ignore_whitespace);
     let cancel = session.lane(&window, lane);
     let context = if whole_file {
         DiffContext::WholeFile
@@ -429,6 +452,7 @@ pub(crate) struct FileVersion {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn file_history_compare(
     window: RepoRequest,
     session: State<'_, Session>,
@@ -685,8 +709,9 @@ pub(crate) async fn local_version_diff(
     whole_file: bool,
     full: Option<bool>,
     lane: Option<String>,
+    ignore_whitespace: Option<bool>,
 ) -> CommandResult<Vec<FileDiff>> {
-    let repo = current_full(&session, &window, full)?;
+    let repo = diff_source(current_full(&session, &window, full)?, ignore_whitespace);
     let cancel = session.lane(&window, lane);
     let context = if whole_file {
         DiffContext::WholeFile

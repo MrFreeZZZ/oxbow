@@ -2,7 +2,9 @@
 //! cherry-pick, revert or `git am` that hit conflicts. What is going on, what a merge would do before it
 //! runs, and each conflicted file with both sides, so the user picks what goes into the result.
 
+mod analysis;
 mod conflicts_parse;
+pub use analysis::{ConflictDiff, ConflictHistory, ConflictRevision};
 
 use conflicts_parse::{RawChunk, bare, crlf, ends_open, marker_size, parse_merged};
 
@@ -131,8 +133,10 @@ pub struct ConflictFile {
     pub renamed: Option<Renamed>,
     /// Empty when the file can't be merged line by line.
     pub chunks: Vec<Chunk>,
-    /// The file has no line break at its end, so the text to edit has none either.
+    /// Default EOF for unresolved conflicts and manually written lines.
     pub open_end: bool,
+    /// Missing final LF in Git stage order (base, ours, theirs).
+    pub open_stages: [bool; 3],
     /// The index versions and the file on disk: decisions go stale when either changes.
     pub stages: String,
     /// Exact UTF-8 working file, including Git's marker style and line endings. Never a
@@ -159,12 +163,20 @@ type CachedChunks = (String, String, Arc<[Chunk]>);
 pub(crate) struct ConflictChunksCache(Arc<Mutex<Option<CachedChunks>>>);
 
 fn conflict_source(bytes: &[u8], chunks: &[Chunk], stage: usize) -> Option<ConflictSource> {
-    if bytes.len() > MAX_CONFLICT_CODE_BYTES || chunks.is_empty() {
+    if bytes.len() > MAX_CONFLICT_CODE_BYTES {
         return None;
     }
     let raw = std::str::from_utf8(bytes).ok()?;
     if raw.split_terminator('\n').take(MAX_CONFLICT_CODE_LINES + 1).count() > MAX_CONFLICT_CODE_LINES {
         return None;
+    }
+    // Compare the surviving side byte for byte with the working copy before
+    // offering Keep File. Even its final newline may have been edited.
+    if chunks.is_empty() {
+        return Some(ConflictSource {
+            text: raw.to_owned(),
+            lines: Vec::new(),
+        });
     }
     let mut text = String::with_capacity(bytes.len() + 1);
     if bytes.contains(&b'\r') {
@@ -245,6 +257,7 @@ pub enum Chunk {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Pick {
+    Base,
     Ours,
     Theirs,
     OursThenTheirs,
@@ -281,6 +294,10 @@ pub struct MergeTool {
     pub terminal: bool,
     /// Taken from `merge.guitool`, so it opens with `--gui`.
     pub gui: bool,
+}
+
+fn unterminated(blob: &[u8]) -> bool {
+    !blob.is_empty() && !blob.ends_with(b"\n")
 }
 
 impl Repo {
@@ -620,6 +637,29 @@ impl Repo {
         })
     }
 
+    /// Read the stage-zero blob even if the working file has changed since resolution.
+    pub fn staged_conflict_text(&self, path: &str) -> Result<Option<String>> {
+        let repo = self.local();
+        let index = repo.open_index().map_err(Error::git)?;
+        let Some(range) = index.entry_range(path.as_bytes().as_bstr()) else {
+            return Ok(None);
+        };
+        let entry = &index.entries()[range.start];
+        if entry.stage_raw() != 0 {
+            return Err(Error::Git(format!("{path} is still conflicted")));
+        }
+        let header = repo.find_header(entry.id).map_err(Error::git)?;
+        if header.kind() != gix::object::Kind::Blob || header.size() > MAX_CONFLICT_CODE_BYTES as u64 {
+            return Err(Error::Git("No text preview available".into()));
+        }
+        let data = repo.find_object(entry.id).map_err(Error::git)?.detach().data;
+        String::from_utf8(data)
+            .ok()
+            .filter(|s| !s.contains('\0'))
+            .map(Some)
+            .ok_or_else(|| Error::Git("No text preview available".into()))
+    }
+
     /// Both sides of a conflicted file and the conflicts between them.
     pub fn conflict_file(&self, path: &str) -> Result<ConflictFile> {
         let repo = self.local();
@@ -679,6 +719,7 @@ impl Repo {
             renamed: self.renamed_into(path),
             chunks,
             open_end,
+            open_stages: [base.as_deref(), ours.as_deref(), theirs.as_deref()].map(|b| b.is_some_and(unterminated)),
             stages: version,
             worktree,
         })
@@ -696,7 +737,8 @@ impl Repo {
         let ids = conflict_ids(&entries);
         self.check_conflict_index(path, &ids, Some(expected))?;
         let sources = (|| {
-            if conflict_link(&entries) || !wanted.contains(&true) || entries[1].is_none() || entries[2].is_none() {
+            let deletion = entries[1].is_none() || entries[2].is_none();
+            if conflict_link(&entries) || !wanted.contains(&true) || (deletion && entries[0].is_none()) {
                 return Ok([None, None, None]);
             }
             let cached = self
@@ -708,7 +750,11 @@ impl Repo {
                 .filter(|(at, version, _)| at == path && version == expected)
                 .map(|(_, _, chunks)| chunks.clone());
             // All three sides are needed to reconstruct the merge when its chunks aren't cached.
-            let load = if cached.is_some() { wanted } else { [true; 3] };
+            let load = if deletion || cached.is_some() {
+                wanted
+            } else {
+                [true; 3]
+            };
             for (_, id) in entries.iter().flatten() {
                 let header = repo.find_header(*id).map_err(Error::git)?;
                 if header.kind() != gix::object::Kind::Blob || header.size() > MAX_CONFLICT_CODE_BYTES as u64 {
@@ -725,6 +771,7 @@ impl Repo {
             }
             let chunks = match cached {
                 Some(chunks) => chunks,
+                None if deletion => Arc::from([]),
                 None => Arc::from(display_chunks(self.merge_blobs(
                     blobs[1].as_deref().expect("ours was loaded"),
                     blobs[0].as_deref().unwrap_or_default(),
@@ -896,7 +943,14 @@ impl Repo {
             return Err(Error::Git(format!("{path} can only be taken whole from one side")));
         }
         let [base, ours, theirs] = conflict_blobs(&repo, &entries, [true; 3])?;
+        let use_base = picks.contains(&Resolution::Pick(Pick::Base));
+        if use_base && base.is_none() {
+            return Err(Error::Git(format!("{path} has no common ancestor")));
+        }
         let (Some(ours), Some(theirs)) = (ours, theirs) else {
+            if use_base && picks.len() == 1 && text.is_none() {
+                return base.ok_or_else(|| Error::Git(format!("{path} has no common ancestor")));
+            }
             return Err(Error::Git(format!("{path} can only be taken whole from one side")));
         };
         let typed = text.is_some() || picks.iter().any(|p| matches!(p, Resolution::Lines { .. }));
@@ -957,32 +1011,49 @@ impl Repo {
             return Err(Error::Git(format!("{path} changed since it was shown; open it again")));
         }
         let mut picks = picks.iter();
-        let mut typed_last = false;
+        let open_ours = unterminated(&ours);
+        let open_theirs = unterminated(&theirs);
+        let open_base = base.as_deref().is_some_and(unterminated);
+        let mut trim = 0;
         for chunk in chunks {
-            typed_last = false;
+            trim = 0;
             match chunk {
                 RawChunk::Same(lines) => out.extend(lines.concat()),
-                RawChunk::Conflict { ours, theirs, .. } => {
-                    let parts: [&[Vec<u8>]; 2] = match picks.next().expect("one pick per conflict") {
-                        Resolution::Pick(Pick::Ours) => [&ours, &[]],
-                        Resolution::Pick(Pick::Theirs) => [&theirs, &[]],
-                        Resolution::Pick(Pick::OursThenTheirs) => [&ours, &theirs],
-                        Resolution::Pick(Pick::TheirsThenOurs) => [&theirs, &ours],
+                RawChunk::Conflict { ours, theirs, base } => {
+                    let mut append = |lines: &[Vec<u8>], open: bool| {
+                        let Some(last) = lines.last() else { return };
+                        out.extend(lines.concat());
+                        // merge-file terminates each version before its marker. Keep
+                        // the separator inside Both, but honour the final stage's EOF.
+                        trim = if open && last.ends_with(b"\n") {
+                            if last.ends_with(b"\r\n") { 2 } else { 1 }
+                        } else {
+                            0
+                        };
+                    };
+                    match picks.next().expect("one pick per conflict") {
+                        Resolution::Pick(Pick::Base) => append(&base, open_base),
+                        Resolution::Pick(Pick::Ours) => append(&ours, open_ours),
+                        Resolution::Pick(Pick::Theirs) => append(&theirs, open_theirs),
+                        Resolution::Pick(Pick::OursThenTheirs) => {
+                            append(&ours, open_ours);
+                            append(&theirs, open_theirs);
+                        }
+                        Resolution::Pick(Pick::TheirsThenOurs) => {
+                            append(&theirs, open_theirs);
+                            append(&ours, open_ours);
+                        }
                         Resolution::Lines { lines } => {
                             typed_lines(&mut lines.iter().map(String::as_str), &mut out);
-                            typed_last = true;
-                            continue;
+                            if open_end && out.ends_with(eol) {
+                                trim = eol.len();
+                            }
                         }
-                    };
-                    for part in parts {
-                        out.extend(part.concat());
                     }
                 }
             }
         }
-        if typed_last && open_end && out.ends_with(eol) {
-            out.truncate(out.len() - eol.len());
-        }
+        out.truncate(out.len() - trim);
         Ok(out)
     }
 
@@ -1532,6 +1603,11 @@ mod tests {
                 Ok(disk)
             })
             .unwrap();
+        std::fs::write(dir.path().join(path), "later change").unwrap();
+        assert_eq!(
+            repo.staged_conflict_text(path).unwrap().as_deref(),
+            Some("working result\n")
+        );
         assert_eq!(disk, shown.split_once("\nworktree:").unwrap().1);
         assert!(
             repo.check_conflict_index(path, &conflict_ids(&entries), Some(&shown))

@@ -94,7 +94,7 @@
       <span class="hint">· {file.path}</span>
       <span class="grow"></span>
       {@render panelActions?.()}
-      <button class="close" onclick={onClose} aria-label="Close the comparison" title="Close (Esc)">
+      <button class="close" onclick={onClose} aria-label="Close the comparison" data-tooltip="Close (Esc)">
         <LucideIcon name="x" size={12} />
       </button>
     </div>
@@ -117,7 +117,7 @@
         {#if result.files.length}The diff reads from the commit to your file: Take This Version replaces these changes.{:else}Nothing changed in it since, staged or not.{/if}
       </p>
       <div class="actions">
-        <button class="term" onclick={copyCommand} title="Copy the command" aria-label="Copy {result.command}">
+        <button class="term" onclick={copyCommand} data-tooltip="Copy the command" aria-label="Copy {result.command}">
           <span class="prompt">$</span>
           <span class="words"><b style:color="var(--term-git)">git</b> <span style:color="var(--term-sub)">diff</span> <span style:color="var(--term-text)">{result.command.replace(/^git diff /, "")}</span></span>
           <LucideIcon name={copied ? "check" : "copy"} size={13} color="var(--term-dim)" />

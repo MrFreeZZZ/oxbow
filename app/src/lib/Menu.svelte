@@ -10,7 +10,12 @@
         kind: "item";
         label: string;
         icon?: LucideName;
+        iconTone?: "orange" | "accent";
+        accentKeys?: boolean;
         checked?: boolean;
+        filePath?: string;
+        keepOpen?: boolean;
+        isolate?: () => void;
         danger?: boolean;
         keys?: string;
         detail?: string;
@@ -85,7 +90,7 @@
 </script>
 
 <script lang="ts">
-  import { tooltip } from "./tooltip";
+  import HistoryIcon from "./HistoryIcon.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import Menu from "./Menu.svelte";
   import { anchoredMenuPosition, nextMenuIndex } from "./menuNavigation";
@@ -95,7 +100,7 @@
   // A context menu at the pointer, in the glass style of the design.
 
   const scope = useRepoScope();
-  const menuButton = 'button:is([role="menuitem"], [role="menuitemradio"]:not(.swatch))';
+  const menuButton = 'button:is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]:not(.swatch))';
   const focusable = `${menuButton}, .swatches, input`;
   const navigationItems = new WeakMap<HTMLElement, HTMLElement[]>();
 
@@ -121,10 +126,8 @@
   $effect(() => {
     if (!box || onBack) return;
     const element = box;
-    let menuWidth: number;
     const position = () => {
       const { width, height } = element.getBoundingClientRect();
-      menuWidth = width;
       let menuLeft: number;
       let menuTop: number;
       if (anchor) {
@@ -145,15 +148,18 @@
       top = menuTop;
     };
     position();
-    // Applying max-height changes the observed height without changing placement.
-    const observer = new ResizeObserver(([entry]) => {
-      if (!anchor || entry.borderBoxSize?.[0]?.inlineSize !== menuWidth) position();
-    });
+    // Show More can grow an upward-opening menu without changing its width.
+    const observer = new ResizeObserver(position);
     observer.observe(element, { box: "border-box" });
     window.addEventListener("resize", position);
     const input = box.querySelector("input");
     if (input) input.select();
-    else (box.querySelector<HTMLButtonElement>(`${menuButton}[aria-checked=true]`) ?? box.querySelector<HTMLButtonElement>(menuButton))?.focus();
+    else {
+      const first = box.querySelector<HTMLButtonElement>(`${menuButton}[aria-checked=true]`)
+        ?? box.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"]')
+        ?? box.querySelector<HTMLButtonElement>(menuButton);
+      first?.focus();
+    }
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", position);
@@ -334,7 +340,7 @@
       <div class="swatches" role="group" aria-label={entry.label}>
         {#each entry.choices as choice}
           <button type="button" role="menuitemradio" aria-checked={choice.checked} aria-label={choice.label}
-            title={choice.label} tabindex={choice.checked ? 0 : -1} class="swatch" class:clear={"clear" in choice}
+            data-tooltip={choice.label} tabindex={choice.checked ? 0 : -1} class="swatch" class:clear={"clear" in choice}
             style:--swatch={"color" in choice ? choice.color : undefined}
             onmouseenter={() => (sub = null)} onclick={() => entry.keepOpen ? choice.run() : choose(choice.run)}>
             {#if "clear" in choice}
@@ -375,8 +381,8 @@
       {@const drop = entry.remove}
       <div class="row" class:removable={drop}>
         <button
-          use:tooltip={entry.tooltip}
-          role={entry.checked === undefined ? "menuitem" : "menuitemradio"}
+          data-tooltip={entry.tooltip ?? entry.detail}
+          role={entry.checked === undefined ? "menuitem" : entry.keepOpen ? "menuitemcheckbox" : "menuitemradio"}
           aria-checked={entry.checked}
           tabindex={anchored ? -1 : undefined}
           data-index={i}
@@ -389,24 +395,35 @@
             if (!entry.off) entry.preview?.();
           }}
           onfocus={() => !entry.off && entry.preview?.()}
-          onclick={() => !entry.off && choose(run)}
+          onkeydown={event => {
+            if (!entry.keepOpen || (event.key !== "Enter" && event.key !== " ")) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (!entry.off && !event.repeat) (event.altKey && entry.isolate ? entry.isolate : run)();
+          }}
+          onclick={event => {
+            if (entry.off) return;
+            if (entry.keepOpen) (event.altKey && entry.isolate ? entry.isolate : run)();
+            else choose(run);
+          }}
         >
-          {#if entry.icon}<span class="icon"><LucideIcon name={entry.icon} size={15} /></span>{/if}
+          {#if entry.filePath}<HistoryIcon path={entry.filePath} />
+          {:else if entry.icon}<span class="icon"><LucideIcon name={entry.icon} size={15} color={entry.iconTone ? "var(--" + entry.iconTone + ")" : undefined} /></span>{/if}
           {#if entry.detail}
             <span class="lines">
               <span>{entry.label}</span>
-              <span class="detail" class:warn={entry.warn} title={entry.tooltip ? undefined : entry.detail}>{entry.detail}</span>
+              <span class="detail" class:warn={entry.warn}>{entry.detail}</span>
             </span>
           {:else}
             <span>{entry.label}</span>
           {/if}
-          {#if entry.keys}<span class="keys">{entry.keys}</span>{/if}
+          {#if entry.keys}<span class="keys" class:accent={entry.accentKeys}>{entry.keys}</span>{/if}
           {#if entry.checked}
-            <span class="icon"><LucideIcon name="check" size={15} /></span>
+            <span class="icon"><LucideIcon name="check" size={15} color={entry.iconTone ? "var(--" + entry.iconTone + ")" : undefined} /></span>
           {/if}
         </button>
         {#if drop}
-          <button class="x" tabindex="-1" aria-label={drop.label} title={drop.label} onclick={() => remove(i, drop.run)}>
+          <button class="x" tabindex="-1" aria-label={drop.label} data-tooltip={drop.label} onclick={() => remove(i, drop.run)}>
             <LucideIcon name="x" size={12} />
           </button>
         {/if}
@@ -625,7 +642,7 @@
   button:hover,
   button:focus-visible,
   button.open,
-  .row:hover > button:is([role="menuitem"], [role="menuitemradio"]) {
+  .row:hover > button:is([role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]) {
     background: var(--menu-selection);
     color: var(--theme-menu-selection-fg, var(--menu-fg));
   }
@@ -668,6 +685,7 @@
     font-size: var(--text-small);
     color: var(--menu-text2);
   }
+  .keys.accent { color: var(--accent); }
   .plain .hint {
     margin-left: 19px;
     flex-grow: 0;

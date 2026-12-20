@@ -353,7 +353,7 @@ fn tree_of<'r>(repo: &'r gix::Repository, rev: &str) -> Result<gix::Tree<'r>> {
 }
 
 /// The blob of a file of `rev`, and whether it is a link or a file.
-fn blob_of(repo: &gix::Repository, rev: &str, path: &str) -> Result<(gix::ObjectId, EntryKind)> {
+pub(crate) fn blob_of(repo: &gix::Repository, rev: &str, path: &str) -> Result<(gix::ObjectId, EntryKind)> {
     let mut tree = tree_of(repo, rev)?;
     let entry = tree
         .peel_to_entry_by_path(path)

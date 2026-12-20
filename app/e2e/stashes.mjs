@@ -22,18 +22,18 @@ export const stashScenarios = [
         if ([warning, warning.parentElement.querySelector(".path-name .file")].some((el) => getComputedStyle(el).color !== getComputedStyle(status).color)) throw Error("wrong warning color");
         await page.click("File list view");
         await page.click("View as Tree");
-        await page.until(() => page.all('.stash-files button[title="src"]').length, "src folder");
+        await page.until(() => page.all('.stash-files button[data-tooltip="src"]').length, "src folder");
       });
       await app.js(async (page) => {
         const input = (field, value) => {
           field.value = value;
           field.dispatchEvent(new Event("input", { bubbles: true }));
         };
-        page.all('.stash-files button[title="src"]')[0].click();
+        page.all('.stash-files button[data-tooltip="src"]')[0].click();
         input(page.all(".stash-files input")[0], "keep");
         await page.paint();
         await page.click("Show file");
-        await page.until(() => page.all('.stash-files button[title="src/f1.txt"][aria-current=true]').length, "reveal conflict in a closed folder");
+        await page.until(() => page.all('.stash-files button[data-tooltip="src/f1.txt"][aria-current=true]').length, "reveal conflict in a closed folder");
         input(page.all(".stash-files input")[0], "f1");
         await page.paint();
         if (!page.all(".stashes-screen .diff-toolbar", "File 1 of 1").length) throw Error("file count ignores the filter");
@@ -43,12 +43,12 @@ export const stashScenarios = [
         await page.until(() => !page.all(".stash-files [aria-current=true]").length &&
           page.all(".stashes-screen .diff-toolbar .diff-section-heading").length, "hidden file shows the stash overview");
         field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-        await page.until(() => document.activeElement === field && page.all('.stash-files button[title="src/f1.txt"][aria-current=true]').length &&
+        await page.until(() => document.activeElement === field && page.all('.stash-files button[data-tooltip="src/f1.txt"][aria-current=true]').length &&
           page.all(".stashes-screen .diff-toolbar", "File 1 of 2").length, "clear restores the stash file");
         input(field, "keep");
-        (await page.until(() => page.all('.stash-files button[title="data/keep.txt"]')[0])).click();
+        (await page.until(() => page.all('.stash-files button[data-tooltip="data/keep.txt"]')[0])).click();
         input(field, "");
-        await page.until(() => page.all('.stash-files button[title="data/keep.txt"][aria-current=true]').length, "explicit stash file wins");
+        await page.until(() => page.all('.stash-files button[data-tooltip="data/keep.txt"][aria-current=true]').length, "explicit stash file wins");
         await page.click("Hide Stash List");
         if (page.all(".stash-list").length) throw Error("list still visible");
         await page.click("Show Stash List");
@@ -60,7 +60,7 @@ export const stashScenarios = [
         await page.until(() => page.all(".stashes-screen .diff-toolbar", "+15").length, "15 new lines in older stash");
         page.all(".stash-list .card")[0].click();
         await page.until(() => page.all(".stash-files .file").length, "matching untracked files");
-        const added = document.querySelector('.stash-files button[title="examples/note-14.txt"] .file-line-counts');
+        const added = document.querySelector('.stash-files button[data-tooltip="examples/note-14.txt"] .file-line-counts');
         const total = document.querySelector(".stash-list .card .total .del");
         if (added?.textContent.trim() !== "+1" || total?.textContent !== "−0") throw Error("trim zero counts only in file rows");
         await page.until(() => page.all('.stashes-screen .section-head[aria-label="Untracked changes"]').length, "untracked diff loaded");
@@ -155,7 +155,7 @@ export const stashScenarios = [
       await app.js(async (page) => {
         await page.answer("Remove 2 Files");
         await page.until(() => page.all(".toast .undo").length, "Undo removal");
-        await page.until(() => page.all('.stash-files button[title="src/other.txt"]').length
+        await page.until(() => page.all('.stash-files button[data-tooltip="src/other.txt"]').length
           && page.all('[aria-label="Stash diff"]', "other.txt").length, "remaining file of the same stash");
       });
       const after = git(dir, "stash", "list", "--format=%H %gs");
@@ -166,9 +166,9 @@ export const stashScenarios = [
       assert.equal(read(dir, "src/f1.txt"), "local editing\n");
       await app.js(async (page) => {
         page.all(".toast .undo")[0].click();
-        await page.until(() => page.all('[role=alertdialog]', "Undo").length || page.all('.stash-files button[title="src/new.txt"]').length, "undo prompt or restore");
+        await page.until(() => page.all('[role=alertdialog]', "Undo").length || page.all('.stash-files button[data-tooltip="src/new.txt"]').length, "undo prompt or restore");
         if (page.all('[role=alertdialog]').length) await page.answer("Undo");
-        await page.until(() => page.all('.stash-files button[title="src/new.txt"]').length, "original stash restored");
+        await page.until(() => page.all('.stash-files button[data-tooltip="src/new.txt"]').length, "original stash restored");
         page.all('.stash-files [aria-label="Select all files for Apply, Export or Remove"]').at(-1).click();
         await page.paint();
         await page.click("Stash Actions");
@@ -185,7 +185,7 @@ export const stashScenarios = [
         await page.until(() => page.button("Remove 1 File")?.disabled === false, "single-file confirmation");
         await page.answer("Remove 1 File");
         await page.until(() => page.all(".toast", "Removed 1 file").length, "one removed file");
-        await page.until(() => !page.all('.stash-files button[title="src/other.txt"]').length, "removed file gone");
+        await page.until(() => !page.all('.stash-files button[data-tooltip="src/other.txt"]').length, "removed file gone");
         await page.click("Stash Actions");
         await page.until(() => page.all('[role=menuitem][aria-disabled=true]', "Remove Selected Files from Stash…")
           .some((item) => item.textContent.includes("Select files using the checkboxes")), "no stale checks on the rewritten stash");
@@ -303,7 +303,7 @@ export const stashScenarios = [
       assert.equal(git(dir, "status", "--porcelain"), "");
       assert.equal(git(dir, "stash", "list", "--format=%H %gs"), before);
       await app.js(async (page) => {
-        const row = page.all('.stash-files button[title="src/untracked.txt"]')[0];
+        const row = page.all('.stash-files button[data-tooltip="src/untracked.txt"]')[0];
         row.parentElement.querySelector('[role=checkbox]').click();
         await page.paint();
         const filter = page.all(".stash-files input")[0];
@@ -338,7 +338,7 @@ export const stashScenarios = [
         await page.until(() => cards().length === 2, "the two stashes");
         const [latest, older] = cards();
         const files = (card) => document.getElementById(card.getAttribute("aria-controls"));
-        const file = (card) => files(card)?.querySelector('button[title="src/f1.txt"]');
+        const file = (card) => files(card)?.querySelector('button[data-tooltip="src/f1.txt"]');
         const diff = () => document.querySelector('[aria-label="Stash diff"]');
         const expanded = (el) => el.getAttribute("aria-expanded") === "true";
         const selected = (el) => el.getAttribute("aria-selected") === "true";
@@ -370,9 +370,15 @@ export const stashScenarios = [
         const badges = (root) => [...root.querySelectorAll(".diff-list-badge")].map((badge) => badge.textContent.trim()).join("");
         check(badges(files(latest)) === "MU" && badges(diff()) === "MU", "untracked stash files must be labeled U");
         const search = files(latest).querySelector(".search-control").getBoundingClientRect();
+        const filters = files(latest).querySelector('button[aria-label="File Filters"]');
         const first = file(latest).getBoundingClientRect();
-        check(Math.abs(first.top - search.bottom - 1) < 1 && Math.abs(first.right - search.right) < 1,
+        check(Math.abs(first.top - search.bottom - 1) < 1 && Math.abs(first.right - filters.getBoundingClientRect().right) < 1,
           "file rows and filter must share History spacing");
+        filters.click();
+        (await page.until(() => page.all("[role=menuitemcheckbox]", "Untracked")[0], "untracked filter")).click();
+        await page.until(() => badges(files(latest)) === "U" && badges(diff()) === "MU", "filter leaves All Changes intact");
+        await page.click("Reset All Filters");
+        await page.until(() => badges(files(latest)) === "MU", "reset untracked filter");
         const thinFocus = (button, pseudo = null) => {
           const style = getComputedStyle(button, pseudo);
           return style.outlineStyle === "none" && style.boxShadow.includes("inset") && style.boxShadow.includes("0px 0px 0px 1px");
@@ -402,7 +408,7 @@ export const stashScenarios = [
           "the open file and checkbox must share the History selection");
         check(!thinFocus(file(latest), "::after"), "the file button must not add a second focus ring");
         await key("ArrowDown");
-        const group = files(latest).querySelector('button[title="Untracked"]');
+        const group = files(latest).querySelector('button[data-tooltip="Untracked"]');
         check(document.activeElement === group && expanded(group), "group missing in arrow navigation");
         check(thinFocus(group.parentElement, "::after") && current(file(latest)), "group focus must preserve the open file");
         await key(" ");
@@ -437,8 +443,8 @@ export const stashScenarios = [
         await key("Escape");
         check(filter.value === "" && selectAll.getAttribute("aria-checked") === "true", "filter clearing lost checks");
         check(checked(file(older)) === "true", "a hidden pick was lost");
-        const notes = files(older).querySelector('button[title="src/notes.txt"]');
-        const untracked = files(older).querySelector('button[title="Untracked"]');
+        const notes = files(older).querySelector('button[data-tooltip="src/notes.txt"]');
+        const untracked = files(older).querySelector('button[data-tooltip="Untracked"]');
         untracked.parentElement.querySelector('[role=checkbox]').click();
         await page.paint();
         check(document.activeElement === untracked && expanded(untracked) && checked(notes) === "false"
@@ -532,7 +538,7 @@ export const stashScenarios = [
           }));
           await page.paint();
         };
-        const current = () => files(second)?.querySelector('button[aria-current="true"]')?.title;
+        const current = () => files(second)?.querySelector('button[aria-current="true"]')?.dataset.tooltip;
         await step(true);
         await page.until(() => current() === "src/f1.txt" && diff("Middle version"), "next file in the second stash");
         await step(true);
@@ -603,7 +609,7 @@ export const stashScenarios = [
         await page.until(() => page.all(".stash-files .file").length, "draft files");
         await page.click("File list view");
         await page.click("View as Tree");
-        await page.until(() => page.all('.stash-files button[title="src"]').length, "tree mode");
+        await page.until(() => page.all('.stash-files button[data-tooltip="src"]').length, "tree mode");
         localStorage.setItem("oxbow.repoTabs.layout", JSON.stringify({ paths: [first, other], active: first }));
       }, first, other);
       const restarted = await ctx.start(first);
@@ -613,7 +619,7 @@ export const stashScenarios = [
           await page.until(() => page.all(".tab-button[aria-current=true]").some((el) => el.dataset.tabPath === path), "active repository");
         };
         await page.click("Stashes");
-        await page.until(() => page.all('.stash-files button[title="src"]').length, "tree restored after restart");
+        await page.until(() => page.all('.stash-files button[data-tooltip="src"]').length, "tree restored after restart");
         await page.click("Hide Diff");
         await select(other);
         await page.click("Stashes");
@@ -765,14 +771,14 @@ export const stashScenarios = [
       const app = await ctx.start(dir);
       await app.js(async (page) => {
         await page.click("Stashes");
-        const box = await page.until(() => document.querySelector('.stash-files button[title="module"]')?.parentElement.querySelector(".tick"), "gitlink");
+        const box = await page.until(() => document.querySelector('.stash-files button[data-tooltip="module"]')?.parentElement.querySelector(".tick"), "gitlink");
         if (!box.disabled) throw Error("Submodule can be selected");
         page.all(".stash-files .tick")[0].click();
         await page.click("Stash Actions");
         const menu = () => page.all('[role="menu"][aria-label="Stash Actions"]')[0];
         await page.until(() => menu() && page.words(menu()).includes("Apply 11 Selected Files"), "group skips submodule");
         const item = menu().querySelector('[role="menuitem"]');
-        item.dispatchEvent(new Event("pointerenter"));
+        item.dispatchEvent(new Event("pointerover"));
         await page.until(() => page.all('[role="tooltip"]').length, "action tooltip");
         const escape = () => item.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
         if (escape() || !menu() || page.all('[role="tooltip"]').length) throw Error("First Escape should only dismiss the tooltip");
@@ -809,7 +815,7 @@ export const stashScenarios = [
           document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
           await page.paint();
         };
-        const at = (title) => document.activeElement.title === title;
+        const at = (title) => document.activeElement.dataset.tooltip === title;
         last.focus();
         await key("ArrowUp");
         await page.until(() => at("src/f0301.txt"), "last of 301 files");
@@ -828,7 +834,7 @@ export const stashScenarios = [
         await page.until(() => !block.querySelector(".file[aria-current=true]") && last.matches("[aria-current=true]"), "stash overview");
         await key("Escape");
         await page.paint();
-        const restored = await page.until(() => block.querySelector('button[title="src/f1600.txt"][aria-current=true]'), "last stash file restored");
+        const restored = await page.until(() => block.querySelector('button[data-tooltip="src/f1600.txt"][aria-current=true]'), "last stash file restored");
         await page.paint();
         if (!restored.isConnected || document.activeElement !== field || list.querySelectorAll("[data-history-file-key]").length > 120)
           throw Error("Clearing the stash filter lost focus or disabled virtualization");
@@ -857,12 +863,12 @@ export const stashScenarios = [
         first.click();
         await page.paint();
         await page.until(() => {
-          const leaf = list.querySelector('button[title="src/f1600.txt"]');
+          const leaf = list.querySelector('button[data-tooltip="src/f1600.txt"]');
           return leaf && Math.abs(leaf.getBoundingClientRect().top - end) < 2;
         }, "anchored file after collapse above");
         first.click();
         await page.until(() => {
-          const leaf = list.querySelector('button[title="src/f1600.txt"]');
+          const leaf = list.querySelector('button[data-tooltip="src/f1600.txt"]');
           return first.getAttribute("aria-expanded") === "true" && leaf && Math.abs(leaf.getBoundingClientRect().top - end) < 2;
         }, "anchored file after expanding the list above");
         first.dispatchEvent(new KeyboardEvent("keydown", { key: " ", repeat: true, bubbles: true, cancelable: true }));

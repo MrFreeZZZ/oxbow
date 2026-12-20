@@ -1,7 +1,11 @@
+import type { CiTarget, CiSummary, CiPage, CiQuery, RunSummary, RunKey, RunDetail, CiWorkflow, CiJob, JobKey, Artifact, CiFileRef, LogCursor, LogChunk,
+  CiRef, WorkflowInput, CiOutcome, CiIntent } from "./ci/types";
+
 import type { PreviewChoice, PreviewSnapshot, ThemeSlot } from "./themePreview.svelte";
 import type { CandidatePackage, ImportKind, ImportSummary, ThemeListing, ThemeChange } from "./themeImport";
 import type { ThemeEntry, ThemeCatalog, ThemePayload } from "./themeCatalog";
 import type { WorkingFileStatus } from "./openFile";
+import type { TextOptions, TextRule } from "./textFilters";
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { expandHistory } from "./reads.ts";
 import type { MenuPart } from "./appMenu";
@@ -46,10 +50,16 @@ import type {
   CommitCheck,
   ConflictFile,
   ConflictSource,
+  ConflictRevision,
+  ConflictHistory,
+  ConflictDiff,
+  ConflictSide,
+  Resolution,
   MergeTool,
   DeletionCheck,
   FileAt,
   FileDiff,
+  Hunk,
   WireHistory,
   MergePreview,
   PatchPreview,
@@ -178,6 +188,30 @@ export const apiForSession = (repoSession: RepoSessionId) =>
   apiWithInvoke((command, args) => tauriInvoke(command, { ...args, repoSession }));
 
 const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknown>) => Promise<T>) => ({
+  ciTargets: () => invoke<CiTarget[]>("ci_targets"),
+  ciResolve: (target: CiTarget) => invoke<string>("ci_resolve", { target }),
+  ciRelated: (target: CiTarget, sha: string, review?: string) => invoke<RunSummary[]>("ci_related", { target, sha, review }),
+  ciSummary: (target: CiTarget) => invoke<CiSummary>("ci_summary", { target }),
+  ciRuns: (target: CiTarget, query: CiQuery = {}, cursor?: string | null, etag?: string) => invoke<CiPage<RunSummary>>("ci_runs", { target, query, cursor, etag }),
+  ciDetail: (key: RunKey, attempt?: number | null) => invoke<RunDetail>("ci_detail", { key, attempt }),
+  ciPreviousJobs: (key: RunKey) => invoke<CiJob[]>("ci_previous_jobs", { key }),
+  ciStageJobs: (key: RunKey) => invoke<CiJob[]>("ci_stage_jobs", { key }),
+  ciWorkflows: (target: CiTarget) => invoke<CiWorkflow[]>("ci_workflows", { target }),
+  ciRefs: (target: CiTarget) => invoke<CiRef[]>("ci_refs", { target }),
+  ciWorkflowInputs: (target: CiTarget, workflow: string, reference: CiRef) => invoke<WorkflowInput[]>("ci_workflow_inputs", {target,workflow,reference}),
+  ciExecute: (target: CiTarget, intent: CiIntent) => invoke<CiOutcome>("ci_execute", {target,intent}),
+  ciArtifacts: (key: RunKey, attempt?: number | null) => invoke<Artifact[]>("ci_artifacts", { key, attempt }),
+  saveCiFile: (source: CiFileRef) => invoke<boolean>("save_ci_file", { source }),
+  ciLog: (key: JobKey, cursor?: LogCursor) => new Promise<LogChunk>((resolve, reject) => {
+    const parts: string[] = [];
+    type Delivery = Omit<LogChunk,"text"> & {chunks: number};
+    let meta: Delivery | undefined;
+    const finish = () => {
+      if (meta && parts.length === meta.chunks) resolve({ ...meta, text: parts.join("") });
+    };
+    const onChunk = new Channel<string>(chunk => { parts.push(chunk); finish(); });
+    invoke<Delivery>("ci_log", { key, cursor, onChunk }).then(value => { meta = value; finish(); }, reject);
+  }),
   /** Only the custom image currently configured in settings.json; no arbitrary file access. */
   backgroundImageVersion: () => invoke<string>("background_image_version"),
   backgroundImage: () => invoke<ArrayBuffer | ArrayBufferView | number[]>("background_image").then((data) =>
@@ -264,15 +298,16 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   /** Which of `ids`, loaded commits the history could not tell, are unpushed: the next load
    *  marks them. Whether it found out anything. */
   settleUnpushed: (ids: string[], lane: string | null = null) => invoke<boolean>("settle_unpushed", { ids, lane }),
+  commitFileCounts: (ids: string[]) => invoke<(number | null)[]>("commit_file_counts", { ids }),
   /** `quick`: the files without their line counts, which needs no file read. A newer read in
    *  the same `lane` stops this one. */
   commitDetail: (id: string, quick = false, lane: string | null = null, countFrom = 0) => invoke<CommitDetail>("commit_detail", { id, quick, countFrom, lane }),
   /** `full`: past the line limit in Settings (Show Diff Anyway). */
-  commitDiff: (id: string, path: string | null, wholeFile: boolean, full = false, lane: string | null = null) =>
-    invoke<FileDiff[]>("commit_diff", { id, path, wholeFile, full, lane }),
+  commitDiff: (id: string, path: string | null, wholeFile: boolean, full = false, lane: string | null = null, ignoreWhitespace = false) =>
+    invoke<FileDiff[]>("commit_diff", { id, path, wholeFile, full, lane, ignoreWhitespace }),
   /** The diffs of the commit's files from the `from`th on, as many as fit `budget` lines. */
-  commitDiffPage: (id: string, from: number, budget: number, wholeFile: boolean, lane: string | null = null) =>
-    invoke<DiffPage>("commit_diff_page", { id, from, budget, wholeFile, lane }),
+  commitDiffPage: (id: string, from: number, budget: number, wholeFile: boolean, lane: string | null = null, ignoreWhitespace = false) =>
+    invoke<DiffPage>("commit_diff_page", { id, from, budget, wholeFile, lane, ignoreWhitespace }),
   /** Stop the reads running in these lanes: their answers are no longer wanted. */
   stopReads: (lanes: string[]) => invoke<void>("stop_reads", { lanes }),
   compare: (base: string, target: string, mode: CompareMode) => invoke<Comparison>("compare", { base, target, mode }),
@@ -280,11 +315,11 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   compareWithWorkingCopy: (commit: string, path: string) => invoke<Comparison>("compare_with_working_copy", { commit, path }),
   compareStashWithWorkingCopy: (index: number, id: string, path: string | null, lane: string | null = null) =>
     invoke<Comparison>("compare_stash_with_working_copy", { index, id, path, lane }),
-  compareDiff: (from: string, to: string, path: string | null, wholeFile: boolean, full = false, lane: string | null = null) =>
-    invoke<FileDiff[]>("compare_diff", { from, to, path, wholeFile, full, lane }),
+  compareDiff: (from: string, to: string, path: string | null, wholeFile: boolean, full = false, lane: string | null = null, ignoreWhitespace = false) =>
+    invoke<FileDiff[]>("compare_diff", { from, to, path, wholeFile, full, lane, ignoreWhitespace }),
   /** A page of a comparison's diffs, from the `start`th file until about `budget` lines. */
-  compareDiffPage: (from: string, to: string, start: number, budget: number, wholeFile: boolean, lane: string | null = null) =>
-    invoke<DiffPage>("compare_diff_page", { from, to, start, budget, wholeFile, lane }),
+  compareDiffPage: (from: string, to: string, start: number, budget: number, wholeFile: boolean, lane: string | null = null, ignoreWhitespace = false) =>
+    invoke<DiffPage>("compare_diff_page", { from, to, start, budget, wholeFile, lane, ignoreWhitespace }),
   /** A comparison's files with their line counts from the `countFrom`th on. */
   compareCounts: (from: string, to: string, countFrom: number, lane: string | null = null) =>
     invoke<FileChange[]>("compare_counts", { from, to, countFrom, lane }),
@@ -314,8 +349,8 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   /** What Local History couldn't write lately, while some of it waits; null when all was written. */
   localHistoryProblem: () => invoke<LocalHistoryProblem | null>("local_history_problem"),
   /** What version `id` of `path` changed since `base`, or with `againstDisk` how the file on disk differs from it. */
-  localVersionDiff: (path: string, id: string, base: string | null, againstDisk: boolean, wholeFile: boolean, full = false, lane: string | null = null) =>
-    invoke<FileDiff[]>("local_version_diff", { path, id, base, againstDisk, wholeFile, full, lane }),
+  localVersionDiff: (path: string, id: string, base: string | null, againstDisk: boolean, wholeFile: boolean, full = false, lane: string | null = null, ignoreWhitespace = false) =>
+    invoke<FileDiff[]>("local_version_diff", { path, id, base, againstDisk, wholeFile, full, lane, ignoreWhitespace }),
   saveLocalVersion: (id: string, to: string) => invoke<void>("save_local_version", { id, to }),
   filePickaxe: (path: string, text: string, matchCase: boolean, rev: string, lane: string | null = null) =>
     invoke<string[]>("file_pickaxe", { path, text, matchCase, rev, lane }),
@@ -345,6 +380,8 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
           ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
           : Uint8Array.from(data),
     ),
+  filteredDiff: (sources: Source[], filters: TextOptions, lane: string) => invoke<{ hunks: Hunk[]; total: number; unchanged: boolean }>("filtered_diff", { sources, filters, lane }),
+  previewFilter: (rule: TextRule, sample: string | null) => invoke<[string, string]>("preview_filter", { rule, sample }),
   /** Lines `start` to `start + count - 1` (from 1) of one side of a file diff, and how many it has. */
   sourceLines: (source: Source, start: number, count: number) => invoke<SourceLines>("source_lines", { source, start, count }),
   sourceTotals: (sources: Source[]) => invoke<(number | null)[]>("source_totals", { sources }),
@@ -358,7 +395,16 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   /** The commits Save as Patches writes, oldest first: those of `to` that `since` doesn't
    *  have, or the newest `count` up to `to`. */
   patchRange: (to: string, since: string | null, count: number) => invoke<CommitBrief[]>("patch_range", { to, since, count }),
+  stagedConflictText: (path: string) => invoke<string | null>("staged_conflict_text", { path }),
   conflictFile: (path: string) => invoke<ConflictFile>("conflict_file", { path }),
+  conflictRevisions: (path: string, stages: string) =>
+    invoke<(ConflictRevision | null)[]>("conflict_revisions", { path, stages }),
+  conflictReview: (path: string, stages: string, side: ConflictSide | null, picks: Resolution[], text: string | null) =>
+    invoke<ConflictDiff>("conflict_review", { path, stages, side, picks, text }),
+  conflictComparison: (path: string, stages: string, side: ConflictSide) =>
+    invoke<ConflictDiff>("conflict_comparison", { path, stages, side }),
+  conflictHistory: (path: string, rev: string, start: number, end: number, lane: string) =>
+    invoke<ConflictHistory>("conflict_history", { path, rev, start, end, lane }),
   conflictSyntax: (path: string, stages: string, wanted: [boolean, boolean, boolean]) =>
     invoke<(ConflictSource | null)[]>("conflict_syntax", { path, stages, wanted }),
   mergeTool: () => invoke<MergeTool | null>("merge_tool"),

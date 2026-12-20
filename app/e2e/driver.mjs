@@ -55,12 +55,12 @@ function pageHelpers() {
     },
     /** The visible button (or menu item, or link) whose own text or label is `label`. */
     button(label) {
-      const named = (el) => words(el) === label || words(el).replace(/\s+\d+$/, "") === label || el.getAttribute("aria-label") === label || el.title === label;
+      const named = (el) => words(el) === label || words(el).replace(/\s+\d+$/, "") === label || el.getAttribute("aria-label") === label || el.dataset.tooltip === label;
       return page.all("button, [role=menuitem], [role=button], a, [role=tab]").find(named);
     },
     async click(label) {
       const el = await page.until(() => page.button(label), `a button «${label}»`);
-      if (el.disabled) throw new Error(`«${label}» is disabled: ${el.title}`);
+      if (el.disabled) throw new Error(`«${label}» is disabled: ${el.dataset.tooltip}`);
       el.click();
       await page.paint();
     },

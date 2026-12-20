@@ -334,7 +334,7 @@
           {/if}
         </div>
       {:else if probe.state === "error"}
-        <div class="probe bad" title={probe.error}>
+        <div class="probe bad" data-tooltip={probe.error}>
           <LucideIcon name="triangle-alert" size={12} />
           <span class="clip">Can't reach it: {probe.error}</span>
         </div>
@@ -350,7 +350,7 @@
               <LucideIcon name="folder" size={16} color="var(--accent)" />
               <span class="match-place">
                 <strong>{match.name}</strong>
-                <span class="match-path mono" title={match.path}>{tilde(match.path, home)}</span>
+                <span class="match-path mono" data-tooltip={match.path}>{tilde(match.path, home)}</span>
               </span>
               {#if match.alreadyOpen}<span class="match-open">Already open</span>{/if}
               <button class="button small" aria-label={`Open Existing: ${match.path}`} onclick={() => openExisting(match)} disabled={!!opening}>Open Existing</button>
@@ -366,7 +366,7 @@
       <div class="row">
         <div class="field path">
           <LucideIcon name="folder" size={16} color="var(--accent)" />
-          <span class="parent" title={parent}>{tilde(parent, home)}{parent.endsWith("/") || parent.endsWith("\\") ? "" : "/"}</span>
+          <span class="parent" data-tooltip={parent}>{tilde(parent, home)}{parent.endsWith("/") || parent.endsWith("\\") ? "" : "/"}</span>
           <input
             class="name"
             value={name}
@@ -441,7 +441,7 @@
         <button class="button" onclick={() => api.stopAction()}>Cancel</button>
       {:else}
         <button class="button" onclick={close}>Cancel</button>
-        <button class="button primary" onclick={go} disabled={!!invalid || !!opening} title={invalid ?? undefined}>{phase === "failed" ? "Try Again" : "Clone"}</button>
+        <button class="button primary" onclick={go} disabled={!!invalid || !!opening} data-tooltip={invalid ?? undefined}>{phase === "failed" ? "Try Again" : "Clone"}</button>
       {/if}
     </div>
   </div>

@@ -1,21 +1,23 @@
 <script lang="ts">
+  import FileFilterIndicator from "./FileFilterIndicator.svelte";
   import Spinner from "./Spinner.svelte";
   import CompareSearch from "./CompareSearch.svelte";
   import LucideIcon from "./LucideIcon.svelte";
+  import { ReadLane } from "./reads";
   import { useRepoScope } from "./repoScope";
   import { withKeys } from "./keys";
   import { onMount, tick, untrack, type Snippet } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import type { History, HistoryRow, Label, RowLayout, Segment, WorktreeSummary } from "./types";
-  import { lane, plate, relativeTime, tint } from "./format";
+  import { HISTORY_DAY_HEIGHT, historyDayGroup, historyDayLayout, historyRowTime, isAutoTag, lane, plate, commitTimeTooltip, tint } from "./format";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { prefs } from "./prefs.svelte";
   import { split, type Found } from "./search.svelte";
   import { bisectPills, bisectRange, type BisectPill } from "./bisect";
-  import { GRAPH_FIRST_LANE_X, maxPassingColumn, segmentsAt } from "./graph";
+  import { GRAPH_FIRST_LANE_X, historyLabels, maxPassingColumn, segmentsAt, type HistoryLabel } from "./graph";
   import { historyIndexAt, historyPosition, historyRowTop, historyScrollTop, type HistoryPosition } from "./backStack";
   import { fileListDefaults } from "./fileListSettings";
-  import { HISTORY_FILE_ROW, historyFileGeometry, historyFileAt, historyFileTop, registerHistoryFiles, type HistoryFilesViewport } from "./historyFiles";
+  import { HISTORY_FILE_ROW, HISTORY_TITLE_GAP, historyTitleVisible, type HistoryFileTitle, historyFileGeometry, historyFileAt, historyFileTop, registerHistoryFiles, type HistoryFilesViewport } from "./historyFiles";
   import { fileFocusDirection, fileFocusOrigin, focusFileRow, focusHistoryFileEdge } from "./diffFileNavigation";
   import { keyFocus } from "./tabs";
 
@@ -26,11 +28,13 @@
 
   let {
     history,
+    headColor,
     selected,
     graphSelection,
     onSelect,
     onToggle,
     onOpenChanges,
+    onNewChangelist,
     expandedIds,
     filterTriggers,
     files,
@@ -47,14 +51,16 @@
     onScroll,
   }: {
     history: History;
+    headColor: number;
     selected: string | null;
     graphSelection: string | null;
     onSelect: (id: string) => void;
     onToggle: (id: string, select: boolean) => void;
     onOpenChanges: (id: string) => void;
+    onNewChangelist: () => void;
     filterTriggers?: ReadonlyMap<string, Snippet>;
     expandedIds?: ReadonlySet<string>;
-    files?: Snippet<[HistoryRow, HistoryFilesViewport]>;
+    files?: Snippet<[HistoryRow, HistoryFilesViewport, HistoryFileTitle]>;
     /** Entries of a commit's right-click menu; none, no menu. */
     menuFor: (row: HistoryRow, picked: HistoryRow | null) => MenuEntry[];
     linkFor: (id: string) => Promise<string | null>;
@@ -77,14 +83,15 @@
     onScroll?: (position: HistoryPosition | null) => void;
   } = $props();
 
-  // Geometry from the design: 44px two-line rows, lanes 15px apart, trunk lane centered 20px in.
-  // Compact rows (General → History rows) put everything on one 28px line.
+  // Geometry from the design: 48px two-line rows, lanes 18px apart, trunk lane centered 20px in.
+  // Compact rows (General → History rows) put everything on one 30px line.
   const compact = $derived(prefs.get("oxbow.history.rowStyle") === "compact");
+  const branchTip = $derived(history.head.branch ? history.head.commit : null);
   const diameter = $derived(compact ? 6 : 8);
-  const ROW = $derived(compact ? 28 : 44);
+  const ROW = $derived(compact ? 30 : 48);
   const PAD_TOP = $derived(outsideMatch ? 24 : 6);
   const PAD_LEFT = 6;
-  const LANE = 15;
+  const LANE = 18;
   const FLAT_LANE_X = 24;
   const OVERSCAN = 12;
 
@@ -237,8 +244,29 @@
     }).sort((a, b) => a.index - b.index);
   });
   export function hasOpenFiles() { return openRows.length > 0; }
+  let today = $state(historyDayGroup(Date.now() / 1000).key);
+  onMount(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    function scheduleDayChange() {
+      clearTimeout(timer);
+      const now = new Date();
+      today = historyDayGroup(now.getTime() / 1000).key;
+      const midnight = new Date(now).setHours(24, 0, 0, 0);
+      timer = setTimeout(scheduleDayChange, midnight - now.getTime());
+    }
+    scheduleDayChange();
+    window.addEventListener("focus", scheduleDayChange);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", scheduleDayChange);
+    };
+  });
+  const dayLayout = $derived(historyDayLayout(rows, !!outsideMatch, found?.mode === "author", today));
+  function dayInset(index: number) {
+    return dayLayout.headers.some(h => h.index <= index && index < h.end) ? HISTORY_DAY_HEIGHT : 0;
+  }
   const gaps = $derived(openRows.map(({ row, index }) => ({ index, height: heights.get(row.id) ?? 0 })));
-  const rowTop = (index: number) => historyRowTop(index, ROW, PAD_TOP, gaps);
+  const rowTop = (index: number) => historyRowTop(index, ROW, PAD_TOP, gaps, dayLayout.headers);
   const blockHeight = (id: string) => heights.get(id) ?? 0;
   const isExpanded = (id: string) => !!files && !!expandedIds?.has(id);
 
@@ -289,8 +317,9 @@
     const view: HistoryFilesViewport = {
       get node() { return viewport; },
       get top() { return scrollTop; },
+      get scrollPadding() { return HISTORY_FILE_ROW + HISTORY_TITLE_GAP + dayInset(indexOf.get(id) ?? -1); },
       get height() { return height; },
-      get layout() { return [rows.length, gaps, ROW, width]; },
+      get layout() { return [rows.length, gaps, dayLayout.headers.length, ROW, width]; },
       scrollTo(top) {
         if (!viewport) return;
         viewport.scrollTop = top;
@@ -321,7 +350,7 @@
     const key = position.inside?.key;
     const view = fileViews.get(position.id);
     const keyTop = key && view ? historyFileTop(view, key) : undefined;
-    const top = historyScrollTop(position, indexOf.get(position.id), ROW, PAD_TOP, gaps, keyTop);
+    const top = historyScrollTop(position, indexOf.get(position.id), ROW, PAD_TOP, gaps, keyTop, dayLayout.headers);
     if (top === null || !viewport) return false;
     viewport.scrollTop = top;
     return !position.inside || !isExpanded(position.id) ||
@@ -330,7 +359,7 @@
 
   // A refresh, density change, or filter keeps the visible row in place.
   $effect.pre(() => {
-    rows;
+    dayLayout;
     gaps;
     ROW;
     const revision = ++layoutRevision;
@@ -349,11 +378,46 @@
     layoutRevision++;
   }
 
-  const first = $derived(Math.max(0, historyIndexAt(scrollTop, ROW, PAD_TOP, gaps) - OVERSCAN));
-  const last = $derived(Math.min(rows.length, historyIndexAt(scrollTop + height, ROW, PAD_TOP, gaps) + 1 + OVERSCAN));
+  const first = $derived(Math.max(0, historyIndexAt(scrollTop, ROW, PAD_TOP, gaps, dayLayout.headers) - OVERSCAN));
+  const last = $derived(Math.min(rows.length, historyIndexAt(scrollTop + height, ROW, PAD_TOP, gaps, dayLayout.headers) + 1 + OVERSCAN));
+  // Keep the whole day containing the first virtual row, even when its first commit is offscreen.
+  const visibleDays = $derived.by(() => {
+    const { headers } = dayLayout;
+    const days = [];
+    for (let i = 0; i < headers.length && headers[i].index < last; i++) {
+      const next = headers[i + 1];
+      const { index, key, label, height, end: limit } = headers[i];
+      if (limit <= first) continue;
+      const start = rowTop(index) - height;
+      const end = rowTop(limit) - (next?.index === limit ? next.height : 0);
+      days.push({ key, label, start, end });
+    }
+    return days;
+  });
+  const fileCounts = new SvelteMap<string, number>();
+  const countLane = new ReadLane(() => scope.api.stopReads(["history-file-counts"]));
   const visible = $derived(rows.slice(first, last).map((row, k) => ({ row, index: first + k })));
 
   const x = (column: number) => GRAPH_FIRST_LANE_X + LANE * column;
+
+  $effect(() => {
+    if (compact || !scope.isActive() || !height) return;
+    const windowRows = visible;
+    // Skip transient windows during fast scrolling. Unknown counts can be retried after a fetch.
+    const timer = setTimeout(() => {
+      const ids = windowRows.filter(({ row }) => !row.worktree && !fileCounts.has(row.id)).map(({ row }) => row.id);
+      if (!ids.length) return;
+      void countLane.run(() => scope.api.commitFileCounts(ids), counts => {
+        counts.forEach((count, i) => {
+          if (count != null) fileCounts.set(ids[i], count);
+        });
+      }, () => {});
+    }, 60);
+    return () => {
+      clearTimeout(timer);
+      countLane.cancel();
+    };
+  });
 
   // The end of the list: older commits load as it comes into view, or a shallow clone says why
   // the history stops. Only Matches lists matches alone: the search bar loads theirs.
@@ -365,17 +429,6 @@
     if (scope.isActive() && loadingOlder && !paging && last >= rows.length - OVERSCAN) untrack(() => onMore?.());
   });
 
-  // Lines: 3px for the production branch, 2px for the others. Lanes sit on whole pixels, so a
-  // 2px line covers two pixels exactly; a 3px one would smear over four on a 1x screen and moves
-  // half a pixel there. On Retina 3px is six device pixels and needs no nudge.
-  let dpr = $state(window.devicePixelRatio || 1);
-  $effect(() => {
-    const media = matchMedia(`(resolution: ${dpr}dppx)`);
-    const changed = () => (dpr = window.devicePixelRatio || 1);
-    media.addEventListener("change", changed);
-    return () => media.removeEventListener("change", changed);
-  });
-  const nudge = $derived(Number.isInteger(dpr) && dpr % 2 === 1 ? 0.5 : 0);
   /** The production branch's name, local or on a remote. */
   const isProduction = (name: string) => !!history.trunk && (name === history.trunk || name.endsWith(`/${history.trunk}`));
   const y = (index: number) => rowTop(index) + ROW / 2;
@@ -403,15 +456,33 @@
     rows.slice(Math.max(0, first - 1), last).map((row, k) => ({ row, index: Math.max(0, first - 1) + k })),
   );
 
+  function isMilestone(row: HistoryRow): boolean {
+    return (
+      !!row.worktree ||
+      isExpanded(row.id) ||
+      row.labels.length > 0 ||
+      row.parents.length > 1 ||
+      row.graph.forkColors.length > 0 ||
+      row.unpushed ||
+      row.id === pickedCommit ||
+      row.id === focusedCommit ||
+      kin.marks.has(row.id) ||
+      pills.has(row.id) ||
+      (comparison?.row.id ?? pointed) === row.id ||
+      !!row.graph.cuts?.length
+    );
+  }
+
   function dotSpec(row: HistoryRow, index: number) {
     const g = row.graph;
     const isMerge = row.parents.length > 1 && !row.labels.some((label) => label.kind === "stash");
     const isFork = g.forkColors.length > 0;
     const ring = isMerge || isFork;
     const hollow = !!row.worktree || row.unpushed && !isMerge;
-    const r = diameter / 2;
+    const milestone = isMilestone(row);
+    const r = milestone ? diameter / 2 : (compact ? 2.4 : 2.75);
     const ringR = ring ? r + 3 : r;
-    const maskR = ring ? ringR + 1.5 : r + 2;
+    const maskR = milestone ? (ring ? ringR + 2 : r + 2) : 0;
     return {
       cx: x(columnOf(row)),
       cy: y(index),
@@ -437,10 +508,11 @@
   }
 
   function textStart(row: HistoryRow): number {
+    if (row.worktree) return fileGeometry(indexOf.get(row.id) ?? 0, row).inset + fileListDefaults.gap;
     if (only) return 30;
     const old = from?.rows.get(row.id)?.graph;
     const lanes = old ? mix(old.width, row.graph.width) : row.graph.width;
-    return GRAPH_FIRST_LANE_X - PAD_LEFT + LANE * lanes + 15;
+    return GRAPH_FIRST_LANE_X - PAD_LEFT + LANE * lanes + 13;
   }
 
   function fileGeometry(index: number, row: HistoryRow) {
@@ -471,7 +543,7 @@
     if (index === undefined || !viewport) return;
     cancelRestore();
     const top = rowTop(index);
-    if (top < viewport.scrollTop || top + ROW > viewport.scrollTop + viewport.clientHeight) {
+    if (top < viewport.scrollTop + dayInset(index) || top + ROW > viewport.scrollTop + viewport.clientHeight) {
       viewport.scrollTop = top - viewport.clientHeight / 2 + ROW / 2;
     }
     syncScroll();
@@ -496,9 +568,9 @@
     if (restore) return restore;
     if (!viewport) return null;
     const top = viewport.scrollTop;
-    const index = historyIndexAt(top, ROW, PAD_TOP, gaps);
+    const index = historyIndexAt(top, ROW, PAD_TOP, gaps, dayLayout.headers);
     const view = fileViews.get(rows[index]?.id);
-    return historyPosition(rows, top, ROW, PAD_TOP, gaps, view ? historyFileAt(view, top) : undefined);
+    return historyPosition(rows, top, ROW, PAD_TOP, gaps, view ? historyFileAt(view, top) : undefined, dayLayout.headers);
   }
 
   function syncScroll() {
@@ -548,7 +620,7 @@
     const origin = active === graph ? rowTop(commit ?? 0)
       : (active?.getBoundingClientRect().top ?? top) - top + viewport.scrollTop;
     const target = Math.max(0, Math.min(rowTop(rows.length) - 1, origin + page * height));
-    const index = historyIndexAt(target, ROW, PAD_TOP, gaps);
+    const index = historyIndexAt(target, ROW, PAD_TOP, gaps, dayLayout.headers);
     const id = rows[index]?.id;
     const block = fileBlocks.get(id);
     const view = fileViews.get(id);
@@ -609,15 +681,25 @@
     const target = event.target;
     const tab = (event.key === "Tab" || event.code === "Tab") && !event.altKey && !event.ctrlKey && !event.metaKey;
     if (target instanceof HTMLButtonElement) {
-      if (target.matches(".open-changes") && tab && event.shiftKey) {
+      if (!tab) return;
+      const row = target.closest(".row");
+      if (target.matches(".new-list") && !event.shiftKey) {
+        const open = row?.querySelector<HTMLButtonElement>(".open-changes");
+        if (open) {
+          event.preventDefault();
+          keyFocus(open, true);
+        }
+      } else if (event.shiftKey && target.matches(".open-changes, .new-list")) {
         event.preventDefault();
-        graph?.focus({ preventScroll: true });
+        const add = target.matches(".open-changes") && row?.querySelector<HTMLButtonElement>(".new-list");
+        if (add) keyFocus(add, true);
+        else graph?.focus({ preventScroll: true });
       }
       return;
     }
     cancelRestore();
     if (tab && !event.shiftKey && focusedIndex !== undefined) {
-      const action = document.getElementById(`${rowId}-history-option-${focusedIndex}`)?.querySelector<HTMLButtonElement>(".open-changes");
+      const action = document.getElementById(`${rowId}-history-option-${focusedIndex}`)?.querySelector<HTMLButtonElement>(".new-list, .open-changes");
       if (action) {
         keyFocus(action, true);
         if (document.activeElement === action) event.preventDefault();
@@ -661,10 +743,6 @@
       else if (event.key === "Enter") onSelect(id);
     }
   }
-  // A local branch and its copy on a remote at the same commit share one capsule, with a cloud.
-  const hasLocal = (row: HistoryRow, name: string) => row.labels.some((l) => l.kind === "local" && l.name === name);
-  /** The remote branch at the same commit as the local branch `name`, as origin/x for x. */
-  const remoteTwin = (row: HistoryRow, name: string) => row.labels.find((l) => l.kind === "remote" && l.name.slice(l.name.indexOf("/") + 1) === name)?.name ?? null;
 
   // Capsules that don't fit beside the author and time fold into a "+N" chip, instead of being
   // cut down to a letter or two. Widths come from the text in the app's own font, so no row is
@@ -701,11 +779,18 @@
     }
     return w;
   }
+  const META_SIZE = 12; // Match --text-small when measuring labels, author, count and time.
   const PILL_GAP = 5;
-  /** A capsule's width: its text, padding, border, and an icon or dot for some. */
-  const pillWidth = (text: string, weight: number, extra = 0) => Math.min(190, Math.ceil(textWidth(text, weight)) + 16 + extra);
+  const TAG_ICON_WIDTH = 22; // 10px icon, 5px padding and a 1px border on each side.
+  let hoveredRow = $state<string | null>(null);
+  let focusedAction = $state<string | null>(null);
+  /** A capsule's width: its text, padding, border, and any icon. */
+  const pillWidth = (text: string, weight: number, extra = 0, max = 190) => Math.min(max, Math.ceil(textWidth(text, weight)) + 14 + extra);
   /** Narrower than this, a cut capsule says too little to be worth showing. */
   const CUT_MIN = 64;
+  const BRANCH_INSET = 29; // 12px icon, 3px gap and 14px padding with borders.
+  const PAIR_RESERVE = 174; // Let a long author name give way to a short pair of branch names.
+  const branchWidth = (name: string) => Math.ceil(textWidth(name, 400, META_SIZE)) + BRANCH_INSET;
 
   /** Which capsule shows first: the checked-out branch, then the production branch, then the
    *  rest as git lists them. */
@@ -713,50 +798,140 @@
 
   /** The labels a row shows as capsules, in order, and those folded into "+N". HEAD and the
    *  bisect marks always show; the rest give way from the end. */
-  function fitLabels(row: HistoryRow, pill: BisectPill | undefined): { shown: Label[]; folded: Label[]; last: Label | null } {
-    const own = row.labels
-      .filter((l) => !(l.kind === "remote" && hasLocal(row, l.name.slice(l.name.indexOf("/") + 1))))
-      .map((l, i) => ({ l, i }))
-      .sort((a, b) => rank(a.l) - rank(b.l) || a.i - b.i)
-      .map(({ l }) => l);
+  function fitLabels(row: HistoryRow, pill: BisectPill | undefined, note: string | null): {
+    shown: HistoryLabel[];
+    folded: string[];
+    branchCount?: boolean;
+    foldedPair?: HistoryLabel;
+    last: HistoryLabel | null;
+    authorLimit?: number;
+    icons?: Set<Label>;
+  } {
+    const own = historyLabels(row.labels, history.remotes).slice().sort((a, b) => rank(a) - rank(b));
     const foldable = own.filter((l) => l.kind !== "head");
     if (!width || !foldable.length) return { shown: own, folded: [], last: own.at(-1) ?? null };
+    // Only the branch counter includes an icon. Mixed overflow keeps the plain +N.
+    const isBranch = (l: Label) => l.kind === "local" || l.kind === "remote";
+    const moreWidth = (n: number, branches: boolean) => !n ? 0
+      : Math.ceil(textWidth("+" + n, branches ? 500 : 400, META_SIZE)) + (branches ? 22 : 14) + PILL_GAP;
+    const first = foldable[0];
+    const pair = first.pairedRemote;
+    let nonBranches = foldable.filter((l) => !isBranch(l)).length;
+    const labelCount = row.labels.filter((l) => l.kind !== "head").length;
     const content = width - 12 - textStart(row) - 12;
     let room = content;
-    if (compact) room -= 10 + Math.min(Math.ceil(textWidth(row.summary, 500, 13)), content * 0.55);
-    const byline = row.worktree ? worktreeLine(row.worktree) : `${row.authorName} · ${relativeTime(row.time)}`;
-    room -= Math.ceil(textWidth(byline, 400));
+    let authorLimit: number | undefined;
+    const timeText = row.worktree ? "" : historyRowTime(row.time);
+    if (compact) {
+      const compactMetaMax = Math.floor(pair ? Math.min(content * 0.72, 370) : content * 0.56);
+      const timeReserve = row.worktree ? 0 : Math.ceil(textWidth(timeText, 400, META_SIZE)) + 12;
+      const authorOrWt = row.worktree ? worktreeLine(row.worktree) : row.authorName;
+      room = Math.max(0, compactMetaMax - timeReserve - Math.min(72, Math.ceil(textWidth(authorOrWt, 400, row.worktree ? 11 : META_SIZE))) - 10);
+    } else if (row.worktree) {
+      room -= Math.ceil(textWidth(worktreeLine(row.worktree), 400));
+    } else {
+      // The filter button only takes space from the title.
+      const count = fileCounts.get(row.id);
+      const timeWidth = Math.ceil(textWidth(timeText, 400, META_SIZE));
+      const countWidth = count === undefined ? 0 : Math.ceil(textWidth("0".repeat(String(count).length), 400, META_SIZE)) + 15;
+      room -= Math.max(timeWidth, countWidth) + 10;
+    }
     if (pill && pill !== "testing") room -= pillWidth(PILL[pill], 600) + PILL_GAP;
     const mark = kin.marks.get(row.id);
     if (mark) room -= pillWidth(`↑ ${mark}`, 600) + PILL_GAP;
     for (const l of own) if (l.kind === "head") room -= pillWidth(pill === "testing" ? PILL.testing : "HEAD", 600) + PILL_GAP;
+    if (!compact && !row.worktree) {
+      // Keep the author readable while leaving room for a useful label and any overflow count.
+      const rest = labelCount - (pair ? 2 : 1);
+      const reserve = pair ? Math.min(PAIR_RESERVE, branchWidth(first.name) + PILL_GAP + branchWidth(pair)) : CUT_MIN;
+      authorLimit = Math.max(72, room - reserve - PILL_GAP - moreWidth(rest, nonBranches === 0));
+      room -= Math.min(Math.ceil(textWidth(row.authorName, 400, META_SIZE)), authorLimit);
+    }
     const shown = new Set(own.filter((l) => l.kind === "head"));
+    // Reserve the search match, its 10px icon and both gaps before showing a tag name.
+    // A long match can still shrink to leave room for the tag icon.
+    const noteWidth = note ? Math.ceil(textWidth(note, 400)) + 10 + 3 + PILL_GAP : 0;
+    let icons: Set<Label> | undefined;
+    let foldedPair: HistoryLabel | undefined;
     let used = 0;
-    for (let i = 0; i < foldable.length; i++) {
-      const l = foldable[i];
-      const twin = l.kind === "local" && !!remoteTwin(row, l.name);
-      const extra = twin || l.kind === "tag" || l.kind === "stash" || l.kind === "remote" ? 13 : l.head ? 9 : 0;
-      const w = pillWidth(l.name, l.head ? 600 : l.color === 0 ? 700 : 500, extra) + PILL_GAP;
-      const rest = foldable.length - i - 1;
-      const chip = rest ? pillWidth(`+${rest}`, 600) + PILL_GAP : 0;
+    let rest = labelCount;
+    const limited = compact || row.worktree;
+    const action = compact && (hoveredRow === row.id || focusedAction === row.id);
+    const actionSpace = action ? Math.ceil(26 * (pair ? 0.72 : 0.56)) : 0;
+    for (const l of foldable) {
+      const cap = !limited ? Infinity : l.kind === "tag" ? (isAutoTag(l.name) ? 108 : 124) : 190;
+      const nameWidth = Math.ceil(textWidth(l.name, 400, META_SIZE));
+      const branch = isBranch(l);
+      const inset = branch ? BRANCH_INSET : l.kind === "tag" && !limited ? TAG_ICON_WIDTH + 3 : 27;
+      const localWidth = Math.min(cap, nameWidth + inset);
+      const pairedWidth = l.pairedRemote ? PILL_GAP + branchWidth(l.pairedRemote) : 0;
+      const w = PILL_GAP + localWidth + pairedWidth;
+      rest -= l.pairedRemote ? 2 : 1;
+      if (!branch) nonBranches--;
+      const chip = moreWidth(rest, nonBranches === 0);
+      const available = room - used - chip - PILL_GAP - actionSpace;
+      const remoteWidth = l.pairedRemote ? pairedWidth - PILL_GAP : l.kind === "remote" ? nameWidth + inset : 0;
+      // A remote name is either complete or listed in the counter's tooltip.
+      if (remoteWidth && (remoteWidth > cap || localWidth + pairedWidth + noteWidth > available)) {
+        const remaining = room - used - noteWidth - actionSpace - moreWidth(rest + 1, nonBranches === 0);
+        if (l.pairedRemote && (l === first || remaining >= CUT_MIN + PILL_GAP)) {
+          shown.add(l);
+          foldedPair = l;
+        }
+        break;
+      }
+      if (l.kind === "tag" && !isExpanded(row.id)) {
+        const full = nameWidth + TAG_ICON_WIDTH + 3;
+        if (full + noteWidth > available || (compact && full > cap)) {
+          if (available < TAG_ICON_WIDTH) break;
+          (icons ??= new Set()).add(l);
+          shown.add(l);
+          // Keep the remaining labels in +N when this was the last visible capsule.
+          if (used + w + chip > room) break;
+          used += TAG_ICON_WIDTH + PILL_GAP;
+          continue;
+        }
+      }
       if (used + w + chip <= room) {
         shown.add(l);
         used += w;
         continue;
       }
-      // The first capsule that doesn't fit whole is cut with an ellipsis, if enough of it shows.
-      const chipAfter = rest ? chip : 0;
-      if (room - used - chipAfter - PILL_GAP >= CUT_MIN) shown.add(l);
+      if (room - used - chip - PILL_GAP >= CUT_MIN) shown.add(l);
       break;
     }
     const list = own.filter((l) => shown.has(l));
-    return { shown: list, folded: foldable.filter((l) => !shown.has(l)), last: list.at(-1) ?? null };
+    const hidden = foldable.filter((l) => !shown.has(l));
+    const folded = hidden.flatMap((l) => l.pairedRemote ? [l.name, l.pairedRemote] : [l.name]);
+    if (foldedPair?.pairedRemote) folded.unshift(foldedPair.pairedRemote);
+    const branchCount = hidden.every(isBranch);
+    if (folded.length === labelCount) authorLimit = undefined;
+    return { shown: list, folded, branchCount, foldedPair, last: list.at(-1) ?? null, authorLimit, icons };
   }
 </script>
 
-<div class="wrap">
+{#snippet newList(pinned = false)}
+  <button type="button" class="button icon-only small new-list" tabindex={pinned ? 0 : -1}
+    aria-label="New Changelist…" data-tooltip="New Changelist: a named group of unstaged changes, committed on its own"
+    onclick={(event) => {
+      event.stopPropagation();
+      onNewChangelist();
+    }}>
+    <LucideIcon name="list-plus" size={13} />
+  </button>
+{/snippet}
+
+<div class="wrap" style:--title-gap={`${HISTORY_TITLE_GAP}px`} style:--day-height={`${HISTORY_DAY_HEIGHT}px`}>
+  <!-- The native scrollbar clips the sticky rows. Continue their backgrounds under its transparent track. -->
+  <div class="day-gutter" style:left="{width}px" aria-hidden="true">
+    {#each visibleDays as { key, start, end } (key)}
+      {@const top = Math.min(Math.max(start, scrollTop), end - HISTORY_DAY_HEIGHT)}
+      <div style:top="{top - scrollTop}px"></div>
+    {/each}
+  </div>
   <div
     class="viewport thin-scroll"
+    class:has-day={visibleDays.some(day => day.start <= scrollTop && scrollTop < day.end)}
     inert={!!comparison}
     role="region" aria-label="History graph and files"
     bind:this={viewport}
@@ -769,8 +944,18 @@
     <div class="canvas" style:height="{rowTop(rows.length) + PAD_TOP + FOOT}px">
       {#if outsideMatch}
         <div class="outside-match" id={`${rowId}-outside-match`}>{outsideMatch.worktree ? "Working copy" : "Selected outside search"}</div>
-        <div class="outside-match-end" style:top="{rowTop(1)}px"></div>
+        <div class="outside-match-end" style:top="{rowTop(0) + ROW + blockHeight(rows[0].id)}px"></div>
       {/if}
+      {#each visibleDays as { key, start, end, label } (key)}
+        <div class="day-run" style:top="{start}px" style:height="{end - start}px">
+          <div class="day-divider" class:pinned={scrollTop > start}>
+            <span class="day-label">
+              {label}
+              <LucideIcon name="calendar" size={14} color={lane(headColor)} />
+            </span>
+          </div>
+        </div>
+      {/each}
       {#each openRows as { row, index } (row.id)}
         {@const capTop = rowTop(index) + 1}
         {@const capHeight = Math.max(ROW - 2, ROW / 2 + blockHeight(row.id) - 1)}
@@ -789,13 +974,16 @@
         aria-activedescendant={focusedIndex !== undefined && focusedIndex >= first && focusedIndex < last ? `${rowId}-history-option-${focusedIndex}` : undefined}>
         <LucideIcon name="file-diff" symbolId={openChangesIcon} />
         {#each visible as { row, index } (row.id)}
+          {@const count = compact || row.worktree ? undefined : fileCounts.get(row.id)}
           {@const picked = row.id === pickedCommit}
           {@const expanded = isExpanded(row.id)}
           {@const pill = pills.get(row.id)}
-          {@const fit = fitLabels(row, pill)}
+          {@const note = row.worktree ? null : foundNote(row)}
+          {@const fit = fitLabels(row, pill, note)}
           <div
             class="row"
             class:compact
+            class:two-lines={!compact && !row.worktree}
             class:worktree={!!row.worktree}
             class:expanded-head={expanded}
             class:faded={faded(row)}
@@ -804,6 +992,7 @@
             class:keyboard-current={row.id === focusedCommit}
             class:menu-open={menu?.id === row.id}
             role="treeitem"
+            data-tooltip={compact && !row.worktree ? commitTimeTooltip(row.time) : undefined}
             id={`${rowId}-history-option-${index}`}
             aria-selected={picked}
             aria-describedby={row.id === outsideMatch?.id ? `${rowId}-outside-match` : undefined}
@@ -815,6 +1004,10 @@
             class:picked
             style:--flash={tint(row.graph.color, "head")}
             style:--ring={lane(row.graph.color)}
+            onmouseenter={() => hoveredRow = row.id}
+            onmouseleave={() => hoveredRow = null}
+            onfocusin={() => focusedAction = row.id}
+            onfocusout={() => focusedAction = null}
             onclick={() => {
               keyboardCommit = row.id;
               graph?.focus({ preventScroll: true });
@@ -825,25 +1018,32 @@
             onkeydown={() => {}}
           >
             <span class="top-line">
-              <span class="summary" class:selected={picked}>
+              {#if row.parents.length > 1 && !row.worktree && !row.labels.some((l) => l.kind === "stash")}
+                <span class="merge-icon" aria-hidden="true" data-tooltip="Merge commit">
+                  <LucideIcon name="git-merge" size={12} />
+                </span>
+              {/if}
+              <span class="summary" class:branch-tip={row.id === branchTip} class:selected={picked}>
                 {#if found?.mode === "message"}
                   {#each split(row.summary, found.text) as piece, k (k)}{#if piece.hit}<mark>{piece.text}</mark>{:else}{piece.text}{/if}{/each}
                 {:else}
                   {row.summary}
                 {/if}
               </span>
+              {#if row.worktree}{@render newList()}{/if}
             </span>
-            <span class="meta">
+            <span class="meta" class:auto-fit={!compact && !row.worktree}>
               {#if pill && pill !== "testing"}
                 <span class="pill bisect {pill}">{pill === "found" && history.bisect?.termBad !== "bad" ? `first ${history.bisect?.termBad} commit` : PILL[pill]}</span>
               {/if}
-              <!-- origin/x at the same commit as x rides on x's capsule; the ones with no room are in "+N". -->
               {#each fit.shown as label (label.kind + label.name)}
-                {@const twin = label.kind === "local" ? remoteTwin(row, label.name) : null}
                 {#if label.kind === "tag"}
-                  <span class="pill tag" style:flex-shrink={label === fit.last ? 1 : 0} class:local={history.localTags.includes(label.name)} title={history.localTags.includes(label.name) ? `Not on ${history.defaultRemote} yet` : undefined}>
+                  {@const iconOnly = fit.icons?.has(label)}
+                  <span class="pill tag" class:icon-only={iconOnly} class:auto-tag={isAutoTag(label.name)}
+                    aria-label={iconOnly ? label.name : undefined} style:flex-shrink={!iconOnly && label === fit.last ? 1 : 0}
+                    class:local={history.localTags.includes(label.name)} data-tooltip={history.localTags.includes(label.name) ? `${label.name} — Not on ${history.defaultRemote} yet` : label.name}>
                     <LucideIcon name="tag" size={10} />
-                    <span class="pill-text">{label.name}</span>
+                    {#if !iconOnly}<span class="pill-text">{label.name}</span>{/if}
                   </span>
                 {:else if label.kind === "stash"}
                   <span class="pill stash" style:flex-shrink={label === fit.last ? 1 : 0} style:color={plate(label.color)} style:--pill-lane={lane(label.color)}>
@@ -851,25 +1051,33 @@
                     <span class="pill-text">{label.name}</span>
                   </span>
                 {:else if label.kind === "head" && pill === "testing"}
-                  <span class="pill head testing" title="The commit under test"><span class="pill-text">{PILL.testing}</span></span>
+                  <span class="pill head testing" data-tooltip="The commit under test"><span class="pill-text">{PILL.testing}</span></span>
                 {:else if label.kind === "head"}
                   <span class="pill head" style:color={plate(label.color)} style:--pill-lane={lane(label.color)}><span class="pill-text">HEAD</span></span>
-                {:else if label.kind === "remote"}
-                  <span class="pill remote" class:production={label.color === 0 && isProduction(label.name)} style:flex-shrink={label === fit.last ? 1 : 0} style:color={plate(label.color)} style:--pill-lane={lane(label.color)} title={label.name}>
-                    <LucideIcon name="cloud" size={10} />
-                    <span class="pill-text">{label.name}</span>
-                  </span>
                 {:else}
-                  <!-- Only the last capsule gives way, with an ellipsis; the others show whole. -->
-                  <span class="pill local" class:head={label.head} class:twin class:production={label.color === 0 && isProduction(label.name)} style:flex-shrink={label === fit.last ? 1 : 0} style:color={plate(label.color)} style:--pill-lane={lane(label.color)} title={twin ? `${label.name}, same as ${twin}` : label.name}>
-                    {#if label.head && !twin}<span class="head-dot" style:background={lane(label.color)}></span>{/if}
-                    {#if twin}<LucideIcon name="cloud" size={10} />{/if}
-                    <span class="pill-text">{label.name}</span>
+                  {@const remote = label.kind === "remote" ? label.name : label.pairedRemote}
+                  {@const foldRemote = label === fit.foldedPair}
+                  <span class="branch-group" class:paired={!!label.pairedRemote} style:flex-shrink={remote && !foldRemote ? 0 : label === fit.last ? 1 : 0}
+                    style:color={plate(label.color)} style:--pill-lane={lane(label.color)}>
+                    {#if label.kind === "local"}
+                      <span class="pill local" class:head={label.head} data-tooltip={`Local: ${label.name}`}>
+                        <LucideIcon name="git-branch" size={12} />
+                        <span class="pill-text">{label.name}</span>
+                      </span>
+                    {/if}
+                    {#if remote && !foldRemote}
+                      <span class="pill remote" data-tooltip={`Remote: ${remote}`}>
+                        <LucideIcon name="cloud" size={12} />
+                        <span class="pill-text">{remote}</span>
+                      </span>
+                    {/if}
                   </span>
                 {/if}
               {/each}
               {#if fit.folded.length}
-                <span class="pill more" title={fit.folded.map((l) => l.name).join("\n")}>+{fit.folded.length}</span>
+                <span class="pill more" class:branch-count={fit.branchCount} data-tooltip={fit.folded.join("\n")} aria-label={fit.folded.join(", ")}>
+                  {#if fit.branchCount}<LucideIcon name="git-branch" size={12} />{/if}+{fit.folded.length}
+                </span>
               {/if}
               {#if row.worktree}
                 {#if row.worktree.unknown}
@@ -883,19 +1091,16 @@
                   </span>
                 {/if}
               {:else}
-                <span class="byline">
-                  {#if kin.marks.has(row.id)}<span class="kin" style:--kin={lane(kin.color)} style:color={plate(kin.color)} title="The selected commit was made on this one">↑ {kin.marks.get(row.id)}</span>{/if}
-                  <span class="author">
+                <span class="byline" class:reserved={fit.authorLimit !== undefined} class:repeat-author={dayLayout.sameAuthorAsPrev[index]}>
+                  {#if kin.marks.has(row.id)}<span class="kin" style:--kin={lane(kin.color)} style:color={plate(kin.color)} data-tooltip="The selected commit was made on this one">↑ {kin.marks.get(row.id)}</span>{/if}
+                  <span class="author" style:max-width={fit.authorLimit === undefined ? undefined : `${fit.authorLimit}px`}>
                     {#if found?.mode === "author"}
                       {#each split(row.authorName, found.text) as piece, k (k)}{#if piece.hit}<mark>{piece.text}</mark>{:else}{piece.text}{/if}{/each}
                     {:else}
                       {row.authorName}
                     {/if}
                   </span>
-                  <span class="dot-sep">·</span>
-                  <span class="time">{relativeTime(row.time)}</span>
                 </span>
-                {@const note = foundNote(row)}
                 {#if note}
                   <span class="found-note">
                     <LucideIcon name="search" size={10} />
@@ -904,9 +1109,22 @@
                 {/if}
               {/if}
             </span>
+            {#if count !== undefined}
+              {@const description = count === 1 ? "1 changed file" : `${count} changed files`}
+              <span class="file-count" role="img" data-tooltip={description} aria-label={description}>
+                {count}<LucideIcon name="file" size={12} />
+              </span>
+            {/if}
+            {#if !row.worktree}
+              {#if compact}
+                <span class="time-col compact-time">{historyRowTime(row.time)}</span>
+              {:else}
+                <span class="time-col meta-time" data-tooltip={commitTimeTooltip(row.time)}>{historyRowTime(row.time)}</span>
+              {/if}
+            {/if}
             {#if expanded}{@render filterTriggers?.get(row.id)?.()}{/if}
             <button type="button" class="open-changes bar-button" tabindex="-1"
-              aria-label="Open Changes" title="Open Changes"
+              aria-label="Open Changes" data-tooltip="Open Changes"
               onclick={(event) => {
                 event.stopPropagation();
                 onOpenChanges(row.id);
@@ -924,6 +1142,7 @@
         {#each openRows as { row, index } (row.id)}
           {@const top = rowTop(index) + ROW}
           {@const gap = ROW / 2}
+          {@const inset = dayInset(index)}
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions (handles keys bubbling from file row buttons) -->
           <div
             id={`${rowId}-files-${row.id}`}
@@ -936,29 +1155,40 @@
             aria-label={`Files in ${row.summary}`}
             onkeydown={(event) => onFileKey(event, row.id)}
             style:top={`${top}px`}
+            style:--day-inset="{inset}px"
             style:--file-list-inset={`${fileGeometry(index, row).inset}px`}
             style:--file-list-gap={`${gap + fileListDefaults.bottomGap}px`}
             style:--file-list-lane={lane(row.graph.color)}
             bind:offsetHeight={null, (size) => { if (typeof size === "number" && heights.get(row.id) !== size) heights.set(row.id, size); }}
           >
-            {@render files(row, fileView(row.id))}
-            {#if scrollTop >= top && scrollTop < top + blockHeight(row.id) - gap}
-              <div class="file-list-keep-title">
-                <button
-                  type="button"
-                  class="file-list-title background-sticky"
-                  aria-label={`Scroll to start of files in ${row.summary}`}
-                  onclick={() => {
-                    cancelRestore();
-                    focus();
-                    fileView(row.id).scrollTo(rowTop(index));
-                  }}
-                >
-                  <span class="sticky-dot" style:background={lane(row.graph.color)}></span>
-                  <span class="sticky-text">{row.summary}</span>
-                </button>
-              </div>
-            {/if}
+            {#snippet title(count: number)}
+              {#if historyTitleVisible(top, top + blockHeight(row.id) - gap, scrollTop + inset)}
+                <div class="file-list-keep-title">
+                  <div class="pin-surface background-sticky">
+                    <div class="pin-cap">
+                      <div class="pin-bar file-filter-active">
+                        <button
+                          type="button"
+                          class="file-list-title"
+                          aria-label={`Scroll to start of files in ${row.summary}`}
+                          onclick={() => {
+                            cancelRestore();
+                            focus();
+                            fileView(row.id).scrollTo(rowTop(index) - inset);
+                          }}
+                        >
+                          <span class="sticky-dot" style:background={lane(row.graph.color)}></span>
+                          <span class="sticky-text" class:branch-tip={row.id === branchTip}>{row.summary}</span>
+                        </button>
+                        {#if row.worktree}{@render newList(true)}{/if}
+                        {#if count}<FileFilterIndicator {count} />{/if}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              {/if}
+            {/snippet}
+            {@render files(row, fileView(row.id), title)}
           </div>
         {/each}
       {/if}
@@ -991,9 +1221,11 @@
             <rect width="100%" height="100%" fill="white" />
             {#each visible as { row, index } (row.id)}
               {@const d = dotSpec(row, index)}
-              <circle cx={d.cx} cy={d.cy} r={d.maskR} fill="black" />
+              {#if d.maskR > 0}
+                <circle cx={d.cx} cy={d.cy} r={d.maskR} fill="black" />
+              {/if}
               {#if isExpanded(row.id)}
-                <circle cx={d.cx} cy={outgoingY(index)} r={d.maskR} fill="black" />
+                <circle cx={d.cx} cy={outgoingY(index)} r={d.maskR || d.r + 2} fill="black" />
               {/if}
             {/each}
           </mask>
@@ -1022,15 +1254,13 @@
             {#each segmentsOf(row, index) as seg, k (k)}
               {#if isExpanded(row.id) && seg.from !== columnOf(row)}
                 <path d={`M${x(seg.from)} ${y(index)}v${blockHeight(row.id)}`} stroke={lane(seg.color)}
-                  stroke-width={seg.thick ? 3 : 2}
-                  transform={seg.thick && nudge ? `translate(${nudge} 0)` : undefined}
+                  stroke-width={seg.thick ? 2.5 : 1.75}
                   stroke-dasharray={seg.dashed ? "2 5" : undefined} opacity={seg.opacity} fill="none" />
               {/if}
               <path
                 d={segmentPath(index, seg.from, seg.to)}
                 stroke={lane(seg.color)}
-                stroke-width={seg.thick ? 3 : 2}
-                transform={seg.thick && nudge ? `translate(${nudge} 0)` : undefined}
+                stroke-width={seg.thick ? 2.5 : 1.75}
                 opacity={seg.opacity}
                 stroke-dasharray={seg.dashed ? "2 5" : undefined}
                 stroke-linecap="round"
@@ -1039,7 +1269,7 @@
             {/each}
             <!-- Where the line goes is hidden: it stops, and three dots say it goes on. -->
             {#each row.graph.cuts ?? [] as cut, k (k)}
-              <path d={cutPath(index, cut.from, cut.to)} stroke={lane(cut.color)} stroke-width="2" stroke-dasharray={cut.dashed ? "2 5" : undefined} stroke-linecap="round" fill="none" />
+              <path d={cutPath(index, cut.from, cut.to)} stroke={lane(cut.color)} stroke-width="1.75" stroke-dasharray={cut.dashed ? "2 5" : undefined} stroke-linecap="round" fill="none" />
               {#each [0, 1, 2] as d (d)}
                 <circle cx={x(cut.to)} cy={outgoingY(index) + ROW * 0.36 + 4.5 + d * 4} r="1.3" fill={lane(cut.color)} opacity={1 - d * 0.25} />
               {/each}
@@ -1135,7 +1365,7 @@
   {/if}
 
   {#if scrollTop > ROW * 3}
-    <button class="top" onclick={toTop} aria-label="Go to the newest commit" title={withKeys("Go to the Newest Commit", "Home")}>
+    <button class="top" onclick={toTop} aria-label="Go to the newest commit" data-tooltip={withKeys("Go to the Newest Commit", "Home")}>
       <LucideIcon name="arrow-up" size={16} />
     </button>
   {/if}
@@ -1155,38 +1385,74 @@
   .inline-files {
     position: absolute;
     inset-inline: 6px;
-    z-index: 2;
+    z-index: 4; /* Cover graph lanes with the full-width pinned title. */
+    --pin-fill: var(--history-cap-fill);
+    --pin-border: var(--history-cap-border);
+  }
+  .inline-files.active {
+    --pin-fill: var(--history-cap-active-fill);
+    --pin-border: var(--history-cap-active-border);
+  }
+  .inline-files:has(:global([role="menu"])) {
+    z-index: 7;
+  }
+  .inline-files:has(.file-list-title) :global(.tools:not(:has([role="menu"]))) {
+    visibility: hidden;
   }
   .file-list-keep-title {
     position: absolute;
-    inset: 0 var(--fl-right-inset) calc(var(--file-list-gap) + var(--fl-gap)) var(--file-list-inset);
+    inset: calc(var(--fl-filter-padding-top) - var(--title-gap)) 0 calc(var(--file-list-gap) + var(--fl-gap));
     z-index: 4;
     pointer-events: none;
   }
-  .file-list-title {
+  .pin-surface {
     position: sticky;
-    top: 0;
+    top: var(--day-inset);
+    background: var(--graph-bg);
+  }
+  .pin-cap {
+    --edge: color-mix(in srgb, var(--file-list-lane) var(--pin-border), transparent);
+    padding-top: var(--title-gap);
+    background: color-mix(in srgb, var(--file-list-lane) var(--pin-fill), transparent);
+    box-shadow: inset 1px 0 var(--edge), inset -1px 0 var(--edge);
+  }
+  .pin-bar {
+    position: relative;
     display: flex;
     align-items: center;
     gap: var(--fl-gap);
-    width: 100%;
     height: var(--history-file-row-height);
     padding: 0 var(--fl-right-inset);
-    border-radius: var(--fl-radius);
-    background: color-mix(in srgb, var(--file-list-lane) 18%, var(--surface-graph, var(--graph-bg)));
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--file-list-lane) 38%, transparent),
-      var(--diff-sticky-shadow);
-    color: var(--text);
+    border-radius: 6px;
+  }
+  .file-list-title {
+    display: flex;
+    align-items: center;
+    gap: var(--fl-gap);
+    min-width: 0;
+    height: 100%;
     font-size: var(--text-small);
     font-weight: 500;
     text-align: left;
     cursor: pointer;
     pointer-events: auto;
   }
-  :global(:root[data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"])) .file-list-title {
-    background: color-mix(in srgb, var(--file-list-lane) 20%, var(--window-base));
+  /* The title returns to the list from anywhere except the separate action. */
+  .file-list-title::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 6px;
   }
+  .pin-bar > :global(span) { margin-left: auto; }
+  .new-list {
+    position: relative;
+    flex: none;
+    width: var(--history-file-row-height);
+    height: var(--history-file-row-height);
+    pointer-events: auto;
+  }
+  .row.worktree .top-line { height: var(--history-file-row-height); }
   .sticky-dot {
     width: 6px;
     height: 6px;
@@ -1209,6 +1475,7 @@
     from { opacity: 0; transform: translateY(-4px); }
   }
   .wrap {
+    --day-bg: color-mix(in srgb, var(--graph-bg) 92%, black);
     position: relative;
     flex-grow: 1;
     min-height: 0;
@@ -1219,7 +1486,7 @@
     position: absolute;
     right: 16px;
     bottom: 16px;
-    z-index: 3;
+    z-index: 6; /* Above the sticky day divider. */
   }
   .foot {
     position: absolute;
@@ -1307,31 +1574,91 @@
     flex-grow: 1;
     overflow-y: auto;
     overflow-x: hidden;
+    scrollbar-gutter: stable;
     overflow-anchor: none;
-    scroll-padding-top: var(--history-file-row-height);
+    scroll-padding-top: calc(var(--history-file-row-height) + var(--title-gap));
     outline: none;
+  }
+  .viewport.has-day {
+    scroll-padding-top: calc(var(--history-file-row-height) + var(--title-gap) + var(--day-height));
   }
   .canvas {
     position: relative;
   }
   .graph { position: absolute; inset: 0; outline: none; pointer-events: none; z-index: 2; }
+  :global(:root[data-theme="dark"]) .wrap {
+    --day-bg: color-mix(in srgb, var(--graph-bg) 62%, black);
+  }
+  .day-gutter {
+    position: absolute;
+    inset: 0 0 0 auto;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .day-gutter > div {
+    position: absolute;
+    inset-inline: 0;
+    height: var(--day-height);
+    background: var(--day-bg);
+  }
+  .day-run {
+    position: absolute;
+    inset-inline: 0;
+    pointer-events: none;
+  }
+  /* Lanes cross the strip, but pass behind the date and calendar. */
+  .day-run::before {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    height: var(--day-height);
+    background: var(--day-bg);
+  }
+  .day-divider {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    height: var(--day-height);
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding-inline: 6px 12px;
+  }
+  .day-divider.pinned {
+    pointer-events: auto;
+    background: var(--day-bg);
+  }
+  .day-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 100%;
+    padding-inline: 6px;
+    background: var(--day-bg);
+    text-transform: uppercase;
+    letter-spacing: 0.025em;
+    font-size: var(--text-small);
+    font-weight: 600;
+    color: color-mix(in srgb, var(--text) 90%, transparent);
+    white-space: nowrap;
+  }
   .row {
     position: absolute;
     pointer-events: auto;
     left: 6px;
     right: 6px;
-    height: 44px;
+    height: 48px;
     display: flex;
     flex-direction: column;
     justify-content: center;
-    gap: 3px;
+    gap: 2px;
     padding-right: 12px;
     border-radius: var(--fl-capsule-radius);
     transition: background-color 0.2s;
   }
   /* One line: the message, then labels, author and time at the right. */
   .row.compact {
-    height: 28px;
+    height: 30px;
     flex-direction: row;
     align-items: center;
     gap: 8px;
@@ -1339,17 +1666,35 @@
   .top-line {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     min-width: 0;
   }
   .row.compact .top-line {
-    flex: 0 1 auto;
-    min-width: min(45%, 160px);
+    flex: 1 1 0;
+    min-width: 72px;
   }
   /* Kept at the right while there is room; when there isn't, it gives way from its right end. */
   .row.compact .meta {
     flex: 0 1 auto;
+    max-width: 56%;
+    min-width: 0;
     margin-left: auto;
+  }
+  .row.compact .meta:has(.paired) { max-width: min(72%, 370px); }
+  .row.compact .meta:has(.paired) .byline {
+    flex-shrink: 1.6;
+    min-width: 30px;
+    max-width: 72px;
+  }
+  .row.compact.worktree .meta {
+    max-width: 64%;
+  }
+  .merge-icon {
+    display: inline-flex;
+    align-items: center;
+    color: var(--text2);
+    opacity: 0.78;
+    flex-shrink: 0;
   }
   /* A soft wash under the pointer, so it's clear which commit a click picks. */
   .row:hover:not(.picked):not(.expanded-head) {
@@ -1364,17 +1709,61 @@
     background: color-mix(in srgb, var(--lane-0) 6%, transparent);
     border-color: color-mix(in srgb, var(--lane-0) 40%, transparent);
   }
-  .row:is(:hover, :focus-within) {
+  /* Only the message and labels give way to actions. Keep the last column fixed. */
+  .row.two-lines {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    grid-template-rows: 16px 16px;
+    align-content: center;
+    align-items: center;
+    gap: 2px 0;
+  }
+  .two-lines .top-line { grid-area: 1 / 1; margin-right: 5px; }
+  .two-lines .meta { grid-area: 2 / 1 / 3 / 4; margin-right: 5px; }
+  .file-count { grid-area: 1 / 4; justify-self: end; }
+  .meta-time { grid-area: 2 / 4; justify-self: end; }
+  .two-lines :global(.show-file-filter),
+  .two-lines .open-changes {
+    position: static;
+    grid-row: 1;
+    grid-column: 3;
+    height: 20px;
+    justify-self: end;
+    width: 22px;
+    margin-right: 0;
+  }
+  .two-lines .open-changes { grid-column: 2; }
+  .two-lines :global(.show-file-filter) { margin-left: 4px; }
+  .two-lines:not(:hover, :focus-within) .open-changes {
+    width: 0;
+    padding: 0;
+    border: 0;
+    margin: 0;
+    overflow: hidden;
+  }
+  .two-lines:focus-within .open-changes {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .row.compact:is(:hover, :focus-within) .compact-time,
+  .row.compact:has(:global(.show-file-filter)) .compact-time {
+    opacity: 0;
+  }
+  /* Use the hidden time's space for the two branch names beside the filter. */
+  .row.compact:has(:global(.show-file-filter)) .meta:has(.paired) ~ .compact-time {
+    display: none;
+  }
+  .row:not(.two-lines):is(:hover, :focus-within) {
     padding-right: 38px;
   }
-  .row:has(:global(.show-file-filter)) { padding-right: 64px; }
-  .row :global(.show-file-filter) {
+  .row:not(.two-lines):has(:global(.show-file-filter)) { padding-right: 64px; }
+  .row:not(.two-lines) :global(.show-file-filter) {
     position: absolute;
     top: 50%;
     right: 34px;
     transform: translateY(-50%);
   }
-  .open-changes {
+  .row:not(.two-lines) .open-changes {
     right: 8px;
     top: 50%;
     transform: translateY(-50%);
@@ -1411,12 +1800,14 @@
     background: var(--flash);
   }
   .summary {
+    font-size: var(--text-body);
     font-weight: 500;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     min-width: 0;
   }
+  .branch-tip { font-weight: 700; }
   .meta {
     display: flex;
     align-items: center;
@@ -1430,18 +1821,24 @@
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    height: 18px;
+    height: 16px;
     line-height: 1;
-    padding: 0 7px;
+    padding: 0 6px;
     border-radius: var(--radius-pill);
     border: 1px solid transparent;
+    font-size: 10.5px;
     font-weight: 500;
     flex-shrink: 0;
-    min-width: 34px;
+    min-width: 30px;
     max-width: 190px;
     white-space: nowrap;
     overflow: hidden;
   }
+  .pill:is(.local, .remote, .tag, .more) {
+    font-size: var(--text-small);
+    font-weight: 400;
+  }
+  .pill:is(.local, .remote, .tag) .pill-text { line-height: 14px; }
   .pill-text {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1460,7 +1857,6 @@
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pill-lane) 34%, transparent);
   }
   .pill.local.head {
-    font-weight: 600;
     background: color-mix(in srgb, var(--pill-lane) 18%, transparent);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pill-lane) 46%, transparent);
   }
@@ -1468,19 +1864,17 @@
     background: color-mix(in srgb, var(--pill-lane) 22%, transparent);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pill-lane) 52%, transparent);
   }
-  .head-dot {
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    flex-shrink: 0;
-  }
   .pill.remote {
     background: transparent;
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pill-lane) 36%, transparent);
   }
-  .pill.twin {
-    min-width: 48px;
+  .branch-group {
+    display: inline-flex;
+    gap: 5px;
+    min-width: 30px;
   }
+  .branch-group .pill { flex-shrink: 1; }
+  .branch-group .remote { flex-shrink: 0; }
   /* The capsules with no room: "+2", their names in the tooltip. */
   .pill.more {
     flex-shrink: 0;
@@ -1488,10 +1882,32 @@
     background: var(--field);
     box-shadow: inset 0 0 0 1px var(--sep);
     color: var(--text2);
-    font-weight: 600;
+  }
+  .pill.more.branch-count {
+    position: relative;
+    gap: 2px;
+    padding: 0 4px;
+    border: 0;
+    border-radius: 3px;
+    color: color-mix(in srgb, var(--text2) 86%, transparent);
+    background: color-mix(in srgb, var(--text2) 11%, transparent);
+    box-shadow: none;
+    font-weight: 500;
+  }
+  .branch-count :global(svg) { stroke-width: 2.2; }
+  .branch-count :global(circle) { fill: currentColor; }
+  .branch-count::before {
+    content: "";
+    position: absolute;
+    top: 2.5px;
+    left: 5px;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: currentColor;
   }
   /* HEAD and the bisect marks are short and say what the row is: they keep their whole word. */
-  .pill.head,
+  .pill.head:not(.local),
   .pill.bisect {
     flex-shrink: 0;
   }
@@ -1499,9 +1915,6 @@
     font-weight: 600;
     background: color-mix(in srgb, var(--pill-lane) 18%, transparent);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pill-lane) 46%, transparent);
-  }
-  .pill.production {
-    font-weight: 700;
   }
   /* "↑ parent": a parent of the selected commit, as a compact micro-chip. */
   .kin {
@@ -1578,37 +1991,92 @@
     color: var(--text);
   }
   .pill.tag {
-    background: var(--tag-bg);
-    border-color: var(--tag-border);
+    padding: 0 5px;
+    border-radius: 5px;
+    max-width: 124px;
+    background: color-mix(in srgb, var(--tag-border) 14%, transparent);
+    border-color: color-mix(in srgb, var(--tag-border) 42%, transparent);
     color: var(--tag-fg);
   }
+  .pill.tag.auto-tag {
+    max-width: 108px;
+    background: color-mix(in srgb, var(--tag-border) 8%, transparent);
+    border-color: color-mix(in srgb, var(--tag-border) 26%, transparent);
+    color: color-mix(in srgb, var(--tag-fg) 80%, var(--text2));
+  }
+  .pill.tag.icon-only { min-width: 0; }
   /* Not on the remote yet, like an unpushed commit's dashed line. */
   .pill.tag.local {
     border-style: dashed;
+  }
+  :global(:root[data-contrast="more"]) .pill.tag {
+    border-color: var(--tag-border);
+    color: var(--tag-fg);
   }
   .byline {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    color: var(--text2);
+    color: color-mix(in srgb, var(--text2) 86%, transparent);
     font-size: var(--text-caption);
     white-space: nowrap;
     min-width: 0;
     overflow: hidden;
     flex-shrink: 1;
   }
+  .byline.repeat-author {
+    color: color-mix(in srgb, var(--text2) 66%, transparent);
+  }
   .author {
+    font-size: var(--text-small);
+    font-weight: 400;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .time {
+  .file-count {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .file-count, .time-col {
+    flex-shrink: 0;
+    font-size: var(--text-small);
+    font-weight: 400;
     font-variant-numeric: tabular-nums;
+    color: color-mix(in srgb, var(--text2) 78%, transparent);
+  }
+  .auto-fit .byline {
+    order: -2;
+    margin-right: auto;
+  }
+  .auto-fit .kin {
+    order: 1;
+  }
+  .byline.reserved {
     flex-shrink: 0;
   }
-  .dot-sep {
-    opacity: 0.6;
-    flex-shrink: 0;
+  .auto-fit .found-note {
+    order: -1;
+    margin-right: auto;
+  }
+  .auto-fit .byline:has(+ .found-note) {
+    margin-right: 0;
+  }
+  .meta.auto-fit .pill {
+    max-width: none;
+  }
+  .compact-time {
+    transition: opacity 110ms ease;
+    margin-left: 4px;
+  }
+  :global(:root[data-contrast="more"]) .byline,
+  :global(:root[data-contrast="more"]) .file-count,
+  :global(:root[data-contrast="more"]) .time-col {
+    color: var(--text2);
+  }
+  :global(:root[data-contrast="more"]) .day-label {
+    color: var(--text);
   }
   .byline.warn {
     color: var(--orange);

@@ -23,6 +23,7 @@
     --tree-twistie: 14px;
     position: relative;
   }
+  :global(.tree-row) + .tree-row { margin-top: var(--fl-row-gap); }
   .tree-row, .guide {
     --tree-pad: min(calc(var(--tree-depth) * var(--tree-indent) + var(--tree-twistie) + var(--tree-file-inset, 0px)), 40%);
   }
@@ -41,6 +42,8 @@
     pointer-events: none;
     transition: opacity 100ms linear;
   }
+  .tree-row:has(+ :global(.tree-row)) .guides,
+  :global([data-history-file-index]:not([data-last-history-file])) > .tree-row .guides { bottom: calc(-1 * var(--fl-row-gap)); }
   .guide {
     --tree-file-inset: 0px;
     position: absolute;

@@ -484,11 +484,11 @@
 
 {#if !formOpen}
   <div class="commit-bar" style:background={tint(color, "head")}>
-    <span class="bar-status" class:warn={conflicted.length > 0} title={footerStatus} bind:this={closedStatus} tabindex="-1">{footerStatus}</span>
+    <span class="bar-status" class:warn={conflicted.length > 0} data-tooltip={footerStatus} bind:this={closedStatus} tabindex="-1">{footerStatus}</span>
     {#if conflicted.length}
       {#if onResolve}<button class="button small" bind:this={closedButton} onclick={onResolve}>Resolve…</button>{/if}
     {:else}
-      <button class="button small primary open-commit" bind:this={closedButton} aria-expanded="false" aria-label="Commit…" title={shortcut("commit") ? `Commit… (${shortcut("commit")})` : undefined} onclick={() => openForm()}>
+      <button class="button small primary open-commit" bind:this={closedButton} aria-expanded="false" aria-label="Commit…" data-tooltip={shortcut("commit") ? `Commit… (${shortcut("commit")})` : undefined} onclick={() => openForm()}>
         Commit… {#if shortcut("commit")}<span class="keys" aria-hidden="true">{shortcut("commit")}</span>{/if}
       </button>
     {/if}
@@ -501,21 +501,21 @@
       <span class="to"
           >Commit <button class="target" class:list={!!target || empty} bind:this={targetButton} onclick={openTargets} aria-haspopup="menu" aria-expanded={!!menu} aria-label="What to commit"
             >{empty ? "Without Changes" : (target?.name ?? "Staged")}<LucideIcon name="chevron-down" size={10} /></button
-          > to <b title={branch ?? "detached HEAD"} style:color={plate(color)}>{branch ?? "detached HEAD"}</b></span
+          > to <b data-tooltip={branch ?? "detached HEAD"} style:color={plate(color)}>{branch ?? "detached HEAD"}</b></span
         >
     </div>
     <div class="head-switches">
-      <button class="amend" role="switch" aria-checked={draft.signOff} onclick={() => (draft.signOff = !draft.signOff)} title="End the message with Signed-off-by and your name and email (git commit --signoff); stays on for this repository">
+      <button class="amend" role="switch" aria-checked={draft.signOff} onclick={() => (draft.signOff = !draft.signOff)} data-tooltip="End the message with Signed-off-by and your name and email (git commit --signoff); stays on for this repository">
         Sign-off
         <span class="switch" class:on={draft.signOff}><span class="knob"></span></span>
       </button>
-      <button class="amend" role="switch" aria-checked={draft.amend} onclick={toggleAmend} disabled={empty || !head || !!locked} title={empty ? "Without Changes makes a new commit" : locked ? `${locked} is protected and its last commit is already pushed: make a new commit, or revert it from its menu` : "Replace the last commit instead of adding a new one"}>
+      <button class="amend" role="switch" aria-checked={draft.amend} onclick={toggleAmend} disabled={empty || !head || !!locked} data-tooltip={empty ? "Without Changes makes a new commit" : locked ? `${locked} is protected and its last commit is already pushed: make a new commit, or revert it from its menu` : "Replace the last commit instead of adding a new one"}>
         Amend
         <span class="switch" class:on={draft.amend}><span class="knob"></span></span>
       </button>
     </div>
     <span class="vsep" aria-hidden="true"></span>
-    <button class="button mini text collapse" aria-expanded="true" onclick={collapseForm} title="Collapse (Esc)" aria-label="Collapse">
+    <button class="button mini text collapse" aria-expanded="true" onclick={collapseForm} data-tooltip="Collapse (Esc)" aria-label="Collapse">
       <span class="collapse-label">Collapse</span>
       <LucideIcon name="chevron-up" size={11} />
     </button>
@@ -526,7 +526,7 @@
         <textarea
           aria-label="Commit summary"
           placeholder={`Summary (${shortcut("previousMessage") || "↑"} history)`}
-          title="{shortcut("previousMessage") || "↑"} and {shortcut("nextMessage") || "↓"} bring back your past messages"
+          data-tooltip="{shortcut("previousMessage") || "↑"} and {shortcut("nextMessage") || "↓"} bring back your past messages"
           rows="1"
           bind:this={summaryBox}
           bind:clientWidth={summaryWidth}
@@ -557,7 +557,7 @@
       {#if commitHint?.fix}
         <button class="button fix" onclick={commitHint.fix.run}>{commitHint.fix.label}</button>
       {/if}
-      <button class="button primary go" onclick={commit} disabled={!canCommit} title={commitHint?.text ?? (!subject ? missingSummary : undefined)}>
+      <button class="button primary go" onclick={commit} disabled={!canCommit} data-tooltip={commitHint?.text ?? (!subject ? missingSummary : undefined)}>
         {draft.amend ? "Amend" : "Commit"} {#if shortcut("commitNow")}<span class="keys">{shortcut("commitNow")}</span>{/if}
       </button>
     </div>
@@ -566,7 +566,7 @@
     {#if commitHint}
       <WhyNote text={commitHint.text} warn={commitHint.warn} grow />
     {:else}
-      <span class="status-note" class:branch={!empty} class:empty-status={empty} style:color={!empty ? plate(color) : undefined} title={readyText}>
+      <span class="status-note" class:branch={!empty} class:empty-status={empty} style:color={!empty ? plate(color) : undefined} data-tooltip={readyText}>
         <LucideIcon name={readyIcon} size={14} />
         <span class="status-text">{readyText}</span>
       </span>

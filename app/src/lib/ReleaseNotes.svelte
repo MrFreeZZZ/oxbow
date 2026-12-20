@@ -74,7 +74,7 @@
     {:else if token.type === "link"}
       {@const title = linkTitle(token.href)}
       {#if title}
-        <button class="link" {title} aria-label={context ? `${token.text} for ${context}` : undefined}
+        <button class="link" data-tooltip={title} aria-label={context ? `${token.text} for ${context}` : undefined}
           onclick={() => open(token.href)}>{@render content(token.tokens, depth + 1)}</button>
       {:else}
         {@render content(token.tokens, depth + 1)}

@@ -127,7 +127,10 @@ const entry = {
   source: "file", name: "Soft", highContrast: false,
 } as const;
 const { theme } = prepareTheme(entry, {
-  colors: { "editor.background": "#FFEEDD", "sideBar.background": "#FFF0F0", "diffEditor.insertedLineBackground": "#01234533" },
+  colors: {
+    "editor.background": "#FFEEDD", "sideBar.background": "#FFF0F0",
+    "diffEditor.insertedLineBackground": "#01234533", "diffEditor.insertedTextBorder": "#abc8",
+  },
   syntax: { settings: [{ scope: "comment", settings: { foreground: "#1234AB" } }], brackets: [] },
 });
 const selected = { ...preferences, "oxbow.theme.dark": entry.id } as Record<string, unknown>;
@@ -139,7 +142,10 @@ assert.equal(external.themes[0].revision, "r1");
 assert.doesNotMatch(JSON.stringify(external), /settings|scope|brackets|syntax/);
 const restored: CachedTheme[] = [];
 readLookCache(acceptAll, storage, restored);
-assert.deepEqual(themeVariables(restored[0].theme), themeVariables(theme));
+const restoredVars = themeVariables(restored[0].theme);
+assert.deepEqual(restoredVars, themeVariables(theme));
+assert.equal(restoredVars["--diff-add-border"], "#AABBCC88");
+assert.ok(!("--diff-del-border" in restoredVars));
 for (const corrupt of [
   { version: 2 },
   { themes: [null] },

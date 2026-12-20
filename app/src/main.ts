@@ -1,5 +1,6 @@
 import { settingsRoute } from "./lib/settingsNavigation";
 import { mount } from "svelte";
+import { installTooltips } from "./lib/tooltip";
 import "./app.css";
 import WordPopover from "./lib/WordPopover.svelte";
 import UpdateRestartGate from "./lib/UpdateRestartGate.svelte";
@@ -8,6 +9,7 @@ import { applyFileListVariables } from "./lib/fileListSettings";
 import { followFileListMode } from "./lib/listView.svelte";
 import { followDisplay, followLook } from "./lib/prefs.svelte";
 
+installTooltips();
 const route = location.hash;
 const settings = settingsRoute(route) !== null;
 const auxiliary = settings || ["#about", "#console", "#command", "#commit-summary"].includes(route);

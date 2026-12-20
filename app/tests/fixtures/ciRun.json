@@ -1,0 +1,31 @@
+{
+  "key": {
+    "target": {
+      "provider": "github",
+      "host": "github.com",
+      "projectId": "123",
+      "path": "team/atlas",
+      "account": "a1",
+      "session": "s1"
+    },
+    "id": "9007199254740993"
+  },
+  "number": "637",
+  "title": "Retry failed requests",
+  "source": "pull_request",
+  "actor": "Alex",
+  "workflow": { "id": "10", "name": "CI", "path": ".github/workflows/ci.yml" },
+  "attempt": 1,
+  "refName": "feature/retry",
+  "refType": "branch",
+  "sha": "c4a71de0123456789abcdef0123456789abcdef0",
+  "createdAt": 1750000000,
+  "startedAt": 1750000004,
+  "finishedAt": 1750000140,
+  "duration": 136,
+  "status": "failed",
+  "rawStatus": "completed",
+  "conclusion": "failure",
+  "reviews": ["42"],
+  "webUrl": "https://github.com/team/atlas/actions/runs/9007199254740993"
+}

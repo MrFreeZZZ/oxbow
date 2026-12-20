@@ -1,15 +1,20 @@
 <script lang="ts">
   import { tick, type Snippet } from "svelte";
   import FileFilter from "./FileFilter.svelte";
+  import FileFilterMenu from "./FileFilterMenu.svelte";
   import FileListMode from "./FileListMode.svelte";
   import LucideIcon from "./LucideIcon.svelte";
-  import { showFileFilter, type FileFilterState } from "./fileFilter";
+  import { hasFileFilter, showFileFilter, type FileFilterSource, type FileFilterState } from "./fileFilter";
   import { fileListDefaults, type FileListVariant } from "./fileListSettings";
 
   let { variant, total, filter, onFilter, onFilterCleared, color, onkeydown, header, tools, children, collapsed = false,
-    sharedMode = false, trigger = $bindable(), externalTrigger = false }: {
+    source, partial, onOpenFilters, noMatches, sharedMode = false, trigger = $bindable(), externalTrigger = false }: {
     variant: FileListVariant;
     total: number;
+    source?: FileFilterSource;
+    partial?: string;
+    onOpenFilters?: () => void;
+    noMatches?: boolean;
     filter: FileFilterState;
     onFilter: (state: FileFilterState) => void;
     onFilterCleared?: () => void;
@@ -37,8 +42,8 @@
   // Restore a virtual row afterwards, unless the query or the owner changed again.
   let hadQuery = false;
   $effect(() => {
-    const restore = hadQuery && !filter.text && onFilterCleared;
-    hadQuery = !!filter.text;
+    const restore = hadQuery && !hasFileFilter(filter) && onFilterCleared;
+    hadQuery = hasFileFilter(filter);
     if (!restore) return;
     let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(restore); });
     return () => cancelAnimationFrame(frame);
@@ -69,7 +74,12 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (event.key === "Escape" && !showFileFilter(total, filter, persistent)) {
+    if (event.key === "Escape" && source && hasFileFilter(filter)) {
+      event.preventDefault();
+      event.stopPropagation();
+      change(filter.text ? { ...filter, text: "" } : { text: "" });
+      field?.focus();
+    } else if (event.key === "Escape" && !showFileFilter(total, filter, persistent)) {
       event.preventDefault();
       event.stopPropagation();
       opened = false;
@@ -85,7 +95,7 @@
 </script>
 
 {#snippet reveal()}
-  <button type="button" class="bar-button show-file-filter" title="Filter files" aria-label="Show file filter"
+  <button type="button" class="bar-button show-file-filter" data-tooltip="Filter files" aria-label="Show file filter"
     bind:this={button} onclick={(event) => { event.stopPropagation(); void focus(); }}>
     <LucideIcon name="search" size={14} />
   </button>
@@ -102,10 +112,22 @@
     {#if !collapsed && visible}
       <div class="tools">
         <FileFilter bind:this={field} {filter} onFilter={change} {color} onkeydown={keydown} />
+        {#if source}
+          <FileFilterMenu {filter} {source} {partial} onOpen={onOpenFilters} onFilter={change} onkeydown={keydown} />
+        {/if}
         {@render tools?.()}
         {#if inlineMode}<FileListMode />{/if}
+      </div>
+    {/if}
+    {#if !collapsed && noMatches && hasFileFilter(filter)}
+      <div class="reset">
+        <button type="button" class="button small" onclick={() => { change({ text: "" }); field?.focus(); }}>Reset All Filters</button>
       </div>
     {/if}
     {#if !collapsed}{@render children()}{/if}
   </div>
 </div>
+
+<style>
+  .reset { text-align: center; padding: var(--space-2); }
+</style>

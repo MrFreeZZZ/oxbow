@@ -1,36 +1,27 @@
 <script lang="ts">
+  import { pressed, saveResolution } from "./shortcuts";
+  import type { ColumnSearch } from "./conflictNavigation";
+  import ConflictReview from "./ConflictReview.svelte";
+  import { reviewDraft } from "./conflictReview";
+  import ConflictGrid from "./ConflictGrid.svelte";
+  import { buildConflictRows, baseNumbers, deletionRow, partialRows, pristine, type ConflictRow } from "./conflictRows";
+  import { documentText, type Snapshot } from "./conflictSession";
   import FileListPane from "./FileListPane.svelte";
   import LucideIcon from "./LucideIcon.svelte";
-  // The Conflicts screen: conflicted files on the left; for the open file, both sides on top
-  // (named by branch, never "ours" and "theirs"), with the version they started from when asked,
-  // and the actual working result underneath, including rerere and partial external edits.
-  // The user can instead choose index sides, both, or lines typed by hand, or edit the whole
-  // result as text, before marking it resolved. A conflict whose
-  // sides changed different lines merges with one click, and Apply Non-Conflicting Changes merges
-  // every such conflict of a file or of all files; what Oxbow merged stays marked until the step
-  // is over. All of it is saved
-  // as a draft as the user goes (lib/drafts.ts), so quitting Oxbow keeps it. Long files are drawn
-  // in blocks near the screen, like a long diff, so a file of 100,000 lines opens and answers as
-  // fast as a short one.
-
+  // Draft coordinates stay independent of the stage order displayed in ConflictGrid.
   import { useRepoScope } from "./repoScope";
   import { reactiveSlot } from "./syntaxSlot.svelte";
   import TipCard from "./TipCard.svelte";
   import EditBox from "./EditBox.svelte";
-  import Lazy, { BLOCK } from "./Lazy.svelte";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { type Request } from "./confirm.svelte";
   import { diffSyntaxTheme, prefs } from "./prefs.svelte";
-  import { syntaxClass } from "./syntaxPaint";
-  import { EMPTY_RANGES, SYNTAX_BLOCK_LINES, syntaxLanguage, type CodeRange, type SyntaxCheckpoint } from "./browseCodeSyntax";
+  import { EMPTY_RANGES, syntaxLanguage, type CodeRange, type SyntaxCheckpoint } from "./browseCodeSyntax";
   import { indexedSyntaxLines, indexedSyntaxText, lineSyntaxRanges, syntaxBlockOf, syntaxViewport } from "./syntaxViewport";
-  import { paintWithSyntax } from "./syntax";
   import { hasWork, makeDraft, mergedCount, readDraft, takeDraft, type Draft, type DraftState, type DraftText, type OldDraft } from "./drafts";
   import {
     conflictGroups,
-    conflictSteps,
     clearConflictScans,
-    joinLines,
     KEPT_CONFLICTS,
     kindOf,
     linesOf,
@@ -38,37 +29,29 @@
     maskConflictMarkers,
     fileText,
     isMerged,
-    mergeConflict,
+    unresolved,
     mergeSimple,
     markerRoles,
     markerStarts,
     openMarkers,
-    resultBlocks,
     resultOf,
     resultStarts,
-    sideBlocks,
-    sideItems,
-    splitLines,
     stepIndex,
     strayMarkers,
     toResolution,
     workingText,
-    type Choice,
     type Decision,
-    type SideItem,
-    type Block,
-    type Piece,
-    type ResultBlock,
-    type Sides,
+    conflictSides,
   } from "./conflicts";
-  import type { Chunk, ConflictFile, ConflictSide, History, MergeTool, Operation, WorkingTree } from "./types";
-  import { NO_BRANCH_COLOR, plate, relativeTime, shortId, splitPath, tint } from "./format";
+  import type { Chunk, ConflictFile, ConflictSide, ConflictSource, History, MergeTool, Operation, WorkingTree } from "./types";
+  import { NO_BRANCH_COLOR, relativeTime, shortId, splitPath, tint } from "./format";
 
   const scope = useRepoScope();
   const { kept } = scope;
   const { api, draftSaves, confirm } = scope;
 
   let {
+    filesVisible, drawer, closeDrawer,
     folder,
     history,
     op,
@@ -79,12 +62,15 @@
   }: {
     /** The working folder the screen is for: its draft is saved there whatever the window opens next. */
     folder: string;
+    filesVisible: boolean;
+    drawer: boolean;
+    closeDrawer: () => void;
     history: History;
     op: Operation;
     colorOf: (name: string) => number;
     /** Goes up on every reload, so the lists reload too. */
     version: number;
-    run: (request: Request) => void;
+    run: (request: Request) => Promise<boolean>;
     /** Reload the window, after the merge tool changed the repository. */
     refresh: () => void;
   } = $props();
@@ -128,7 +114,7 @@
   let comparing = $state(false);
   /** When the decisions on screen were last saved, or came back from a draft. */
   let draftAt = 0;
-  /** What saving the draft last came to, shown apart from Mark Resolved. */
+  /** What saving the draft last came to, shown apart from Save and Stage. */
   let draftNote = $state<{ kind: "saved"; at: number } | { kind: "failed"; why: string } | null>(null);
   /** The working folder the screen was opened for, read once: `folder` follows the window's
    *  repository, and a save that runs after it opened another must still go to this one. */
@@ -137,10 +123,6 @@
   let step = $state("");
   /** The conflict last stepped to in the open file; -1 before the first step. */
   let at = $state(-1);
-  /** The conflict stepped to, drawn in every pane however far it is from the screen. */
-  let reach = $state<number | null>(null);
-  /** A conflict just turned into lines to type: its box takes the focus. */
-  let fresh = $state<number | null>(null);
   /** Leaving the text asks first, as typed text would be dropped. */
   let leaving = $state(false);
   /** The merge tool git opens; undefined until known. */
@@ -149,26 +131,20 @@
   let waiting = $state<string | null>(null);
   let reloadTicket = 0;
   let openTicket = 0;
-  let work = $state<HTMLElement>();
+  // Replacing a whole draft starts a fresh editor history. Typing keeps the same view.
+  let textSession = $state(0);
   let textBox = $state<ReturnType<typeof EditBox>>();
-  const inlineBoxes: (ReturnType<typeof EditBox> | undefined)[] = [];
+  const flushEditors = () => textBox?.flush();
 
-  function flushEditors() {
-    textBox?.flush();
-    for (const box of inlineBoxes) box?.flush();
-  }
-
-  // On top the side being brought in, on the right of it the user's own work.
-  const leftSide = $derived<ConflictSide>(op.yours === "ours" ? "theirs" : "ours");
-  const rightSide = $derived<ConflictSide>(op.yours);
+  // Legacy coordinates are shared by all drafts. The merge grid displays ours first.
+  const sides = $derived(conflictSides(op));
+  const leftSide = $derived(sides.left);
+  const leftLabel = $derived(sides.leftLabel);
+  const rightLabel = $derived(sides.rightLabel);
   const labelOf = (side: ConflictSide) => (side === "ours" ? op.oursLabel : op.theirsLabel);
-  const leftLabel = $derived(labelOf(leftSide));
-  const rightLabel = $derived(labelOf(rightSide));
-  const sides = $derived<Sides>({ left: leftSide, right: rightSide, leftLabel, rightLabel });
   const isRef = (name: string) => history.refs.some((r) => r.name === name);
   const leftColor = $derived(isRef(leftLabel) ? colorOf(leftLabel) : NO_BRANCH_COLOR);
   const rightColor = $derived(op.branch ? colorOf(op.branch) : NO_BRANCH_COLOR);
-  const colorFor = (c: Choice) => (c === "left" ? leftColor : rightColor);
 
   const leftNote = $derived(
     op.kind === "merge"
@@ -194,34 +170,110 @@
   );
 
   const conflicted = $derived(tree?.conflicted.map((f) => f.path) ?? []);
-  const groups = $derived(conflictGroups(tree?.conflicted ?? [], seen, tree?.staged ?? []));
+  let preview = $state.raw<{ path: string; text: string | null }>();
+  let submitting = $state(false);
+  // The confirmation closes before the refreshed working tree arrives.
+  let nextPath = $state<string>();
+  const saving = $derived(submitting || nextPath !== undefined);
+  const groups = $derived(
+    conflictGroups(tree?.conflicted ?? [], seen, tree?.staged ?? []).map((group, i) =>
+      i ? { ...group, disabled: false, label: i === 1 ? "Staged" : group.label } : group,
+    ),
+  );
+
+  function previewKeys(event: KeyboardEvent) {
+    if (!scope.isActive() || confirm.request || event.isComposing || event.defaultPrevented) return;
+    if ((event.target as HTMLElement)?.closest("input,textarea,[role=dialog],[role=menu]")) return;
+    if (drawer && event.key === "Escape") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closeDrawer();
+      return;
+    }
+    if (!preview) return;
+    if (pressed("undo", event) || pressed("redo", event) || saveResolution(event)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }
+
+  async function selectFile(path: string) {
+    if (saving) return;
+    if (drawer) closeDrawer();
+    if (conflicted.includes(path)) return open(path);
+    flushEditors();
+    writeResult();
+    const ticket = ++openTicket;
+    current = path;
+    file = null;
+    preview = undefined;
+    error = null;
+    try {
+      const text = await api.stagedConflictText(path);
+      if (ticket === openTicket) preview = { path, text };
+    } catch (err) {
+      if (ticket === openTicket) error = String(err);
+    }
+  }
+
+  async function save(request: Request) {
+    if (saving || !current) return;
+    submitting = true;
+    const at = conflicted.indexOf(current);
+    const next = conflicted[(at + 1) % conflicted.length];
+    const path = current;
+    try {
+      await run({
+        ...request,
+        after: () => {
+          if (current === path) nextPath = next;
+        },
+      });
+    } finally {
+      submitting = false;
+    }
+  }
+
   const resolved = $derived(groups[1].files);
 
   function conflictNote(path: string, left: number | null, strays: number) {
     const what = current === path && kind && kind.short !== "Text" ? kind.short : null;
     if (left === null) return what ?? "Conflicted";
-    const note = left ? `${left} ${left === 1 ? "conflict" : "conflicts"} left`
-      : strays ? `${strays} stray ${strays === 1 ? "marker" : "markers"}` : "Ready to mark resolved";
+    if ((!texts.has(path) || texts.get(path)?.edits && !texts.get(path)?.plain)) return left ? (what ?? left + " unresolved") : "Ready to stage";
+    const note = left
+      ? `${left} ${left === 1 ? "conflict" : "conflicts"} left`
+      : strays
+        ? `${strays} stray ${strays === 1 ? "marker" : "markers"}`
+        : "Ready to mark resolved";
     return [what, note, texts.has(path) && "as text"].filter(Boolean).join(" · ");
   }
 
   async function reload() {
     const ticket = ++reloadTicket;
+    ++openTicket;
     flushEditors();
     try {
       const next = await api.workingTree();
       if (ticket !== reloadTicket) return;
+      const following = nextPath;
+      nextPath = undefined;
       tree = next;
       error = null;
       const key = `${op.kind}:${op.commit?.id ?? ""}:${history.head.commit ?? ""}`;
       const paths = next.conflicted.map((f) => f.path);
       if (key !== step) {
+        openTicket++;
+        preview = undefined;
+        file = null;
         // Back on the screen in the same step: the decisions are still there. Otherwise they
         // come from the draft on disk, as after Oxbow was quit.
         const saved = kept.get<Saved>(KEPT_CONFLICTS);
         const draft = saved?.step === key ? null : await loadDraft();
         if (ticket !== reloadTicket) return;
-        const state = saved?.step === key ? { ...saved, seen: [...saved.seen, ...paths.filter((p) => !saved.seen.includes(p))] } : takeDraft(draft, key, paths);
+        const state =
+          saved?.step === key
+            ? { ...saved, seen: [...saved.seen, ...paths.filter((p) => !saved.seen.includes(p))] }
+            : takeDraft(draft, key, paths, op.yours);
         choices = state.choices;
         texts = state.texts;
         stages = state.stages;
@@ -235,10 +287,20 @@
       } else {
         seen = [...seen, ...paths.filter((p) => !seen.includes(p))];
       }
-      if (!current || !paths.includes(current)) current = paths[0] ?? null;
-      await open(current, true);
+      if (
+        preview &&
+        current === preview.path &&
+        !paths.includes(current) &&
+        (seen.includes(current) || next.staged.some((f) => f.path === current))
+      )
+        return selectFile(current);
+      const path = current && paths.includes(current) ? current : following && paths.includes(following) ? following : (paths[0] ?? null);
+      await open(path, true);
     } catch (err) {
-      if (ticket === reloadTicket) error = String(err);
+      if (ticket === reloadTicket) {
+        nextPath = undefined;
+        error = String(err);
+      }
     }
   }
 
@@ -270,13 +332,13 @@
     writeResult();
     const ticket = ++openTicket;
     if (!again || path !== current) {
-      if (path !== current) inlineBoxes.length = 0;
+      reviewKey = "";
       at = -1;
-      reach = null;
       leaving = false;
-      fresh = null;
       comparing = false;
+      gridBase = false;
     }
+    preview = undefined;
     current = path;
     if (file?.path !== path) file = null;
     error = null;
@@ -286,7 +348,7 @@
     }
     try {
       const next = await api.conflictFile(path);
-      if (current !== path || ticket !== openTicket) return;
+      if (current !== path || next.path !== path || ticket !== openTicket) return;
       // Decisions made for other versions of the file, as after an abort and a new merge, start
       // over: the same number of conflicts is no sign they still fit. What they made is kept,
       // to compare.
@@ -294,7 +356,6 @@
       const was = stages.get(path);
       stages.set(path, next.stages);
       if (was !== undefined && was !== next.stages) {
-        inlineBoxes.length = 0;
         if (hasWork(choices.get(path), texts.get(path))) {
           old = new Map(old).set(path, { path, result: results.get(path) ?? texts.get(path)?.text ?? "", savedAt: draftAt || Date.now() });
         }
@@ -306,13 +367,35 @@
           texts.delete(path);
         }
       }
-      // A fitting draft wins; a newer working result wins over a stale draft. Import all
-      // markers and partial edits verbatim, rather than guessing that marker-free means correct.
-      if (!hasWork(choices.get(path), texts.get(path)) && next.worktree != null && next.chunks.length) {
+      // Older versions automatically saved untouched Git markers as a text draft.
+      // Only migrate that exact snapshot. An explicit Edit as Text stays editable.
+      const untouched = pristine(next.chunks, next.worktree, next.openEnd);
+      const saved = texts.get(path);
+      if (saved && next.ours !== next.theirs) {
+        // Older versions allowed Use as Text on modify/delete. Only a whole
+        // stage can resolve it. Keep the text available for comparison.
+        old = new Map(old).set(path, { path, result: saved.text, savedAt: draftAt || Date.now() });
+        texts = new Map(texts);
+        texts.delete(path);
+        choices = new Map(choices).set(path, [null]);
+      } else if (untouched && saved && !saved.plain && !saved.edits && saved.start === next.worktree && saved.text === next.worktree &&
+          !choices.get(path)?.some(d => d !== null)) {
+        texts = new Map(texts);
+        texts.delete(path);
+      }
+      if (!hasWork(choices.get(path), texts.get(path)) && next.worktree != null && next.chunks.length && !untouched) {
         texts = new Map(texts).set(path, workingText(next)!);
       }
       file = next;
-      const count = next.chunks.filter((c) => c.kind === "conflict").length;
+      const count =
+        next.base && next.ours !== next.theirs && next.text && !next.binary && !next.link
+          ? 1
+          : next.chunks.filter((c) => c.kind === "conflict").length;
+      if ((!next.base && choices.get(path)?.includes("base")) ||
+          (next.base && next.ours !== next.theirs && choices.get(path)?.some((d) => d !== null && d !== "left" && d !== "right" && d !== "base"))) {
+        old = new Map(old).set(path, { path, result: results.get(path) ?? "", savedAt: draftAt });
+        choices = new Map(choices).set(path, []);
+      }
       if (choices.get(path)?.length !== count) choices = new Map(choices).set(path, Array(count).fill(null));
     } catch (err) {
       if (ticket === openTicket) error = String(err);
@@ -330,14 +413,23 @@
     // The open file's result, when its decisions were made for the versions on screen.
     if (file && current === file.path && stages.get(current) === file.stages) {
       const [of, path, decisions, text, by] = [file, current, picked, asText, sides];
-      unwritten = () => results.set(path, resultOf(of, decisions, text, by));
+      const original = deleted && decisions[0] === "base" ? stageSources.base?.text : undefined;
+      unwritten = () => {
+        const first = decisions[0];
+        if (!of.chunks.length && first === "base") {
+          if (original !== undefined) results.set(path, original);
+        } else if (!of.chunks.length && (first === "left" || first === "right")) {
+          results.set(path, of[by[first]] ? of.worktree ?? "" : "");
+        } else results.set(path, resultOf(of, decisions, text, by));
+      };
     }
     const state: Saved = { step, choices, texts, stages, results, old, seen, merged };
     kept.set(KEPT_CONFLICTS, state);
     const paths = conflicted;
+    const yours = op.yours;
     const make = () => {
       writeResult();
-      return makeDraft(state.step, state, paths, Date.now());
+      return makeDraft(state.step, state, paths, Date.now(), yours);
     };
     // A long file's draft is large to write, so it waits for a longer pause in the typing.
     const pause = (starts.at(-1) ?? 0) > 20_000 ? 1500 : 300;
@@ -354,14 +446,10 @@
       .mergeTool()
       .then((found) => (tool = found))
       .catch(() => (tool = null));
-    conflictSteps.step = stepConflict;
-    conflictSteps.applyAll = applyAll;
     window.addEventListener("beforeunload", flush);
     return () => {
       reloadTicket++;
       openTicket++;
-      if (conflictSteps.step === stepConflict) conflictSteps.step = null;
-      if (conflictSteps.applyAll === applyAll) conflictSteps.applyAll = null;
       window.removeEventListener("beforeunload", flush);
       writeResult();
       flush();
@@ -372,78 +460,46 @@
   const picked = $derived(current ? (choices.get(current) ?? []) : []);
   const asText = $derived(current ? (texts.get(current) ?? null) : null);
   const conflicts = $derived((file?.chunks ?? []).filter((c): c is Conflict => c.kind === "conflict"));
-  const open_ = $derived(asText ? openMarkers(asText.text) : picked.filter((c) => c === null).length);
+  const open_ = $derived(asText ? openMarkers(asText.text) : picked.filter(unresolved).length);
   const stray = $derived(asText?.stray ?? 0);
   const lineByLine = $derived(!!file && file.chunks.length > 0);
   const kind = $derived(file ? kindOf(file, labelOf) : null);
   const showBase = $derived(prefs.get("oxbow.conflicts.showBase") && !!file?.base && lineByLine);
 
-  /** Each conflict of the open file merged with both changes, where the sides changed different
-   *  lines, with where each line comes from; null where they changed the same lines. */
-  type MergedRow = { text: string; from: Choice | null; edge: "top" | "bottom" | "both" | null };
-  const mergedRows = $derived(
-    conflicts.map((chunk): MergedRow[] | null => {
-      const lines = mergeConflict(chunk);
-      if (!lines) return null;
-      const rows = lines.map((l) => ({ text: l.text, from: l.from === "base" ? null : l.from === leftSide ? ("left" as Choice) : ("right" as Choice) }));
-      return rows.map((r, i) => {
-        const top = i === 0 || rows[i - 1].from !== r.from;
-        const bottom = i === rows.length - 1 || rows[i + 1].from !== r.from;
-        return { ...r, edge: r.from === null ? null : top && bottom ? "both" : top ? "top" : bottom ? "bottom" : null };
-      });
-    }),
-  );
-  /** Open conflicts of the open file that Apply Non-Conflicting Changes would merge. */
-  const simpleOpen = $derived(mergedRows.filter((rows, k) => rows && (picked[k] ?? null) === null).length);
-
-  /** Both changes of a conflict whose sides changed different lines. */
-  function merge(k: number) {
-    const rows = mergedRows[k];
-    if (rows) decide(k, { lines: rows.map((r) => r.text), merged: true });
-  }
-
-  /** Apply Non-Conflicting Changes in the open file. */
-  function applySimple() {
-    if (!current || !file || asText) return;
-    const { decisions, merged: n } = mergeSimple(file.chunks, picked);
-    if (!n) return;
-    choices = new Map(choices).set(current, decisions);
-    const left = decisions.filter((d) => d === null).length;
-    confirm.say(`Merged ${n} ${n === 1 ? "conflict" : "conflicts"} of ${splitPath(current).name}: the sides changed different lines.${left ? ` ${left} left for you.` : " It is ready to mark resolved."}`, "done");
-  }
-
   /** Apply Non-Conflicting Changes in every conflicted file not being written as text. */
   let applying = $state(false);
-  async function applyAll() {
-    if (applying || !step) return;
+  export async function applyAll() {
+    if (!scope.isActive() || applying || reviewing || saving || !step) return;
     applying = true;
     try {
       let count = 0;
       let files = 0;
       let ready = 0;
-      let next = choices;
+      const ticket = reloadTicket;
+      const operation = step;
       for (const path of conflicted) {
         if (texts.has(path)) continue;
         const f = path === current && file?.path === path ? file : await api.conflictFile(path);
+        if (operation !== step || ticket !== reloadTicket || saving) return;
+        if (!conflicted.includes(path) || texts.has(path) || f.path !== path) continue;
         // Decisions made for other versions of the file are the file's own to sort out on opening.
         const was = stages.get(path);
         if (was !== undefined && was !== f.stages) continue;
         // An unopened working result may already hold external edits or rerere's resolution.
         // Only replace it once the user explicitly chose to work from the index sides.
-        if (was === undefined && f.worktree != null) continue;
+        if (f.worktree == null || (was === undefined && !pristine(f.chunks, f.worktree, f.openEnd))) continue;
         const count_ = f.chunks.filter((c) => c.kind === "conflict").length;
         if (!count_) continue;
         stages.set(path, f.stages);
-        const start = next.get(path)?.length === count_ ? next.get(path)! : Array<Decision>(count_).fill(null);
+        const start = choices.get(path)?.length === count_ ? choices.get(path)! : Array<Decision>(count_).fill(null);
         const { decisions, merged: n } = mergeSimple(f.chunks, start);
         if (!n) continue;
-        next = new Map(next).set(path, decisions);
+        choices = new Map(choices).set(path, decisions);
         results.set(path, resultOf(f, decisions, null, sides));
         count += n;
         files++;
-        if (decisions.every((d) => d !== null)) ready++;
+        if (!decisions.some(unresolved)) ready++;
       }
-      choices = next;
       if (!count) confirm.say("No selected conflict can be merged automatically. Working results are kept; choose Choose from Sides in a file to work from its index versions.", "info");
       else
         confirm.say(
@@ -460,34 +516,19 @@
   /** How many conflicts of `path` Oxbow merged, for the list of files. */
   const mergedIn = (path: string) => mergedCount({ choices, merged }, path);
 
-  function decide(k: number, decision: Decision) {
-    if (!current) return;
-    const list = [...(choices.get(current) ?? [])];
-    list[k] = decision;
-    choices = new Map(choices).set(current, list);
-  }
-
-  /** Turn a conflict into lines to type, starting from what it holds: both sides while open. */
-  function edit(k: number) {
-    const chunk = conflicts[k];
-    if (!chunk) return;
-    const lines = linesOf(chunk, picked[k] ?? null, sides) ?? [...chunk[leftSide], ...chunk[rightSide]];
-    fresh = k;
-    decide(k, { lines: [...lines] });
-  }
-
   function startText() {
+    reviewKey = "";
     flushEditors();
-    if (!current || !file?.text) return;
-    const text = fileText(file.chunks, picked, sides, showBase, file.openEnd);
-    texts = new Map(texts).set(current, { text, start: text, stray: strayMarkers(text, file.chunks) });
+    if (!current || !file?.text || !lineByLine) return;
+    const text = asText?.text ?? fileText(file.chunks, picked, sides, showBase, file);
+    texts = new Map(texts).set(current, { text, start: text, stray: strayMarkers(text, file.chunks), edits: asText?.edits, plain: true });
     at = -1;
   }
 
   function stopText() {
     textBox?.flush();
     if (!asText) return;
-    if (!leaving && (asText.text !== asText.start || asText.text === file?.worktree)) {
+    if (!leaving && (asText.text !== asText.start || (!asText.plain && asText.text === file?.worktree))) {
       leaving = true;
       return;
     }
@@ -496,45 +537,50 @@
 
   function dropText() {
     if (!current) return;
-    if (asText) old = new Map(old).set(current, { path: current, result: asText.text, savedAt: Date.now() });
+    // Visiting Edit as Text without editing must not replace Previous draft.
+    if (asText && (!asText.plain || asText.text !== asText.start))
+      old = new Map(old).set(current, { path: current, result: asText.text, savedAt: Date.now() });
     const next = new Map(texts);
-    next.delete(current);
+    if (asText?.edits && file && rows) {
+      const text = documentText(rows, { choices: picked, edits: asText.edits }, sides, file);
+      next.set(current, { text, start: file.worktree ?? "", edits: asText.edits, stray: strayMarkers(text, file.chunks) });
+    } else next.delete(current);
     texts = next;
     leaving = false;
     at = -1;
   }
 
   function typedText(value: string) {
-    if (!current || !asText || !file) return;
+    if (saving || !current || !asText || !file) return;
     texts = new Map(texts).set(current, { ...asText, text: value, stray: strayMarkers(value, file.chunks) });
   }
 
-  /** Go to the next or previous conflict (⌥F5, ⇧⌥F5), in every pane at once. */
-  function stepConflict(by: 1 | -1): boolean {
-    // Text typed a moment ago counts too.
-    textBox?.flush();
-    const marks = asText ? markerStarts(asText.text) : null;
-    const count = marks ? marks.length : conflicts.length;
-    if (!count || !work) return false;
-    const k = at < 0 || at >= count ? (by > 0 ? 0 : count - 1) : stepIndex(at, by, count);
-    at = k;
-    reach = marks ? null : k;
-    // Once the blocks it is in are drawn.
-    void tick().then(() => {
-      if (at !== k || !work) return;
-      if (marks) return textBox?.showLine(marks[k]);
-      const targets = [...work.querySelectorAll<HTMLElement>(`[data-conflict="${k}"]`)];
-      // Every place read first, then every pane scrolled: one layout, not one for each pane.
-      const moves = targets.flatMap((target) => {
-        const scroller = target?.closest<HTMLElement>(".code");
-        return target && scroller ? [{ scroller, by: target.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 8 }] : [];
-      });
-      for (const { scroller, by } of moves) scroller.scrollTop += by;
-    });
-    return true;
+  export function stepConflict(by: 1 | -1) {
+    if (!scope.isActive() || saving) return false;
+    return reviewing ? (reviewPanel?.move(by) ?? false) : (grid?.move(by) ?? false);
   }
 
-  const stepCount = $derived(asText ? markerStarts(asText.text).length : conflicts.length);
+  export function focusFind() {
+    if (drawer) closeDrawer();
+    if (!reviewing) grid?.focusFind();
+  }
+
+  export function canStepFind() {
+    return !reviewing && (grid?.canStepFind() ?? false);
+  }
+
+  export function stepFind(by: 1 | -1) {
+    if (!reviewing) grid?.stepFind(by);
+  }
+
+  function moveText(by: 1 | -1, index?: number) {
+    if (!asText) return false;
+    const marks = markerStarts(asText.text);
+    if (!marks.length) return false;
+    at = index ?? (at < 0 || at >= marks.length ? (by > 0 ? 0 : marks.length - 1) : stepIndex(at, by, marks.length));
+    textBox?.showLine(marks[at]);
+    return true;
+  }
 
   /** Digits of the longest line number, on either side or in the result. */
   const digits = $derived.by(() => {
@@ -551,89 +597,35 @@
   /** Where each chunk starts in the result. */
   const starts = $derived(file ? resultStarts(file.chunks, picked, sides) : []);
 
-  /** A decided conflict's lines, tinted by where they came from, rounded where that changes;
-   *  made once for each choice, as a long conflict is drawn in several blocks. */
-  type Picked = { text: string; from: Choice; edge: "top" | "bottom" | "both" | null };
-  const pickedMade = new WeakMap<Conflict, Map<Choice, Picked[]>>();
-  function pickedLines(chunk: Conflict, choice: Choice): Picked[] {
-    let made = pickedMade.get(chunk);
-    if (!made) pickedMade.set(chunk, (made = new Map()));
-    let lines = made.get(choice);
-    if (!lines) made.set(choice, (lines = makePicked(chunk, choice)));
-    return lines;
-  }
-  function makePicked(chunk: Conflict, choice: Choice): Picked[] {
-    const left = chunk[leftSide].map((text) => ({ text, from: "left" as Choice }));
-    const right = chunk[rightSide].map((text) => ({ text, from: "right" as Choice }));
-    const lines = choice === "left" ? left : choice === "right" ? right : [...left, ...right];
-    return lines.map((l, i) => {
-      const top = i === 0 || lines[i - 1].from !== l.from;
-      const bottom = i === lines.length - 1 || lines[i + 1].from !== l.from;
-      return { ...l, edge: top && bottom ? "both" : top ? "top" : bottom ? "bottom" : null };
-    });
-  }
-
-  const resultParts = $derived(file ? resultBlocks(file.chunks, BLOCK) : []);
-
-  /** About how many lines high a block of the result is, as it is decided now. */
-  function partRows(part: ResultBlock): number {
-    let rows = 0;
-    for (const piece of part.pieces) {
-      const chunk = file!.chunks[piece.ci];
-      if (chunk.kind === "same") {
-        rows += piece.to - piece.from;
-        continue;
-      }
-      const choice = picked[piece.k] ?? null;
-      if (piece.head) rows += choice === null ? 2.8 : 1.3;
-      const lines = choice === null ? 0 : isMerged(choice) ? choice.lines.length : typeof choice === "object" ? (piece.head ? choice.lines.length : 0) : pickedLines(chunk, choice).length;
-      rows += Math.max(0, Math.min(lines, piece.to) - piece.from);
-    }
-    return rows;
-  }
-
-  /** A block stays drawn while it holds a conflict being typed, so its text box is never made
-   *  afresh, or the conflict stepped to. */
-  const keepDrawn = (part: ResultBlock) =>
-    (reach !== null && part.first <= reach && reach <= part.last) || part.pieces.some((p) => p.head && picked[p.k] !== null && typeof picked[p.k] === "object" && !isMerged(picked[p.k]));
-
-  const leftItems = $derived(file ? sideItems(file.chunks, leftSide) : []);
-  const rightItems = $derived(file ? sideItems(file.chunks, rightSide) : []);
-  const baseItems = $derived(file && showBase ? sideItems(file.chunks, "base") : []);
-  const leftBlocks = $derived(sideBlocks(leftItems, BLOCK));
-  const rightBlocks = $derived(sideBlocks(rightItems, BLOCK));
-  const baseBlocks = $derived(sideBlocks(baseItems, BLOCK));
-
   const syntaxStages = ["base", "ours", "theirs"] as const;
   type Stage = typeof syntaxStages[number];
   type IndexedSource = NonNullable<ReturnType<typeof indexedSyntaxText>>;
 
   function syntaxLayer(path: string, source: IndexedSource, theme: string, delay = 0, inherit?: SyntaxCheckpoint, onSettled?: () => void) {
-    const slots = new Map<number, ReturnType<typeof reactiveSlot<Uint32Array>>>();
+    // Create signals before the first CodeMirror paint effect reads them.
+    // The first reader of a block must also get the worker's later update.
+    const slots = Array.from({ length: syntaxBlockOf(source.lines) + 1 }, () => reactiveSlot<Uint32Array>());
     const viewport = syntaxViewport(path, source, (block) => {
-      const current = slots.get(block);
+      const current = slots[block];
       if (current) current.value = viewport.ranges(block);
     }, { delay, inherit, onSettled, theme });
     return {
       source,
       viewport,
       ranges(block: number) {
-        let current = slots.get(block);
-        if (!current) {
-          current = reactiveSlot();
-          current.value = viewport.ranges(block);
-          slots.set(block, current);
-        }
-        return current.value;
+        return slots[block]?.value ?? viewport.ranges(block);
       },
     };
   }
   type SyntaxLayer = ReturnType<typeof syntaxLayer>;
-  type SideSyntax = SyntaxLayer & { lines: number[] };
+  // Keep the text and alignment independent of the active tab's syntax workers.
+  let stageSources = $state.raw<Partial<Record<Stage, ConflictSource>>>({});
   type SideLoad = { key: string; snapshot: ConflictFile; requested: Set<Stage>; alive: boolean };
+  let loadedKey = $state("");
+  let baseLoaded = $state(false);
   let sideLoad = $state.raw<SideLoad>();
-  let highlightedSides = $state.raw<Partial<Record<Stage, SideSyntax>>>({});
-  const syntaxKey = $derived(file ? file.path + "\0" + file.stages : "");
+  let highlightedSides = $state.raw<Partial<Record<Stage, SyntaxLayer>>>({});
+  const syntaxKey = $derived(file ? step + "\0" + file.path + "\0" + file.stages : "");
   const syntaxPathFor = (file: ConflictFile, stage: Stage) =>
     file.renamed && file.renamed.side !== stage ? file.renamed.from : file.path;
 
@@ -641,7 +633,7 @@
     const { snapshot, requested } = load;
     const wanted: [boolean, boolean, boolean] = [false, false, false];
     syntaxStages.forEach((stage, i) => {
-      if ((stage === "base" && !withBase) || !snapshot[stage] || requested.has(stage) || !syntaxLanguage(syntaxPathFor(snapshot, stage))) return;
+      if ((stage === "base" && !withBase) || !snapshot[stage] || requested.has(stage)) return;
       wanted[i] = true;
       requested.add(stage);
     });
@@ -650,25 +642,43 @@
       const sources = await api.conflictSyntax(snapshot.path, snapshot.stages, wanted);
       if (!load.alive) return;
       const next = { ...highlightedSides };
+      const texts = { ...stageSources };
       const theme = diffSyntaxTheme();
       syntaxStages.forEach((stage, i) => {
         const data = sources[i];
         const source = data && indexedSyntaxText(data.text);
-        if (source && data) next[stage] = { ...syntaxLayer(syntaxPathFor(snapshot, stage), source, theme), lines: data.lines };
+        if (source && data) {
+          texts[stage] = data;
+          next[stage] = syntaxLayer(syntaxPathFor(snapshot, stage), source, theme);
+        }
       });
+      stageSources = texts;
       highlightedSides = next;
     } catch {
       // A newer conflict or an unreadable source leaves its text available.
+    } finally {
+      if (load.alive && wanted[0]) baseLoaded = true;
+      if (load.alive && (wanted[1] || wanted[2])) loadedKey = load.key;
     }
   }
 
   $effect(() => {
+    syntaxKey;
+    return () => {
+      loadedKey = "";
+      baseLoaded = false;
+      stageSources = {};
+    };
+  });
+
+  $effect(() => {
     const key = syntaxKey;
     const snapshot = untrack(() => file);
-    if (!scope.isActive() || !key || !snapshot?.chunks.length || !snapshot.text) return;
+    if (!scope.isActive() || !key || !snapshot || !snapshot.text || snapshot.binary || snapshot.link) return;
+    if (!snapshot.chunks.length && !(snapshot.base && snapshot.ours!==snapshot.theirs)) return;
     const load: SideLoad = { key, snapshot, requested: new Set(), alive: true };
     sideLoad = load;
-    void loadSides(load, untrack(() => showBase));
+    void loadSides(load, untrack(() => showBase || (snapshot.ours !== snapshot.theirs && picked[0] === "base")));
     return () => {
       load.alive = false;
       for (const stage of Object.values(highlightedSides)) stage.viewport.dispose();
@@ -682,28 +692,15 @@
     if (showBase && load?.key === syntaxKey) void loadSides(load, true);
   });
 
-  function drawSide(syntax: SideSyntax, items: SideItem[], part: Block) {
-    return () => {
-      const blocks = new Set<number>();
-      for (let i = part.start; i < part.end; i++) {
-        const item = items[i];
-        if (item.kind !== "line") continue;
-        const line = syntax.lines[item.no - 1];
-        if (line) blocks.add(syntaxBlockOf(line));
-      }
-      return syntax.viewport.draw([...blocks]);
-    };
-  }
-
-  function sideRanges(syntax: SideSyntax | undefined, number: number, shown: string): readonly CodeRange[] {
+  function sideRanges(syntax: SyntaxLayer | undefined, number: number, shown: string): readonly CodeRange[] {
     const ranges = syntax?.ranges(syntaxBlockOf(number));
     return syntax && ranges ? lineSyntaxRanges(syntax.source, ranges, number, shown, true) : EMPTY_RANGES;
   }
 
-  type ResultSyntax = SyntaxLayer & { key: string; starts: number[]; choices: Decision[]; left: ConflictSide };
+  type ResultSyntax = SyntaxLayer & { key: string; starts: number[]; choices: Decision[]; edited: boolean; left: ConflictSide };
   let resultCode = $state.raw<ResultSyntax>();
   let previousResult = $state.raw<Pick<ResultSyntax, "key" | "source" | "starts"> & { ranges: SyntaxLayer["ranges"] }>();
-  const showResultCode = $derived(!asText && !comparing);
+  const showResultCode = $derived(!asText || (!!asText.edits && !asText.plain));
   $effect(() => {
     const key = syntaxKey;
     const choices = picked;
@@ -711,10 +708,12 @@
     const first = starts;
     const snapshot = untrack(() => file);
     const current = untrack(() => resultCode);
+    const edited = asText && asText.edits && !asText.plain ? asText.edits : null;
+    const layout = edited ? rows : null;
     const enabled = scope.isActive() && showResultCode;
     let inherit: SyntaxCheckpoint | undefined;
     if (current) {
-      if (enabled && snapshot && current.key === key && current.left === order.left) {
+      if (!edited && !current.edited && enabled && snapshot && current.key === key && current.left === order.left) {
         let conflict = 0;
         const changed = snapshot.chunks.findIndex((chunk) => {
           if (chunk.kind === "same") return false;
@@ -735,8 +734,12 @@
       return;
     }
     let conflict = 0;
-    const source = indexedSyntaxLines(snapshot.chunks.map((chunk) =>
-      chunk.kind === "same" ? chunk.lines : linesOf(chunk, choices[conflict++] ?? null, order) ?? []));
+    const source = layout && edited
+      ? indexedSyntaxLines(layout.map((row, i) => row.k === null
+        ? edited[i] ?? row.result
+        : linesOf({ kind: "conflict", ...row }, choices[row.k], order) ?? []))
+      : indexedSyntaxLines(snapshot.chunks.map((chunk) =>
+        chunk.kind === "same" ? chunk.lines : linesOf(chunk, choices[conflict++] ?? null, order) ?? []));
     if (!source) {
       resultCode = undefined;
       previousResult = undefined;
@@ -744,14 +747,14 @@
     }
     const releasePrevious = () => {
       if (!previousResult) return;
-      // Lazy blocks register their requests during the same render.
+      // The columns register their requests during the same render.
       void tick().then(() => {
         if (resultCode === next && next.viewport.settled()) previousResult = undefined;
       });
     };
     const next: ResultSyntax = {
       ...syntaxLayer(snapshot.path, source, untrack(diffSyntaxTheme), current ? 140 : 0, inherit, releasePrevious),
-      key, starts: first, choices, left: order.left,
+      key, starts: first, choices, edited: !!edited, left: order.left,
     };
     resultCode = next;
     releasePrevious();
@@ -770,21 +773,6 @@
     resultCode?.viewport.dispose();
     previousResult = undefined;
   });
-
-  function drawResult(syntax: ResultSyntax, part: ResultBlock) {
-    return () => {
-      const blocks = new Set<number>();
-      for (const piece of part.pieces) {
-        const start = syntax.starts[piece.ci];
-        for (let line = start + piece.from, end = start + piece.to; line < end; ) {
-          const block = syntaxBlockOf(line);
-          blocks.add(block);
-          line = (block + 1) * SYNTAX_BLOCK_LINES + 1;
-        }
-      }
-      return syntax.viewport.draw([...blocks]);
-    };
-  }
 
   function resultRanges(text: string, chunk: number, offset: number) {
     const live = resultCode;
@@ -823,26 +811,112 @@
     if (texts.has(path)) return openMarkers(texts.get(path)!.text);
     const list = choices.get(path);
     // No conflicts line by line: the file is taken whole from one side.
-    return list?.length ? list.filter((c) => c === null).length : null;
+    return list?.length ? list.filter(unresolved).length : null;
   };
+
+  let grid = $state<ReturnType<typeof ConflictGrid>>();
+  let gridBase = $state(false);
+  const deleted = $derived<ConflictSide | null>(file && file.base && file.ours !== file.theirs ? (file.ours ? "theirs" : "ours") : null);
+  const mapped = $derived.by(() => {
+    if (deleted && file) {
+      const kept = stageSources[deleted === "ours" ? "theirs" : "ours"];
+      if (!kept || (picked[0] === "base" && !stageSources.base)) return null;
+      const row = deletionRow(deleted, kept.text, stageSources.base?.text ?? "", file.worktree);
+      return row ? [row] : null;
+    }
+    const { ours, theirs } = stageSources;
+    if (!file || file.worktree == null || !ours || !theirs || !file.text) return null;
+    return buildConflictRows(file.chunks, ours, theirs);
+  });
+  const loadingSides = $derived(file?.text && (lineByLine || deleted) && loadedKey !== syntaxKey);
+  const rows = $derived(mapped ?? (file && lineByLine ? partialRows(file.chunks) : null));
+  const baseLines = $derived(deleted ? [1] : file && stageSources.base ? baseNumbers(file.chunks, stageSources.base) : []);
+  const head = $derived(history.rows.find((row) => row.id === history.head.commit));
+  const gridReady = $derived(
+    rows &&
+      file &&
+      (!asText || (!asText.plain && asText.edits && documentText(rows, { choices: picked, edits: asText.edits }, sides, file) === asText.text)),
+  );
+  function loadBase() {
+    const load = sideLoad;
+    if (load?.key === syntaxKey) void loadSides(load, true);
+  }
+  $effect(() => {
+    if (gridBase) loadBase();
+  });
+
+  function changeGrid(state: Snapshot) {
+    if (saving || !current || !file || !rows) return;
+    choices = new Map(choices).set(current, state.choices);
+    const next = new Map(texts);
+    const complete = !state.choices.some(unresolved);
+    const markers = complete && state.choices.some((d) => typeof d === "object" && d?.lines.some((line) => markOf(line)));
+    if (markers || Object.keys(state.edits).length) {
+      const text = documentText(rows, state, sides, file);
+      const plain = complete && openMarkers(text) > 0;
+      next.set(current, { text, start: file.worktree ?? "", stray: strayMarkers(text, file.chunks), edits: state.edits, plain });
+      if (plain) confirm.say("Check the conflict markers before staging.", "info");
+    } else next.delete(current);
+    texts = next;
+  }
+
+  // Each editor requests syntax only for its visible range.
+  function drawGrid(side: ConflictSide | "result", from: number, length: number) {
+    const syntax = side === "result" ? resultCode : highlightedSides[side];
+    if (!syntax || !length) return;
+    const blocks: number[] = [];
+    for (let b = syntaxBlockOf(from); b <= syntaxBlockOf(from + length - 1); b++) blocks.push(b);
+    return untrack(() => syntax.viewport.draw(blocks));
+  }
+
+  function gridInk(side: ConflictSide | "result", n: number, line: string) {
+    if (side !== "result") return sideRanges(highlightedSides[side], n, line);
+    if (!resultCode || resultCode.edited) return sideRanges(resultCode, n, line);
+    // Match the same chunk in the previous syntax snapshot while new ranges load.
+    let lo = 0;
+    let hi = starts.length;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (starts[mid] <= n) lo = mid;
+      else hi = mid;
+    }
+    return resultRanges(line, lo, n - starts[lo]);
+  }
 
   function markResolved() {
     flushEditors();
-    if (!current || !file || open_ || waiting) return;
+    if (!current || !file || waiting || saving || loadingSides || (gridReady ? picked.some(unresolved) : open_)) return;
+    if (gridReady && deleted && picked[0] !== "base") {
+      if (picked[0] === "left" || picked[0] === "right") takeFile(sides[picked[0]]);
+      return;
+    }
+    if (gridReady && asText && (open_ || stray)) {
+      startText();
+      confirm.say("Check the conflict markers before staging.", "info");
+      return;
+    }
+    if (!asText && gridReady && !deleted) {
+      const text = resultOf(file, picked, null, sides);
+      if (openMarkers(text) || strayMarkers(text, file.chunks)) {
+        startText();
+        confirm.say("Check the conflict markers before staging.", "info");
+        return;
+      }
+    }
     const name = splitPath(current).name;
     const request = {
-      title: `Mark ${name} as resolved?`,
+      title: `Save and stage ${name}?`,
       icon: "stage",
-      button: "Mark Resolved",
+      button: "Save and Stage",
       status: `Resolving ${name}…`,
       done: `${name} is resolved.`,
     } as const;
     if (asText?.text === file.worktree && !stray) {
-      markWorking();
+      markWorking(true);
       return;
     }
     if (asText) {
-      run({
+      void save({
         ...request,
         body: ["Oxbow writes the text you edited into ", { code: current }, ". Then git stages the file, which marks the conflict resolved."],
         ...(stray
@@ -870,9 +944,15 @@
       return;
     }
     const list = picked as Exclude<Decision, null>[];
-    const words = list.map((c) => (isMerged(c) ? "both changes merged" : typeof c === "object" ? "lines you typed" : c === "both" ? "both sides" : c === "left" ? leftLabel : rightLabel));
+    const words = list.map((c) => {
+      if (c === "base") return "the common ancestor";
+      if (isMerged(c)) return "both changes merged";
+      if (c === "both" || (typeof c === "object" && c.order)) return "both sides";
+      if (typeof c === "object") return c.combined ? "combined changes" : "your result";
+      return c === "left" ? leftLabel : rightLabel;
+    });
     const same = words.every((w) => w === words[0]);
-    run({
+    void save({
       ...request,
       body: [
         "Oxbow writes your choices into ",
@@ -880,19 +960,19 @@
         same && words.length > 1 ? `: ${words[0]} in all ${words.length} conflicts. ` : ". ",
         "Then git stages the file, which marks the conflict resolved.",
       ],
-      action: { kind: "resolve", path: current, picks: list.map((d) => toResolution(d, sides)), stages: file.stages },
+      action: { kind: "resolve", path: current, picks: list.map((d, i) => toResolution(d, sides, conflicts[i])), stages: file.stages },
     });
   }
 
   /** Git stages an external result verbatim, including binary files and deletions. */
-  function markWorking() {
+  function markWorking(fromEditor = false) {
     if (!current || !file || file.link || waiting) return;
     const name = splitPath(current).name;
-    run({
-      title: `Mark ${name} as resolved?`,
+    void save({
+      title: fromEditor ? `Save and stage ${name}?` : `Mark ${name} as resolved?`,
       body: ["Review the working result of ", { code: current }, ". Git stages the current file or its deletion without rewriting it. The absence of conflict markers does not prove the result is correct."],
       icon: "stage",
-      button: "Mark Resolved",
+      button: fromEditor ? "Save and Stage" : "Mark Resolved",
       status: `Resolving ${name}…`,
       done: `${name} is resolved.`,
       action: { kind: "resolveWorking", path: current, stages: file.stages },
@@ -905,7 +985,7 @@
     const name = splitPath(current).name;
     const label = labelOf(side);
     const exists = side === "ours" ? file.ours : file.theirs;
-    run({
+    void save({
       title: exists ? `Use ${label}’s ${name}?` : `Delete ${name}, as on ${label}?`,
       body: exists
         ? ["The whole file comes from ", { branch: label, color: side === leftSide ? leftColor : rightColor }, "; the other side’s changes to it are dropped."]
@@ -921,9 +1001,13 @@
 
   /** Why the open file can't be merged line by line. */
   const wholeOnly = $derived.by(() => {
-    if (!file || lineByLine) return null;
+    if (!file) return null;
+    if (file.text && file.worktree == null)
+      return "The working file is missing or isn’t readable as text. Review it before staging or explicitly choose a whole version.";
     if (file.binary) return "This is a binary file. Review the working result in your editor and mark it resolved, or use a side’s version.";
     if (file.link) return "This is a symbolic link or a submodule, so it can’t be merged line by line. Pick one side’s version.";
+    if (!file.text) return "This file isn’t UTF-8. Review the working file or choose a whole version.";
+    if (lineByLine || (deleted && mapped)) return null;
     if (!file.ours || !file.theirs) {
       const gone = !file.ours ? labelOf("ours") : labelOf("theirs");
       const kept = !file.ours ? labelOf("theirs") : labelOf("ours");
@@ -967,17 +1051,24 @@
   const textWhy = $derived(file && !file.text ? "This file isn’t UTF-8 text, so it can’t be typed in here. Pick sides, or use the merge tool." : null);
 
   const oldDraft = $derived(current ? (old.get(current) ?? null) : null);
-  /** The old draft's lines; its last line break ends the last line, it doesn't add one. */
-  const oldLines = $derived(oldDraft && oldDraft.result !== "" ? oldDraft.result.replace(/\n$/, "").split("\n") : []);
   const oldWhen = $derived(oldDraft ? since(oldDraft.savedAt) : "");
   /** Why the old draft can't become the text to edit, or null when it can. */
-  const useWhy = $derived(textWhy ?? (asText && asText.text !== asText.start ? "Leave Edit as Text first: the text you typed would be replaced" : null));
+  const useWhy = $derived.by(() => {
+    if (textWhy) return textWhy;
+    if (!lineByLine) return "This conflict can only be resolved with a whole version.";
+    if (asText && asText.text !== asText.start) return "Leave Edit as Text first: the text you typed would be replaced";
+    return null;
+  });
 
   /** Edit the old draft's text as the file's result, from where it was left. */
   function useOld() {
-    if (!current || !file || !oldDraft || useWhy) return;
+    flushEditors();
+    if (!current || !file || !oldDraft || useWhy || wholeOnly) return;
+    textSession++;
+    leaving = false;
+    at = -1;
     // Started from the file as it is, so leaving the text asks first.
-    const start = fileText(file.chunks, picked, sides, showBase, file.openEnd);
+    const start = fileText(file.chunks, picked, sides, showBase, file);
     texts = new Map(texts).set(current, { text: oldDraft.result, start, stray: strayMarkers(oldDraft.result, file.chunks) });
     dropOld();
   }
@@ -990,172 +1081,88 @@
     comparing = false;
   }
 
-  function typedBlock(snapshot: ConflictFile, k: number, value: string) {
-    const choice = picked[k];
-    if (file?.path !== snapshot.path || file.stages !== snapshot.stages || !choice || typeof choice !== "object" || isMerged(choice)) return;
-    decide(k, { lines: splitLines(value) });
+  let reviewKey = $state("");
+  let reviewPanel = $state<ReturnType<typeof ConflictReview>>();
+  let reviewButton = $state<HTMLButtonElement>();
+  export function footerHeight() {
+    return (reviewing ? reviewPanel : grid)?.footerHeight() ?? 0;
+  }
+  const reviewing = $derived(!!reviewKey && reviewKey === syntaxKey && !wholeOnly);
+  const reviewData = $derived(reviewing && file && rows
+    ? reviewDraft(rows, { choices: picked, edits: asText?.edits ?? {} }, sides, file, asText?.text, !gridReady)
+    : null);
+
+  function reviewResult() {
+    flushEditors();
+    gridBase = false;
+    reviewKey = syntaxKey;
   }
 
-  const radius = (edge: string | null) => (edge === "both" ? "9px" : edge === "top" ? "9px 9px 0 0" : edge === "bottom" ? "0 0 9px 9px" : "0");
+  async function backToEditor() {
+    reviewKey = "";
+    await tick();
+    reviewButton?.focus({ preventScroll: true });
+  }
+
+  const stageRoles = $derived<[string, string]>([
+    op.kind === "rebase" ? "Upstream" : "Current",
+    {merge:"Incoming", rebase:"Your commit", cherryPick:"Picked commit", revert:"Revert", stashApply:"Stash", squash:"Squash", am:"Patch"}[op.kind],
+  ]);
+  const notes = $derived(op.kind === "merge"
+    ? [head ? shortId(head.id) + " · " + head.summary : rightNote, op.commit ? shortId(op.commit.id) + " · " + op.commit.summary : leftNote]
+    : sides.left === "ours" ? [leftNote, rightNote] : [rightNote, leftNote]);
 </script>
 
-{#snippet ink(text: string, ranges: readonly CodeRange[])}
-  {#each paintWithSyntax(text, null, ranges, null, false) as piece, k (k)}
-    {@const color = syntaxClass(piece)}{#if color}<span class={color}>{piece.text}</span>{:else}{piece.text}{/if}
-  {/each}
-{/snippet}
-
-{#snippet resultInk(text: string, chunk: number, offset: number)}
-  {@render ink(text, resultRanges(text, chunk, offset))}
-{/snippet}
-
-{#snippet sidePane(items: SideItem[], parts: Block[], label: string, note: string, color: number, choice: Choice | null, stage: Stage)}
-  {@const syntax = sideLoad?.key === syntaxKey ? highlightedSides[stage] : undefined}
-  <section class="pane" aria-label="{label}’s version">
-    <header class="pane-head">
-      <span class="cap" style:background={tint(color, "label")} style:color={plate(color)}>{label}</span>
-      <span class="ellipsis note">{note}</span>
-    </header>
-    <div class="code side mono selectable numbered-pane">
-      {#each parts as part (part.start)}
-        <Lazy lines={part.rows} of={items} force={reach !== null && part.first <= reach && reach <= part.last} onDraw={syntax && drawSide(syntax, items, part)}>
-          {#each items.slice(part.start, part.end) as item, j (j)}
-            {@render sideItem(item, label, color, choice, syntax)}
-          {/each}
-        </Lazy>
-      {/each}
-    </div>
-  </section>
-{/snippet}
-
-{#snippet sideItem(item: SideItem, label: string, color: number, choice: Choice | null, syntax: SideSyntax | undefined)}
-        {#if item.kind === "head"}
-          {@const decision = picked[item.k] ?? null}
-          {@const chosen = choice !== null && (decision === choice || decision === "both")}
-          <div class="chead" class:current={at === item.k && !asText} data-conflict={item.k} style:background={tint(color, "bar")}>
-            <span style:color={plate(color)}>Conflict {item.k + 1}</span>
-            <span class="spacer"></span>
-            {#if choice === null || asText}
-              <!-- The base and the text: nothing to take from here. -->
-            {:else if chosen}
-              <span class="in" style:color={plate(color)}><LucideIcon name="check" size={13} /> In result</span>
-            {:else if isMerged(decision)}
-              <span class="in" style:color={plate(color)}><LucideIcon name="check" size={13} /> Merged in result</span>
-            {:else if decision !== null && typeof decision === "object"}
-              <span class="in muted">Typed in the result</span>
-            {:else}
-              <button class="take" onclick={() => decide(item.k, choice)}>Take {label}</button>
-            {/if}
-          </div>
-        {:else if item.kind === "empty"}
-          <div class="line inblock end" style:background={tint(color, "soft")}><span class="no code-line-number"></span><span class="text gone">Nothing here: {choice === null ? "these lines weren’t there" : `${label} removed these lines`}</span></div>
-        {:else if item.kind === "fold"}
-          <div class="fold"><LucideIcon name="ellipsis" size={13} /> {item.count} unchanged {item.count === 1 ? "line" : "lines"}</div>
-        {:else}
-          {@const sourceLine = syntax?.lines[item.no - 1] ?? item.no}
-          <div class="line" class:inblock={item.k !== null} class:end={item.end} style:background={item.k !== null ? tint(color, "soft") : undefined}>
-            <span class="no code-line-number">{sourceLine || ""}</span><span class="text">{@render ink(item.text, sideRanges(syntax, sourceLine, item.text))}</span>
-          </div>
-        {/if}
-{/snippet}
-
-<!-- A piece of a block of the result: agreed lines, or a conflict's head and the lines picked. -->
-{#snippet resultPiece(piece: Piece, name: string)}
-  {@const chunk = file!.chunks[piece.ci]}
-  {@const first = starts[piece.ci] + piece.from}
-  {#if chunk.kind === "same"}
-    {#each chunk.lines.slice(piece.from, piece.to) as text, j (j)}
-      <div class="line"><span class="no code-line-number">{first + j}</span><span class="text">{@render resultInk(text, piece.ci, piece.from + j)}</span></div>
-    {/each}
-  {:else}
-    {@const k = piece.k}
-    {@const choice = picked[k] ?? null}
-    {#if piece.head && !choice}
-      <div class="open" class:current={at === k} data-conflict={k}>
-        <div class="open-head">
-          <span class="ellipsis">Conflict {k + 1} · {mergedRows[k] ? "the sides changed different lines" : "both sides changed these lines"}</span>
-          <span class="spacer"></span>
-          {#if mergedRows[k]}<button class="pick merge" title="Take both changes: each side changed other lines of the version they started from" onclick={() => merge(k)}>Merge</button>{/if}
-          <button class="pick" style:color={plate(leftColor)} onclick={() => decide(k, "left")}>{leftLabel}</button>
-          <button class="pick" style:color={plate(rightColor)} onclick={() => decide(k, "right")}>{rightLabel}</button>
-          <button class="pick" onclick={() => decide(k, "both")}>Both</button>
-          {#if !textWhy}<button class="pick" title="Type the lines yourself, starting from both sides" onclick={() => edit(k)}>Edit</button>{/if}
-        </div>
-        <div class="placeholder">Pick a side, keep both, or edit</div>
-      </div>
-    {:else if choice && isMerged(choice)}
-      {#if piece.head}
-        <div class="bar merged" class:current={at === k} data-conflict={k}>
-          <span>Conflict {k + 1}: merged by Oxbow, both changes in</span>
-          {#if !textWhy}<button class="undo" onclick={() => edit(k)}>Edit</button>{/if}
-          <button class="undo" onclick={() => decide(k, null)}>Undo</button>
-        </div>
-      {/if}
-      {#each (mergedRows[k] ?? choice.lines.map((text) => ({ text, from: null, edge: null }))).slice(piece.from, piece.to) as line, j (j)}
-        <div class="line automerged" class:picked={!!line.from} style:background={line.from ? tint(colorFor(line.from), "bar") : undefined} style:border-radius={radius(line.edge)}>
-          <span class="no code-line-number">{first + j}</span><span class="text">{@render resultInk(line.text, piece.ci, piece.from + j)}</span>
-        </div>
-      {/each}
-    {:else if piece.head && choice && typeof choice === "object"}
-      {@const value = joinLines(choice.lines)}
-      {@const snapshot = file!}
-      <div class="bar" class:current={at === k} data-conflict={k}>
-        <span>Conflict {k + 1}: typed by you{value === "" ? " · no lines, the conflict goes" : ""}</span>
-        <button class="undo" onclick={() => decide(k, null)}>Undo</button>
-      </div>
-      <div class="typed">
-        <EditBox
-          path={snapshot.path}
-          {value}
-          first={starts[piece.ci]}
-          tintOf={() => "color-mix(in srgb, var(--accent) 9%, transparent)"}
-          label="Conflict {k + 1} of {name}"
-          focus={fresh === k}
-          onedit={(typed) => typedBlock(snapshot, k, typed)}
-          bind:this={inlineBoxes[k]}
-        />
-      </div>
-    {:else if choice && typeof choice !== "object"}
-      {#if piece.head}
-        <div class="bar" class:current={at === k} data-conflict={k}>
-          <span>Conflict {k + 1}: {choice === "both" ? `both, ${leftLabel} first` : `took ${choice === "left" ? leftLabel : rightLabel}`}</span>
-          {#if !textWhy}<button class="undo" onclick={() => edit(k)}>Edit</button>{/if}
-          <button class="undo" onclick={() => decide(k, null)}>Undo</button>
-        </div>
-      {/if}
-      {#each pickedLines(chunk, choice).slice(piece.from, piece.to) as line, j (j)}
-        <div class="line picked" style:background={tint(colorFor(line.from), "bar")} style:border-radius={radius(line.edge)}>
-          <span class="no code-line-number">{first + j}</span><span class="text">{@render resultInk(line.text, piece.ci, piece.from + j)}</span>
-        </div>
-      {/each}
-    {/if}
+{#snippet reviewText(search: ColumnSearch | undefined)}
+  {#if file && asText}
+    {#key textSession}
+      <EditBox {search} path={file.path} value={asText.text} syntaxText={maskConflictMarkers} tintOf={textTint}
+        label="Result of {file.path}" immediate onedit={typedText} bind:this={textBox} />
+    {/key}
   {/if}
 {/snippet}
 
+{#snippet wholeFile(side: ConflictSide | "result")}
+  {#if file}
+    <div class="version">
+      {#if side === "result"}
+        <span>{wholeOnly}</span>
+        {#if !file.link}<button class="button small" disabled={saving || !!waiting} onclick={() => markWorking()}>Mark Working File Resolved</button>{/if}
+      {:else}
+        <button class="button small" disabled={saving || !!waiting} onclick={() => takeFile(side)}>
+          {file[side] ? "Use " + labelOf(side) + "’s Version" : "Delete File"}
+        </button>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
+<svelte:window onkeydowncapture={previewKeys}/>
 <div class="conflicts">
-  <aside class="files" aria-label="Conflicted files">
+  {#if drawer}<button class="shade" aria-label="Close files" onclick={closeDrawer}></button>{/if}
+  <aside class="files" class:drawer class:hidden={!filesVisible} aria-label="Conflicted files">
     <div class="ghead">
       <span>Conflicts</span>
       {#if step}<span class="count">{resolved.length} of {seen.length} {seen.length === 1 ? "file" : "files"} resolved</span>{/if}
     </div>
     <div class="track"><span class="fill" style:width="{seen.length ? (resolved.length / seen.length) * 100 : 0}%"></span></div>
     {#if step && conflicted.length}
-      <button class="button small apply-all" disabled={applying} title="In every conflicted file, merge the conflicts where the sides changed different lines; the others stay for you" onclick={applyAll}>
+      <button class="button small apply-all" disabled={applying || reviewing || saving} data-tooltip="In every conflicted file, merge the conflicts where the sides changed different lines; the others stay for you" onclick={applyAll}>
         {applying ? "Merging…" : "Apply Non-Conflicting Changes"}
       </button>
     {/if}
     {#key step}
       <FileListPane variant="conflicts" title="Files" {groups} color={rightColor} selected={current}
-        loading={!step ? "Reading files…" : undefined} onOpen={entry => open(entry.path)}>
+        loading={!step ? "Reading files…" : undefined} onOpen={entry => selectFile(entry.path)}>
         {#snippet metadata(entry, group)}
           {@const path = entry.path}
           {@const merged = mergedIn(path)}
-          {@const left = group.disabled ? 0 : conflictsIn(path)}
+          {@const left = !conflicted.includes(path) ? 0 : conflictsIn(path)}
           {@const strays = texts.get(path)?.stray ?? 0}
-          {@const note = group.disabled ? (group.label === "Resolved" ? "Resolved · staged" : group.label) : conflictNote(path, left, strays)}
+          {@const note = !conflicted.includes(path) ? (group.label === "Resolved" ? "Resolved · staged" : group.label) : conflictNote(path, left, strays)}
           {@const text = [note, !group.disabled && old.has(path) && "old draft", merged && `${merged} merged by Oxbow`].filter(Boolean).join(" · ")}
           {@const ready = group.disabled || left === 0 && !strays}
-          <span class="sub ellipsis" class:green={ready} class:orange={!ready} title={text}>{text}</span>
+          <span class="sub ellipsis" class:green={ready} class:orange={!ready} data-tooltip={text}>{text}</span>
         {/snippet}
       </FileListPane>
     {/key}
@@ -1172,7 +1179,7 @@
     </p>
   </aside>
 
-  <div class="work" bind:this={work} style:--digits={digits}>
+  <div class="work" style:--digits={digits}>
     {#if error}
       <p class="empty error">{error}</p>
     {:else if !step}
@@ -1183,164 +1190,84 @@
         <span class="title">Every conflict is resolved</span>
         <span>{op.kind === "merge" || op.kind === "squash" ? "Commit the merge" : op.kind === "stashApply" ? "Finish" : "Continue"} with the button in the banner above.</span>
       </div>
+    {:else if preview}
+      <div class="filebar">{preview.path} · Staged</div>
+      <pre class="staged selectable">{preview.text ?? "File deleted"}</pre>
+    {:else if loadingSides}
+      <p class="empty">Reading conflict…</p>
     {:else if file}
-      {@const p = splitPath(file.path)}
-      <div class="filebar">
-        <span class="fname ellipsis"><span class="dir">{p.dir}</span>{p.name}</span>
-        {#if kind}<span class="kind ellipsis" title={kind.long}>{kind.long}</span>{/if}
-        <span class="spacer"></span>
-        {#if waiting === current}
-          <span class="waitnote">Save and quit {toolLabel} to come back here.</span>
-        {/if}
-        {#if lineByLine}
-          <button
-            class="chip"
-            class:on={showBase}
-            aria-pressed={showBase}
-            disabled={!file.base}
-            title={file.base ? "Show the version both sides started from" : "Both sides added this file, so there is no version they started from"}
-            onclick={() => prefs.set("oxbow.conflicts.showBase", !prefs.get("oxbow.conflicts.showBase"))}
-          >
-            Common Ancestor
-          </button>
-        {/if}
-        <button class="button small" disabled={!!toolWhy || !!waiting} title={toolWhy ?? `Open the working file in ${toolLabel}; git stages it if the tool reports success`} onclick={openTool}>
-          {waiting === current ? `Waiting for ${toolLabel}…` : `Open in ${toolLabel}`}
-        </button>
-      </div>
-      {#if tool && !toolWhy}
-        <div class="olddraft">Git stages the file if the tool reports success. Git controls this file until the tool exits. If it fails or cancels, Git restores the prelaunch file; save a separate copy in the tool to keep unfinished edits. Undo does not restore conflict stages or rerere records.</div>
-      {/if}
-      {#if wholeOnly}
-        <div class="empty">
-          <span class="explain">{wholeOnly}</span>
-          <div class="buttons">
-            {#if !file.link}<button class="button primary" disabled={!!waiting} onclick={markWorking}>Mark Working File Resolved</button>{/if}
-            <button class="button" onclick={() => takeFile(leftSide)}>{(leftSide === "ours" ? file.ours : file.theirs) ? `Use ${leftLabel}’s Version` : `Delete, as on ${leftLabel}`}</button>
-            <button class="button" onclick={() => takeFile(rightSide)}>{(rightSide === "ours" ? file.ours : file.theirs) ? `Use ${rightLabel}’s Version` : `Delete, as on ${rightLabel}`}</button>
+      {#key syntaxKey}
+        <!-- Keep the three editors and their selection, scroll and undo stack alive. -->
+        <div class="editing" class:hidden={reviewing} inert={reviewing || saving}>
+        {#if oldDraft}
+          <div class="olddraft">
+            Previous draft · {oldWhen}
+            <button class="button small" onclick={() => comparing = !comparing}>{comparing ? "Close Comparison" : "Compare"}</button>
+            {#if comparing}
+              <button class="button small" disabled={!!useWhy || !!wholeOnly} data-tooltip={useWhy ?? undefined} onclick={useOld}>Use as Text</button>
+              <button class="button small" onclick={dropOld}>Discard Draft</button>
+            {/if}
           </div>
+          {#if comparing}<pre class="staged selectable">{oldDraft.result || "Empty file"}</pre>{/if}
+        {/if}
+        {#if !mapped && lineByLine && !wholeOnly}
+          <div class="olddraft">Full versions could not be aligned. Only conflict lines are shown on the sides.</div>
+        {/if}
+        {#if leaving}
+          <div class="leaving">
+            Start from the index sides? The current text stays available for comparison.
+            <button class="button small" onclick={() => leaving = false}>Keep Editing</button>
+            <button class="button small" onclick={dropText}>Choose from Sides</button>
+          </div>
+        {:else if !gridReady && asText && !wholeOnly}
+          <div class="olddraft">Review the text in Result before staging. Choose from Sides keeps a copy for comparison.</div>
+        {/if}
+        {#if !toolWhy && tool}
+          <div class="olddraft">Git stages the file if the tool succeeds and restores the prelaunch file on failure. Save a separate copy to keep unfinished edits.</div>
+        {/if}
+        <ConflictGrid bind:this={grid} rows={rows ?? []} path={file.path} stages={file.stages} {sides}
+          colors={sides.left === "ours" ? [leftColor, rightColor] : [rightColor, leftColor]}
+          {notes} roles={stageRoles} target={op.branch ?? op.oursLabel}
+          reviewValue={asText?.text} review={!gridReady && asText && !wholeOnly ? reviewText : undefined}
+          whole={wholeOnly ? wholeFile : undefined} countText={open_} textAt={at} {moveText}
+          {picked} {deleted} edits={asText?.edits ?? {}} change={changeGrid} stage={markResolved} busy={saving || !!waiting}
+          baseText={baseLoaded ? stageSources.base?.text ?? null : undefined}
+          base={file.base} {loadBase} numbers={baseLines} bind:showBase={gridBase} ink={gridInk} draw={drawGrid}>
+          {#snippet extras()}
+            {#if draftNote?.kind === "failed"}<span class="orange" data-tooltip={draftNote.why}>Draft not saved</span>
+            {:else if draftNote && hasWork(picked, asText)}<span class="saved">Draft saved</span>{/if}
+            {#if !wholeOnly && !deleted}
+              {#if gridReady}<button class="button small" onclick={startText}>Edit as Text</button>
+              {:else if !leaving}<button class="button small" onclick={stopText}>Choose from Sides</button>{/if}
+            {/if}
+            {#if !toolWhy}<button class="button small" disabled={!!waiting} onclick={openTool}>Open in {toolLabel}</button>{/if}
+            <span class="spacer"></span>
+            {#if !wholeOnly && rows}
+              <button bind:this={reviewButton} class="button small review-button" disabled={saving || !!waiting || applying}
+                onclick={reviewResult}><LucideIcon name="file-diff" size={15}/>Review Result</button>
+            {/if}
+          {/snippet}
+        </ConflictGrid>
         </div>
-      {:else}
-        {#key `${current}:${file.stages}`}
-          <div class="sides">
-            {#if showBase}
-              {@render sidePane(baseItems, baseBlocks, "Common ancestor", "Before both changes", NO_BRANCH_COLOR, null, "base")}
-            {/if}
-            {@render sidePane(leftItems, leftBlocks, leftLabel, leftNote, leftColor, "left", leftSide)}
-            {@render sidePane(rightItems, rightBlocks, rightLabel, rightNote, rightColor, "right", rightSide)}
-          </div>
-          <section class="pane result" aria-label="Result">
-            <header class="pane-head">
-              <b>Result</b>
-              {#if asText && asText.text === file.worktree}<span class="small note">· Working file</span>{/if}
-              <span class="stepper">
-                <button class="step" aria-label="Previous conflict" title="Previous conflict (⇧⌥F5)" disabled={!stepCount} onclick={() => stepConflict(-1)}>
-                  <LucideIcon name="chevron-left" size={13} />
-                </button>
-                <button class="step" aria-label="Next conflict" title="Next conflict (⌥F5)" disabled={!stepCount} onclick={() => stepConflict(1)}>
-                  <LucideIcon name="chevron-right" size={13} />
-                </button>
-                <span class="small note">
-                  {#if at >= 0 && at < stepCount}Conflict {at + 1} of {stepCount}{:else}{stepCount} {stepCount === 1 ? "conflict" : "conflicts"}{/if}
-                </span>
-              </span>
-              {#if open_}
-                <span class="orange small">· {open_} left</span>
-              {:else if stray}
-                <span class="orange small" title="Lines that look like conflict markers, without the rest of their block">· {stray} stray {stray === 1 ? "marker" : "markers"}</span>
-              {:else if asText?.text === file.worktree}
-                <span class="small note">· Review before staging</span>
-              {:else}
-                <span class="green small">· All decided</span>
-              {/if}
-              {#if draftNote?.kind === "failed"}
-                <span class="orange small" title={draftNote.why}>· Draft not saved</span>
-              {:else if draftNote && hasWork(picked, asText)}
-                <span class="saved small" title="Your choices and text are saved in Oxbow’s own data, not in the repository, so quitting Oxbow keeps them. Mark Resolved writes them into the file.">· Draft saved</span>
-              {/if}
-              <span class="spacer"></span>
-              <button
-                class="chip"
-                class:on={!!asText}
-                aria-pressed={!!asText}
-                disabled={!!textWhy}
-                title={textWhy ?? (asText ? "Start from the index sides; the current text stays available as an old draft" : "Type the whole file, with git’s markers around the conflicts still open")}
-                onclick={() => (asText ? stopText() : startText())}
-              >
-                {asText ? "Choose from Sides" : "Edit as Text"}
-              </button>
-              {#if !asText && simpleOpen}
-                <button class="button small" onclick={applySimple} title="Merge the {simpleOpen} {simpleOpen === 1 ? 'conflict' : 'conflicts'} of this file where the sides changed different lines; the others stay for you">Apply Non-Conflicting Changes</button>
-              {/if}
-              {#if !asText}
-                <button class="button small" onclick={() => takeFile(leftSide)} title="Use {leftLabel}’s whole file">All {leftLabel}</button>
-                <button class="button small" onclick={() => takeFile(rightSide)} title="Use {rightLabel}’s whole file">All {rightLabel}</button>
-              {/if}
-              <button
-                class="button primary small"
-                disabled={open_ > 0 || !!waiting}
-                title={open_ ? (asText ? "Remove every conflict marker first" : "Decide every conflict first") : undefined}
-                onclick={markResolved}
-              >
-                Mark Resolved
-              </button>
-            </header>
-            {#if oldDraft && comparing}
-              <div class="olddraft">
-                <span class="ellipsis">Your draft from {oldWhen}, for other versions of {p.name}. It isn’t put back by itself.</span>
-                <span class="spacer"></span>
-                <button class="button small" disabled={!!useWhy} title={useWhy ?? "Edit this text as the result of the file"} onclick={useOld}>Use as Text</button>
-                <button class="button small" onclick={dropOld}>Discard Draft</button>
-                <button class="button small" onclick={() => (comparing = false)}>Back to Result</button>
-              </div>
-            {:else if oldDraft}
-              <div class="olddraft">
-                <span class="ellipsis">A draft from {oldWhen} was made for other versions of {p.name}, so it isn’t put back.</span>
-                <span class="spacer"></span>
-                <button class="button small" onclick={() => (comparing = true)}>Compare</button>
-                <button class="button small" onclick={dropOld}>Discard Draft</button>
-              </div>
-            {/if}
-            {#if leaving}
-              <div class="leaving">
-                <span>Start from the index sides? The current result is kept as an old draft for comparison.</span>
-                <span class="spacer"></span>
-                <button class="button small" onclick={() => (leaving = false)}>Keep Editing</button>
-                <button class="button small" onclick={dropText}>Choose from Sides</button>
-              </div>
-            {/if}
-            {#if asText && asText.text === file.worktree}
-              <div class="olddraft">Review this working result before staging. No markers does not prove it is correct.</div>
-            {/if}
-            <div class="code mono selectable numbered-pane">
-              {#if oldDraft && comparing}
-                {#each oldLines as line, i (i)}
-                  <div class="line"><span class="no code-line-number">{i + 1}</span><span class="text">{line}</span></div>
-                {:else}
-                  <p class="placeholder">An empty file: every line was taken out.</p>
-                {/each}
-              {:else if asText}
-                <EditBox path={file.path} value={asText.text} syntaxText={maskConflictMarkers} tintOf={textTint} label="The whole result of {p.name}" onedit={typedText} bind:this={textBox} />
-              {:else}
-                {#each resultParts as part, b (b)}
-                  <Lazy lines={partRows(part)} of={resultParts} force={keepDrawn(part)} onDraw={resultCode?.key === syntaxKey ? drawResult(resultCode, part) : undefined}>
-                    {#each part.pieces as piece (`${piece.ci}:${piece.from}`)}
-                      {@render resultPiece(piece, p.name)}
-                    {/each}
-                  </Lazy>
-                {/each}
-              {/if}
-            </div>
-          </section>
-        {/key}
-      {/if}
+        {#if reviewData}
+          <ConflictReview bind:this={reviewPanel} path={file.path} stages={file.stages} draft={reviewData}
+            roles={stageRoles} ours={op.oursLabel} theirs={op.theirsLabel} target={op.branch ?? op.oursLabel}
+            base={file.base} pending={gridReady ? picked.filter(unresolved).length : open_}
+            stage={markResolved} back={backToEditor} busy={saving || !!waiting || applying} />
+        {/if}
+      {/key}
     {/if}
   </div>
 </div>
 
 <style>
+  .staged {overflow:auto;white-space:pre-wrap;font:var(--code-size)/var(--code-line) var(--code-font);padding:12px}
+  .files.hidden { display: none; }
+  .files.drawer { position: absolute; inset: 0 auto 0 0; z-index: 6; box-shadow: var(--shadow-pop); }
+  .shade { position: absolute; inset: 0; background: var(--dim); z-index: 5; border: 0; }
   /* No cards: the files on the graph's paper, the two sides and the result parted by hairlines. */
   .conflicts {
+    position: relative;
     flex-grow: 1;
     display: flex;
     min-height: 0;
@@ -1365,9 +1292,6 @@
     font-weight: 600;
     color: var(--text2);
   }
-  .sub-head {
-    margin-top: 12px;
-  }
   .count {
     font-weight: 400;
   }
@@ -1384,9 +1308,6 @@
     background: var(--green);
     transition: width 0.25s;
   }
-  .dir {
-    color: var(--text2);
-  }
   .sub {
     flex: none;
     max-width: 55%;
@@ -1401,16 +1322,6 @@
   .apply-all {
     align-self: stretch;
     margin: 6px 4px 2px;
-  }
-  .pick.merge {
-    color: var(--accent);
-  }
-  .bar.merged span:first-child {
-    color: var(--accent);
-  }
-  .small {
-    font-size: var(--text-small);
-    white-space: nowrap;
   }
   .tip {
     margin-top: 8px;
@@ -1429,7 +1340,12 @@
     line-height: 1.45;
     color: var(--text2);
   }
+  .editing { display: contents; }
+  .editing.hidden { display: none; }
+  .review-button { white-space: nowrap; gap: 5px; }
   .work {
+    container-type: inline-size;
+    flex-basis: 0;
     /* Room for the longest line number, as a file may have 100,000 lines. */
     --gutter: max(36px, calc(var(--digits) * 1ch + 14px));
     flex-grow: 1;
@@ -1438,53 +1354,6 @@
     flex-direction: column;
     min-height: 0;
   }
-  .sides {
-    display: flex;
-    height: 42%;
-    min-height: 150px;
-    border-bottom: 1px solid var(--sep);
-  }
-  .sides > .pane + .pane {
-    border-left: 1px solid var(--sep);
-  }
-  .pane {
-    flex: 1;
-    min-width: 0;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    background: var(--win);
-    overflow: hidden;
-  }
-  .result {
-    flex: 1;
-  }
-  .pane-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    height: 38px;
-    flex-shrink: 0;
-    padding: 0 10px;
-    border-bottom: 1px solid var(--sep);
-    font-size: var(--text-small);
-  }
-  .result > .pane-head {
-    height: auto;
-    min-height: 38px;
-    flex-wrap: wrap;
-    padding: 6px 10px;
-  }
-  .cap {
-    padding: 1px 8px;
-    border-radius: var(--radius-m);
-    font-weight: 500;
-    white-space: nowrap;
-  }
-  .note {
-    color: var(--text2);
-    min-width: 0;
-  }
   .ellipsis {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1492,117 +1361,6 @@
   }
   .spacer {
     flex-grow: 1;
-  }
-  .code {
-    flex-grow: 1;
-    overflow: auto;
-    overflow-anchor: none;
-    padding: 6px 8px 10px;
-    font-family: var(--code-font);
-    font-size: var(--code-size);
-    line-height: var(--code-line);
-    tab-size: var(--tab);
-    color: var(--code-fg, var(--code));
-    background: var(--surface-code);
-  }
-  .line {
-    display: grid;
-    grid-template-columns: var(--gutter) 1fr;
-  }
-  /* Side panes are narrow: lines scroll sideways instead of wrapping. */
-
-  .no {
-    padding-right: 10px;
-  }
-  .text {
-    white-space: pre-wrap;
-    word-break: break-all;
-    padding-right: 8px;
-  }
-  .gone {
-    font-style: italic;
-    color: var(--text2);
-    font-family: var(--font);
-  }
-  .chead {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    height: 26px;
-    margin-top: 4px;
-    padding: 0 4px 0 10px;
-    border-radius: var(--radius-m) var(--radius-m) 0 0;
-    font-family: var(--font);
-    font-size: var(--text-caption);
-    font-weight: 600;
-  }
-  .take,
-  .pick {
-    height: 20px;
-    padding: 0 9px;
-    border-radius: var(--radius-s);
-    background: var(--field);
-    font-family: var(--font);
-    font-size: var(--text-caption);
-    font-weight: 600;
-  }
-  .in :global(svg),
-  .fold :global(svg) {
-    vertical-align: -2px;
-  }
-  .in {
-    font-weight: 500;
-    padding-right: 6px;
-  }
-  .inblock.end {
-    border-radius: 0 0 var(--radius-m) var(--radius-m);
-    margin-bottom: 4px;
-  }
-  .fold {
-    margin: 4px 0;
-    padding: 0 12px;
-    height: 22px;
-    line-height: 22px;
-    border-radius: var(--radius-m);
-    background: var(--field);
-    color: var(--text2);
-    font-family: var(--font);
-    font-size: var(--text-caption);
-  }
-  .open {
-    margin: 4px 0;
-    border-radius: var(--radius-m);
-    background: var(--orange-soft);
-  }
-  .open-head {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    height: 28px;
-    padding: 0 6px 0 10px;
-    font-family: var(--font);
-    font-size: var(--text-caption);
-    font-weight: 600;
-    color: var(--orange);
-  }
-  .placeholder {
-    padding: 0 10px 6px calc(var(--gutter) + 10px);
-    font-style: italic;
-    color: var(--text2);
-  }
-  .bar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 4px;
-    padding: 0 6px 2px calc(var(--gutter) + 10px);
-    font-family: var(--font);
-    font-size: var(--text-caption);
-    color: var(--text2);
-  }
-  .undo {
-    font-size: var(--text-caption);
-    color: var(--accent-text);
   }
   .filebar {
     display: flex;
@@ -1616,64 +1374,16 @@
     background: var(--win);
     font-size: var(--text-small);
   }
-  .fname {
-    font-weight: 600;
-    flex-shrink: 0;
-    max-width: 45%;
-  }
-  .fname .dir {
-    font-weight: 400;
-  }
-  .kind {
-    color: var(--text2);
-    min-width: 0;
-    flex-shrink: 2;
-  }
-  .waitnote {
-    color: var(--text2);
-    white-space: nowrap;
-  }
-  /* A toggle that reads as one: lit while on. */
-  .chip {
-    height: 24px;
-    padding: 0 10px;
-    border-radius: var(--radius-pill);
-    font-size: var(--text-small);
-    white-space: nowrap;
-    color: var(--text2);
-    border: 0.5px solid var(--sep);
-  }
-  .chip.on {
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
-    border-color: transparent;
-    color: var(--accent-text);
-    font-weight: 500;
-  }
-  .chip:disabled {
-    opacity: 0.45;
-  }
-  .stepper {
+  .version {
     display: flex;
+    flex-direction: column;
     align-items: center;
-    gap: 2px;
-    margin-left: 4px;
+    width: 100%;
+    padding: 12px;
+    gap: 12px;
+    font: var(--text-small) var(--ui-font, system-ui);
   }
-  .stepper .note {
-    margin-left: 4px;
-    white-space: nowrap;
-  }
-  .step {
-    width: 22px;
-    height: 22px;
-    border-radius: var(--radius-pill);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--icon);
-  }
-  .step:disabled {
-    opacity: 0.4;
-  }
+  .olddraft + .staged {max-height: 25%}
   .leaving {
     display: flex;
     flex-wrap: wrap;
@@ -1685,10 +1395,6 @@
     background: var(--orange-soft);
     font-size: var(--text-small);
   }
-  .typed {
-    margin: 0 0 4px;
-  }
-  /* A draft that no longer fits the file: a quiet note, not a warning. */
   .olddraft {
     display: flex;
     flex-wrap: wrap;
@@ -1702,18 +1408,6 @@
   }
   .saved {
     color: var(--text2);
-  }
-  .muted {
-    color: var(--text2);
-  }
-  /* The conflict stepped to: a quiet ring in the accent. */
-  .open.current,
-  .chead.current {
-    box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 45%, transparent);
-  }
-  .bar.current span:first-child {
-    color: var(--text);
-    font-weight: 600;
   }
   .empty {
     flex-grow: 1;
@@ -1735,18 +1429,7 @@
     display: inline-flex;
     color: var(--green);
   }
-  .explain {
-    max-width: 420px;
-    line-height: 1.5;
-  }
   .error {
     color: var(--red);
-  }
-  .buttons {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 8px;
-    margin-top: 8px;
   }
 </style>

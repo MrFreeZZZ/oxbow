@@ -12,6 +12,16 @@ export function zoomStep(scale: number, direction: number): number {
     : [...levels].reverse().find(k => k < scale - 1e-6) ?? scale / 2;
 }
 
+export function wheelZoomFactor(
+  event: Pick<WheelEvent, "ctrlKey" | "shiftKey" | "metaKey" | "altKey" | "deltaY" | "deltaMode">,
+  pageHeight: number,
+) {
+  if (!event.ctrlKey || event.shiftKey || event.metaKey || event.altKey || !event.deltaY) return null;
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? pageHeight : 1;
+  const delta = Math.min(200, Math.max(-200, event.deltaY * unit));
+  return Math.exp(-delta * 0.0025);
+}
+
 /** One canvas for both panes. Overlays use the new picture's proportions. */
 export function imageCanvas(before: Size | null, after: Size | null, pair: boolean): Size {
   const reference = after ?? before;
@@ -22,9 +32,10 @@ export function imageCanvas(before: Size | null, after: Size | null, pair: boole
 }
 
 /** Center is a fraction of the image, so resizing the pane keeps the same detail in view. */
-export function imageFrame(canvas: Size, viewport: Size, zoom: ImageZoom, center: Point) {
+export function imageFrame(canvas: Size, viewport: Size, manualZoom: ImageZoom | null, center: Point) {
   const widthScale = Math.max(1, viewport.width) / canvas.width;
   const fit = Math.min(widthScale, Math.max(1, viewport.height) / canvas.height);
+  const zoom = manualZoom ?? (fit >= 1 ? 1 : "fit");
   const scale = zoom === "fit" ? fit : zoom === "width" ? widthScale : zoom;
   const width = canvas.width * scale;
   const height = canvas.height * scale;
@@ -39,7 +50,7 @@ export function imageFrame(canvas: Size, viewport: Size, zoom: ImageZoom, center
   const min = Math.min(0.01, fit);
   const max = Math.max(8, widthScale);
   return {
-    scale, min, max, width, height, visibleWidth, visibleHeight,
+    zoom, scale, min, max, width, height, visibleWidth, visibleHeight,
     left: visibleWidth / 2 - focus.x * width,
     top: visibleHeight / 2 - focus.y * height,
     canPan: width - visibleWidth > 0.01 || height - visibleHeight > 0.01,
@@ -47,12 +58,16 @@ export function imageFrame(canvas: Size, viewport: Size, zoom: ImageZoom, center
       return bound({ x: focus.x - dx / width, y: focus.y - dy / height }, scale);
     },
     // Keep the pixel under the pointer in place until the edge of the picture is reached.
-    zoomAt(target: number, dx = 0, dy = 0) {
+    zoomAt(target: number, dx = 0, dy?: number) {
       const next = Math.max(min, Math.min(max, target));
       const shift = 1 / scale - 1 / next;
+      // The top stays fixed as the visible area grows. Toolbar zoom keeps the center.
+      const nextHeight = Math.min(canvas.height * next, viewport.height);
+      const y = dy === undefined ? focus.y
+        : focus.y + (dy * shift + (nextHeight - visibleHeight) / (2 * next)) / canvas.height;
       return {
         scale: next,
-        center: bound({ x: focus.x + dx * shift / canvas.width, y: focus.y + dy * shift / canvas.height }, next),
+        center: bound({ x: focus.x + dx * shift / canvas.width, y }, next),
       };
     },
   };

@@ -10,11 +10,10 @@
   import { fileDeletionWidth, lane, plate, shortId, tint } from "./format";
   import LucideIcon from "./LucideIcon.svelte";
   import Menu from "./Menu.svelte";
-  import { diffSettings, prefs, wholeByDefault } from "./prefs.svelte";
+  import { diffSettings, wholeByDefault } from "./prefs.svelte";
   import { useRepoScope } from "./repoScope";
   import { comparisonCounts, mergeStashPages, originalStashFile, stashDiffGroups, stashFiles, stashStatus, type StashRow } from "./stashView";
   import { stashSummary } from "./stashList";
-  import { tooltip } from "./tooltip";
   import type { Comparison, DiffPage, FileChange, FileDiff, StashCheck } from "./types";
 
   let { row, path, base, here, version, comparing, panelActions, onCloseCompare, check, checkError, retry,
@@ -36,7 +35,9 @@
     menuOpen: boolean;
   } = $props();
 
+  import { ignoreSpaces } from "./textFilters";
   const scope = useRepoScope();
+  const ignoring = $derived(scope.textSelection.has(ignoreSpaces));
   const { api } = scope;
   const id = $derived(row.stash.id);
   const index = $derived(row.stash.index);
@@ -65,7 +66,7 @@
   const COMPARE = `stash-compare-${instance}`;
   function count(comparison: Comparison, first: FileChange[], token: number) {
     // Whitespace-filtered diffs do not contain the full line counts.
-    const skip = prefs.get("oxbow.diff.ignoreWhitespace") ? 0 : first.length;
+    const skip = ignoring ? 0 : first.length;
     if (skip === comparison.files.length) {
       counted = first;
       return;
@@ -110,13 +111,13 @@
 
   function readFile(file: string, full: boolean, comparison: Comparison | null) {
     return comparison
-      ? api.compareDiff(comparison.from, comparison.targetId, file, whole, full, full ? FULL : DIFF)
-      : api.commitDiff(id, file, whole, full, full ? FULL : DIFF);
+      ? api.compareDiff(comparison.from, comparison.targetId, file, whole, full, full ? FULL : DIFF, ignoring)
+      : api.commitDiff(id, file, whole, full, full ? FULL : DIFF, ignoring);
   }
   function readPage(start: number, comparison: Comparison | null) {
     return comparison
-      ? api.compareDiffPage(comparison.from, comparison.targetId, start, 4000, whole, DIFF)
-      : api.commitDiffPage(id, start, 4000, whole, DIFF);
+      ? api.compareDiffPage(comparison.from, comparison.targetId, start, 4000, whole, DIFF, ignoring)
+      : api.commitDiffPage(id, start, 4000, whole, DIFF, ignoring);
   }
 
   // Return from a single file to the already loaded pages of this stash only.
@@ -127,7 +128,7 @@
       suspended = page = tail = result = counted = null;
       return;
     }
-    const key = `${id}:${whole}:${diffSettings()}:${refresh}`;
+    const key = `${id}:${whole}:${diffSettings(ignoring)}:${refresh}`;
     const file = path;
     const compare = comparing;
     if (compare) { version; index; }
@@ -238,19 +239,19 @@
 
 <header>
   <div class="summary">
-    <h2 title={row.stash.title}>{row.stash.title}</h2>
+    <h2 data-tooltip={row.stash.title}>{row.stash.title}</h2>
     <div class="meta">
       {#if row.stash.branch}
-        <span class="branch" style:color={plate(row.color)} style:background={tint(row.color, "head")} title={row.stash.branch}>{row.stash.branch}</span>
+        <span class="branch" style:color={plate(row.color)} style:background={tint(row.color, "head")} data-tooltip={row.stash.branch}>{row.stash.branch}</span>
         {#if row.gone}<span>deleted</span>{/if}
       {/if}
-      <span class="mono" title={row.stash.base}>{shortId(row.stash.base)}</span>
-      {#if base}<span class="subject" title={base}>{base}</span>{/if}
+      <span class="mono" data-tooltip={row.stash.base}>{shortId(row.stash.base)}</span>
+      {#if base}<span class="subject" data-tooltip={base}>{base}</span>{/if}
     </div>
   </div>
   <div class="actions">
     <button class="button primary small" aria-haspopup="menu" aria-expanded={menuOpen}
-      use:tooltip={"Apply, pop or manage this stash."} onclick={(e) => onMenu(e, row)}>
+      data-tooltip={"Apply, pop or manage this stash."} onclick={(e) => onMenu(e, row)}>
       Stash Actions<LucideIcon name="chevron-down" size={14} />
     </button>
     {@render panelActions()}
@@ -263,7 +264,7 @@
   {:else if status === "checking"}
     Checking against {here}…
   {:else if status === "error" || status === "unknown"}
-    <span title={checkError ?? undefined}>Couldn’t predict conflicts on {here}</span>
+    <span data-tooltip={checkError ?? undefined}>Couldn’t predict conflicts on {here}</span>
     <button class="button mini text" onclick={retry}>Retry</button>
   {:else}
     <LucideIcon name="triangle-alert" size={15} />
@@ -324,7 +325,7 @@
             </DiffSectionHeading>
           </div>
         {/if}
-        <DiffView bind:this={views[group.title]} diffs={group.diffs} color={row.color} {whole} tools={false}
+        <DiffView {ignoring} bind:this={views[group.title]} diffs={group.diffs} color={row.color} {whole} tools={false}
           stashContext={comparing ? "comparison" : group.title === "Untracked" ? "untracked" : "tracked"}
           fullWidthOneSided foldable compactFileHeaders history={group.title === "Tracked"} commit={row.stash.base}
           autoLoad={!tail}

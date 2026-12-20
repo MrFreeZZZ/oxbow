@@ -7,7 +7,7 @@
   import FileTree from "./FileTree.svelte";
   import { fileTree, openFileAncestors } from "./fileTree";
   import { listView } from "./listView.svelte";
-  import { compileFileFilter, fileFilterCount, fileFilterActive, type FileFilterState } from "./fileFilter";
+  import { compileFileFilter, fileFilterCount, fileFilterActive, hasFileFilter, type FileFilterState } from "./fileFilter";
   import { fileRowHeight } from "./fileListSettings";
   import { activateFile, fileFocusDirection, focusFileRow, focusHistoryFileEdge, moveHistoryFileFocus } from "./diffFileNavigation";
   import HistoryFileRows from "./HistoryFileRows.svelte";
@@ -41,6 +41,10 @@
   let matchCase = $state(false);
   let hits = $state.raw<Match[]>([]);
   let filter = $state.raw<FileFilterState>({ text: "" });
+  $effect(() => {
+    rev;
+    filter = { text: "" };
+  });
   const matches = $derived(compileFileFilter(filter));
   const shown = $derived(fileFilterActive(filter) ? hits.filter(matches) : hits);
   const folders = new SvelteSet<string>();
@@ -123,14 +127,14 @@
   }
 
   function filterFiles(value: FileFilterState) {
-    if (!filter.text && value.text) {
+    if (!hasFileFilter(filter) && hasFileFilter(value)) {
       const top = list?.scrollTop ?? 0;
       const row = historyFileAt(viewport.view, top, true);
       anchor = row && { key: row.key, offset: top - row.top };
     }
     filter = value;
     filteredFolders.clear();
-    if (value.text) viewport.view.scrollTo(0);
+    if (hasFileFilter(value)) viewport.view.scrollTo(0);
   }
 
   function revealSelection() {
@@ -176,7 +180,7 @@
   {@const selected = picked?.path === hit.path && picked.line === hit.line}
   {@const parts = previewParts(hit.preview)}
   <FileListRow fileKey={hit.key} target={hit} {selected} class="result" strong
-    data-result-path={hit.path} data-result-line={hit.line} title={`${hit.path} · Line ${hit.line}`}
+    data-result-path={hit.path} data-result-line={hit.line} data-tooltip={`${hit.path} · Line ${hit.line}`}
     onclick={event => { event.currentTarget.focus({ preventScroll: true }); onPick(hit, query, matchCase); }}
     onkeydown={event => activateFile(event, () => onPick(hit, query, matchCase), true)}>
     {#snippet metadata()}<span class="number">Line {hit.line}</span>{/snippet}
@@ -193,13 +197,14 @@
 {/snippet}
 
 <div class="standalone-files expanded-capsule active" style:--cap-lane={lane(color ?? 0)}>
-  <FileList bind:this={field} variant="content" total={fileFilterCount(hits)} {filter} {color}
+  <FileList bind:this={field} variant="content" source={hits} noMatches={!busy && !shown.length}
+    partial={next ? "Counts include loaded matches only." : undefined} total={fileFilterCount(hits)} {filter} {color}
     onFilter={filterFiles} onFilterCleared={restorePosition} onkeydown={filterKey}>
     {#snippet header(controls)}
       <div class="file-heading">
         <div class="diff-list-row diff-list-group">
           {@render modeControl()}
-          <span class="scope" title="Text files up to 8 MiB">Text files up to 8 MiB</span>
+          <span class="scope" data-tooltip="Text files up to 8 MiB">Text files up to 8 MiB</span>
         </div>
         {@render controls()}
       </div>
@@ -214,7 +219,7 @@
               }
             }} />
           <button class="case" class:on={matchCase} aria-label="Match case" aria-pressed={matchCase}
-            title={matchCase ? "Matching letter case" : "Ignoring letter case"} onclick={() => (matchCase = !matchCase)}>Aa</button>
+            data-tooltip={matchCase ? "Matching letter case" : "Ignoring letter case"} onclick={() => (matchCase = !matchCase)}>Aa</button>
           {#if query}<button type="button" class="clear" onclick={() => { query = ""; input?.focus(); }} aria-label="Clear the search"><LucideIcon name="x" size={13} /></button>{/if}
         </div>
       </div>

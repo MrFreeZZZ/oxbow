@@ -141,7 +141,7 @@
   {@const note = draftNote(p.number)}
   {@const wt = worktreeLabel(p)}
   <div class="row">
-    <button class="pull" onclick={() => onOpen(p, forge)} title="Open {w.noun} {w.mark}{p.number}">
+    <button class="pull" onclick={() => onOpen(p, forge)} data-tooltip="Open {w.noun} {w.mark}{p.number}">
       {@render avatar(p.author.login, p.author.avatarUrl)}
       <span class="text">
         <span class="title-line">
@@ -159,14 +159,14 @@
     </button>
     <span class="end">
       {#if ck}
-        <span class="check {ck.mark}" title={ck.title}>
+        <span class="check {ck.mark}" data-tooltip={ck.title}>
           <LucideIcon name={ck.mark === "ok" ? "check" : ck.mark === "fail" ? "x" : "clock"} size={13} />
         </span>
       {/if}
       <span class="status" style:background={bg} style:color={fg}>{v.text}</span>
       <span class="actions">
         {#if wt && p.state === "open"}
-          <button class="button small" onclick={() => checkOut(p)} title={wt === "Open Its Worktree" ? `${p.head} is checked out in another worktree` : `A working folder of its own with ${w.mark}${p.number} checked out`}>
+          <button class="button small" onclick={() => checkOut(p)} data-tooltip={wt === "Open Its Worktree" ? `${p.head} is checked out in another worktree` : `A working folder of its own with ${w.mark}${p.number} checked out`}>
             <LucideIcon name="folder-plus" size={13} />
             {wt}
           </button>

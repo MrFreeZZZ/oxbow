@@ -79,7 +79,7 @@
 </script>
 
 <span class="anchor">
-  <button class="legend-button" class:on={open} onclick={() => (open = !open)} aria-expanded={open} aria-label="How to read the graph" title="How to Read the Graph">
+  <button class="legend-button" class:on={open} onclick={() => (open = !open)} aria-expanded={open} aria-label="How to read the graph" data-tooltip="How to Read the Graph">
     <LucideIcon name="circle-help" size={15} />
   </button>
   {#if open}
@@ -144,7 +144,7 @@
                   <circle cx="14" cy={y} r={radius + 1} fill={color} stroke="var(--graph-bg)" stroke-width="2" />
                 {/if}
               {:else if entry.mark === "tag"}
-                <rect x="4" y="10" width="36" height="14" rx="7" fill="var(--tag-bg)" stroke="var(--tag-border)" />
+                <rect x="4" y="10" width="36" height="14" rx="4.5" fill="color-mix(in srgb, var(--tag-border) 14%, transparent)" stroke="color-mix(in srgb, var(--tag-border) 48%, transparent)" />
                 <path d="M9.5 14.5h3.2l2.8 2.5-2.8 2.5H9.5z" fill="none" stroke="var(--tag-fg)" stroke-width="1.1" stroke-linejoin="round" />
                 <text x="18" y="20.2" fill="var(--tag-fg)">v1.2</text>
               {:else if entry.mark === "stash"}
@@ -168,7 +168,7 @@
               <span class="text">{entry.text}</span>
               {#if entry.row}
                 {@const row = entry.row}
-                <button class="example" onclick={() => onShow(row.id)} title="Show in the graph">
+                <button class="example" onclick={() => onShow(row.id)} data-tooltip="Show in the graph">
                   <span class="summary">{row.summary || row.id.slice(0, 7)}</span>
                   <span class="when">{relativeTime(row.time)}</span>
                 </button>

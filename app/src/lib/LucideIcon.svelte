@@ -12,7 +12,7 @@
     | "check" | "circle" | "loader-circle" | "circle-help" | "info" | "cloud" | "chevrons-down-up" | "chevrons-up-down"
     | "arrow-down" | "arrow-up" | "upload" | "external-link" | "undo-2" | "life-buoy"
     | "square-check" | "square-minus" | "list-plus" | "list-checks" | "trash-2" | "copy"
-    | "align-left" | "space" | "wrap-text" | "text" | "columns-2" | "rows-2"
+    | "align-left" | "pilcrow" | "space" | "wrap-text" | "text" | "columns-2" | "columns-3" | "rows-2"
     | "fold-vertical" | "unfold-vertical" | "image" | "corner-down-left" | "arrow-right-to-line" | "pencil"
     | "file" | "user" | "arrow-right" | "circle-check"
     | "square-terminal" | "terminal" | "settings" | "shield-alert"
@@ -27,6 +27,7 @@
     | "keyboard" | "folder-plus" | "folder-search" | "link" | "image-off" | "image-plus"
     | "file-json" | "list" | "circle-ellipsis"
     | "grip-vertical" | "message-square-plus" | "message-square" | "minus" | "equal"
+    | "file-plus" | "file-pen" | "file-minus" | "text-cursor-input" | "file-question" | "file-warning"
     | "square-play" | "binary" | "arrow-left" | "git-commit-vertical" | "dot";
 
   const icons = iconTable();
@@ -106,10 +107,12 @@
       "trash-2": iconTrash2,
       "copy": iconCopy,
       "align-left": iconAlignLeft,
+      "pilcrow": iconPilcrow,
       "space": iconSpace,
       "wrap-text": iconWrapText,
       "text": iconText,
       "columns-2": iconColumns2,
+      "columns-3": iconColumns2,
       "rows-2": iconColumns2,
       "fold-vertical": iconFoldVertical,
       "unfold-vertical": iconFoldVertical,
@@ -179,6 +182,12 @@
       "equal": iconEqual,
       "square-play": iconSquarePlay,
       "binary": iconBinary,
+      "file-plus": iconFilePlus,
+      "file-pen": iconFilePen,
+      "file-minus": iconFileMinus,
+      "text-cursor-input": iconTextCursorInput,
+      "file-question": iconFileQuestion,
+      "file-warning": iconFileWarning,
       "arrow-left": iconArrowLeft,
       "git-commit-vertical": iconGitCommitVertical,
       "dot": iconDot,
@@ -205,9 +214,8 @@
 <svg
   width={size} height={size} viewBox="0 0 24 24" fill="none" style:color={color}
   stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"
-  role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : "true"}
+  role={label ? "img" : undefined} aria-label={label} data-tooltip={label} aria-hidden={label ? undefined : "true"}
 >
-  {#if label}<title>{label}</title>{/if}
   {@render icons[name](name, paneFilled)}
 </svg>
 {/if}
@@ -623,6 +631,10 @@
   <path d="M21 6H3" />
 {/snippet}
 
+{#snippet iconPilcrow()}
+  <path d="M13 4v16M17 4v16M19 4H9.5a4.5 4.5 0 0 0 0 9H13" />
+{/snippet}
+
 {#snippet iconSpace()}
   <path d="M22 17v1c0 .5-.5 1-1 1H3c-.5 0-1-.5-1-1v-1" />
 {/snippet}
@@ -642,7 +654,7 @@
 
 {#snippet iconColumns2(name: LucideName)}
   <rect width="18" height="18" x="3" y="3" rx="2" />
-  <path d={name === "columns-2" ? "M12 3v18" : "M3 12h18"} />
+  <path d={name === "columns-3" ? "M9 3v18M15 3v18" : name === "columns-2" ? "M12 3v18" : "M3 12h18"} />
 {/snippet}
 
 {#snippet iconFoldVertical(name: LucideName)}
@@ -1102,3 +1114,42 @@
 <style>
   svg { flex: none; }
 </style>
+
+{#snippet iconFilePlus()}
+  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+  <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+  <path d="M9 15h6" />
+  <path d="M12 18v-6" />
+{/snippet}
+
+{#snippet iconFilePen()}
+  <path d="M12.5 22H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v9.5" />
+  <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+  <path d="M13.378 15.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z" />
+{/snippet}
+
+{#snippet iconFileMinus()}
+  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+  <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+  <path d="M9 15h6" />
+{/snippet}
+
+{#snippet iconTextCursorInput()}
+  <path d="M5 4h1a3 3 0 0 1 3 3 3 3 0 0 1 3-3h1" />
+  <path d="M13 20h-1a3 3 0 0 1-3-3 3 3 0 0 1-3 3H5" />
+  <path d="M5 16H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h1" />
+  <path d="M13 8h7a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-7" />
+  <path d="M9 7v10" />
+{/snippet}
+
+{#snippet iconFileQuestion()}
+  <path d="M12 17h.01" />
+  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z" />
+  <path d="M9.1 9a3 3 0 0 1 5.82 1c0 2-3 3-3 3" />
+{/snippet}
+
+{#snippet iconFileWarning()}
+  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+  <path d="M12 9v4" />
+  <path d="M12 17h.01" />
+{/snippet}

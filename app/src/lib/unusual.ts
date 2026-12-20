@@ -2,32 +2,16 @@
 // endings, renames. The file lists name them with a small badge, and DiffView swaps the code
 // for a card that says what changed instead.
 
+import { imageType } from "./fileKinds";
+export { imageType } from "./fileKinds";
 import { prefs } from "./prefs.svelte";
 import type { FileChange, ModeChange } from "./types";
 
 /** Files this big get a warning and the way into Git LFS: GitHub warns at 50 MB and refuses 100 MB. */
 export const BIG_FILE = 50 * 1024 * 1024;
 
-const IMAGE_TYPES: Record<string, string> = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  webp: "image/webp",
-  avif: "image/avif",
-  bmp: "image/bmp",
-  ico: "image/x-icon",
-  svg: "image/svg+xml",
-};
-
 /** An SVG is text to git, but a picture to the people who change it. */
 export const isSvg = (path: string) => path.toLowerCase().endsWith(".svg");
-
-/** The picture type of `path` by its extension, or null when the webview can't draw it. */
-export function imageType(path: string): string | null {
-  const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
-  return Object.hasOwn(IMAGE_TYPES, ext) ? IMAGE_TYPES[ext] : null;
-}
 
 /** `18.4 KB`, `6.1 MB`. */
 export function bytes(n: number): string {
