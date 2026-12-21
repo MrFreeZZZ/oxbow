@@ -7,7 +7,7 @@
   import { useRepoScope } from "./repoScope";
   import { tick } from "svelte";
   import { commitRecovery } from "./changes";
-  import { commitFooterText, conflictStatus, NO_COMMIT_FILES } from "./changesView";
+  import { commitFilePreview, commitFileTooltip, commitFooterText, conflictStatus, NO_COMMIT_FILES } from "./changesView";
   import { initializeTemplate, unchangedTemplate, type Draft } from "./commitDrafts.svelte";
   import { type Part } from "./confirm.svelte";
   import { lane, plate, tint } from "./format";
@@ -49,6 +49,7 @@
     operationInProgress = false,
     blockCommit = false,
     onOpen,
+    onShowTarget,
     formOpen = $bindable(false),
   }: {
     /** The repository's commit message, which outlives the panel. */
@@ -89,6 +90,8 @@
     /** Called when opening the collapsed editor or selecting a target in the open form. */
     formOpen?: boolean;
     onOpen?: (context: { compact: boolean; changelist: string | null }) => void;
+    /** Jumps the diff column to the commit target (Staged or the selected changelist). */
+    onShowTarget?: () => void;
   } = $props();
 
   let closedButton = $state<HTMLButtonElement>();
@@ -258,6 +261,17 @@
       : draft.amend ? "pencil"
       : target ? "list-checks"
       : "square-check",
+  );
+  const commitPaths = $derived(
+    empty ? []
+      : target ? targetFiles.map((f) => f.path)
+      : staged.map((f) => f.path),
+  );
+  const filePreview = $derived(commitFilePreview(commitPaths));
+  const statusTooltip = $derived(
+    commitPaths.length
+      ? commitFileTooltip(commitPaths, target ? `Files in “${target.name}”:` : "Staged files for this commit:")
+      : readyText,
   );
 
   async function commit(andPush = false) {
@@ -588,8 +602,17 @@
       <button class="button mini" onclick={revealCommit}>Show All</button>
     {:else if commitHint}
       <WhyNote text={commitHint.text} warn={commitHint.warn} grow />
+    {:else if !empty && onShowTarget && commitPaths.length > 0}
+      <button type="button" class="status-note status-jump branch" onclick={onShowTarget} data-tooltip={statusTooltip}>
+        <span class="status-lead" style:color={plate(color)}>
+          <LucideIcon name={readyIcon} size={14} />
+          <span class="status-count">{readyText}</span>
+        </span>
+        <span class="status-sep" aria-hidden="true">·</span>
+        <span class="status-files">{filePreview}</span>
+      </button>
     {:else}
-      <span class="status-note" class:branch={!empty} class:empty-status={empty} style:color={!empty ? plate(color) : undefined} data-tooltip={readyText}>
+      <span class="status-note" class:branch={!empty} class:empty-status={empty} style:color={!empty ? plate(color) : undefined} data-tooltip={statusTooltip}>
         <LucideIcon name={readyIcon} size={14} />
         <span class="status-text">{readyText}</span>
       </span>
@@ -732,6 +755,39 @@
   }
   .status-note.empty-status .status-text {
     white-space: normal;
+  }
+  .status-jump {
+    flex: 0 1 auto;
+    max-width: 100%;
+    margin-left: -6px;
+    padding: 2px 6px;
+    border-radius: var(--radius-s);
+    text-align: left;
+    transition: background-color 120ms ease;
+  }
+  .status-jump:hover {
+    background: var(--row-hover);
+  }
+  .status-jump:active {
+    background: var(--press-wash);
+  }
+  .status-lead {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  .status-sep {
+    color: var(--text2);
+    flex-shrink: 0;
+  }
+  .status-files {
+    min-width: 0;
+    color: var(--text2);
+    font-weight: 400;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   @container commit-pane (width >= 760px) {
     .body {

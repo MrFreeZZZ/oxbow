@@ -21,6 +21,7 @@
     needsScrollToSection,
     commitReviewSection,
     commitReviewFolds,
+    foldStagedFiles,
     type DiffSectionKey,
   } from "./diffFoldState";
   import DiffTools from "./DiffTools.svelte";
@@ -40,7 +41,7 @@
   import { discardRequest, stageRequest, stashFilesRequest, unstageRequest } from "./changes";
   import { discardPartRequest, groupFiles, hunkLists, idOf, keyOf, listName, nameRequest, originalHunk, runList, runsOfLines, shareOf, stagePartRequest, type ListKey } from "./changelists";
   import type { Changelist } from "./types";
-  import { commitStageOffer, countedFile, keepShown, lineCounts, nextAfter, pickRange, sameShown, shareDiffBudget, stepShown, worktreeCountParts, type Shown, type WorktreeCounts } from "./changesView";
+  import { commitStageOffer, countedFile, keepShown, lineCounts, nextAfter, pickRange, postStageTransition, sameShown, shareDiffBudget, stepShown, worktreeCountParts, type Shown, type WorktreeCounts } from "./changesView";
   import { commitFormOpen, draftFor, rememberCommitForm, saveDraft } from "./commitDrafts.svelte";
   import { ChangesReads } from "./changesReads.svelte";
   import type { HistoryFileSelection } from "./backStack";
@@ -75,6 +76,7 @@
     onIndexChanged,
     onResolve,
     historyOpen = false,
+    graphHidden = false,
     filesInHistory = $bindable(),
     filterTrigger = $bindable(),
     restoreFile = null,
@@ -83,6 +85,7 @@
     onActivate,
   }: {
     historyOpen?: boolean;
+    graphHidden?: boolean;
     filesInHistory?: HistoryFilePane;
     filterTrigger?: Snippet;
     restoreFile?: { id: string; selection: HistoryFileSelection | null } | null;
@@ -390,15 +393,25 @@
   function onCommitOpen(context: { changelist: string | null }) {
     const target = commitReviewSection(context.changelist, visibleSectionKeys);
     const revision = ++reviewChoice;
-    sectionReview = !!target;
-    reviewScroll = target ? { key: target, revision } : null;
-    if (!target) return;
-    const folds = commitReviewFolds(visibleSectionKeys, target);
-    for (const { key, files } of visibleSections) {
-      const byPath = fileFoldsFor(key);
-      for (const file of files) byPath.set(file.path, !!folds[key]);
-      sectionDiffs[key]?.setAll(!!folds[key]);
+    if (!target) {
+      sectionReview = false;
+      reviewScroll = null;
+      return;
     }
+    if (overview || !historyOpen) {
+      sectionReview = true;
+      reviewScroll = { key: target, revision };
+      const folds = commitReviewFolds(visibleSectionKeys, target);
+      for (const { key, files } of visibleSections) {
+        const byPath = fileFoldsFor(key);
+        for (const file of files) byPath.set(file.path, !!folds[key]);
+        sectionDiffs[key]?.setAll(!!folds[key]);
+      }
+      return;
+    }
+    const targetGroup: List = context.changelist ? keyOf(context.changelist) : "staged";
+    for (const file of filesOf(targetGroup)) fileFoldsFor(target).set(file.path, true);
+    show(allOf(targetGroup));
   }
   $effect(() => {
     const review = reviewScroll;
@@ -761,13 +774,12 @@
     return groups.flatMap((group) => order(group).map((path) => `${group}\n${path}`));
   };
 
-  /** Stages the open unstaged file and opens the one after it; the next commit when none is left. */
+  /** Stages the open unstaged file and opens the one after it; Staged when none is left. */
   async function stageAndNext(file: FileChange, group = shownGroup ?? "unstaged") {
     const here = `${group}\n${file.path}`;
     const next = nextAfter(unstagedOrder(), here);
     const review = reviewChoice;
-    // The last stage may already have opened the grouped diff.
-    if (!(await stageIn(group, [file])) || review !== reviewChoice) return;
+    if (!(await stageIn(group, [file], { skipTransition: true })) || review !== reviewChoice) return;
     if (!next || next === here) return show({ kind: "all", side: "staged" });
     const at = next.indexOf("\n");
     show(fileShown(next.slice(at + 1), next.slice(0, at) as List));
@@ -938,22 +950,36 @@
     });
     const offer = commitStageOffer(shownTracked, shownUntracked, pickedUnstaged, pickedUntracked, filtering, selected);
     if (!offer || offer === "multiple") return offer;
-    return { label: offer.label, run: () => stageIn(offer.group, offer.files) };
+    return { label: offer.label, run: () => stageIn(offer.group, offer.files, { bulk: true }) };
   });
 
   /** Changed lines of `file` on `side`, "+12 −3", or what the change is when it has none. */
   const counts = (file: FileChange, side: Side): string => lineCounts(lined(file, side));
 
-  async function act(request: Request, group?: List, read?: ChangesReads): Promise<boolean> {
+  type StageOptions = { bulk?: boolean; fromBanner?: boolean; skipTransition?: boolean };
+
+  async function act(request: Request, group?: List, read?: ChangesReads, stageOpts?: StageOptions): Promise<boolean> {
     if (indexBlocked || confirm.request || (read && !read.diffReady)) return false;
     const action = request.action;
     if ((action?.kind === "stageHunk" || action?.kind === "unstageHunk") &&
         !read?.acceptsHunk(action.kind === "stageHunk" ? "unstaged" : "staged", action.path, action.header, action.check)) return false;
     const editsIndex = action?.kind === "stage" || action?.kind === "stageHunk" || action?.kind === "stageChangelist" ||
       action?.kind === "unstage" || action?.kind === "unstageHunk";
+    const isStageAction = action?.kind === "stage" || action?.kind === "stageHunk" || action?.kind === "stageChangelist";
     const paths = action?.kind === "stage" || action?.kind === "stageChangelist" ? new Set(action.paths)
       : action?.kind === "stageHunk" ? new Set([action.path]) : null;
-    const lastStage = paths && !conflicted.length && unstaged.length > 0 && unstaged.every((file) => paths.has(file.path));
+    const shownBefore = shown;
+    const overviewBefore = overview;
+    let nextUnstaged: Shown | null = null;
+    if (isStageAction && !overviewBefore && shownBefore?.kind === "file" && shownBefore.side === "unstaged" && paths?.has(shownBefore.path)) {
+      const originGroup = group ?? shownGroup ?? "unstaged";
+      const here = `${originGroup}\n${shownBefore.path}`;
+      const next = nextAfter(unstagedOrder(), here);
+      if (next && next !== here) {
+        const at = next.indexOf("\n");
+        nextUnstaged = fileShown(next.slice(at + 1), next.slice(0, at) as List);
+      }
+    }
     const before = snapshot;
     const folds = workingFolds;
     const review = reviewChoice;
@@ -993,12 +1019,34 @@
     }
     if (!done) return false;
     if (!editsIndex) void onChanged();
-    if (lastStage) {
+    if (isStageAction && paths) {
       await tick();
-      if (review === reviewChoice && folds === workingFolds && snapshot !== before &&
-          changes?.staged.length && !changes.unstaged.length && !changes.conflicted.length) {
-        for (const file of changes.staged) fileFoldsFor("Staged").set(file.path, true);
-        if (!overview) show(allOf("staged"));
+      if (review === reviewChoice && folds === workingFolds && snapshot !== before && changes) {
+        const origin = group ?? "unstaged";
+        const decision = stageOpts?.skipTransition ? null : postStageTransition({
+          kind: action.kind,
+          group: origin === "untracked" ? "untracked" : idOf(origin) ? "changelist" : "unstaged",
+          listId: idOf(origin),
+          stagedPaths: paths,
+          stillUnstaged: action.kind === "stageHunk" &&
+            (changes.unstaged.some((file) => file.path === action.path) || changes.conflicted.some((file) => file.path === action.path)),
+          bulk: !!stageOpts?.bulk || paths.size > 1,
+          fromBanner: !!stageOpts?.fromBanner,
+          formOpen,
+          overview: overviewBefore,
+          graphHidden,
+          shown: shownBefore,
+          nextUnstaged,
+          remaining: {
+            staged: changes.staged.length,
+            unstaged: changes.unstaged,
+            conflicted: changes.conflicted.length,
+            groupCount: filesOf(origin).length,
+          },
+        });
+        foldStagedFiles(fileFoldsFor("Staged"), changes.staged, decision?.foldAllStaged ? undefined : paths);
+        if (decision?.foldAllStaged && overview && graphHidden) sectionDiffs.Staged?.setAll(true);
+        if (decision?.action === "show") show(decision.next);
       }
     }
     return done;
@@ -1009,18 +1057,18 @@
   async function actOnPicked(group: List, how: "move" | "discard" = "move") {
     const files = pickedFiles(group);
     if (!files.length) return;
-    await (how === "discard" ? discardIn(group, files) : group === "staged" ? unstage(files) : stageIn(group, files));
+    await (how === "discard" ? discardIn(group, files) : group === "staged" ? unstage(files) : stageIn(group, files, { bulk: true }));
   }
 
-  const stage = (files: FileChange[], group?: List) => act(stageRequest(files, branchPart), group);
+  const stage = (files: FileChange[], group?: List, stageOpts?: StageOptions) => act(stageRequest(files, branchPart), group, undefined, stageOpts);
   const unstage = (files: FileChange[]) => act(unstageRequest(files), "staged");
   const discard = (files: FileChange[]) => act(discardRequest(files));
   /** Whether list `group` holds only part of one of `files`, which it shares with another. */
   const shares = (group: List | "conflicted", files: FileChange[]) => unstagedList(group) && files.some((f) => !!shareOf(lists, f.path, idOf(group)));
   /** Stage or discard files of a list: of a file it shares with another list, only its part. */
-  const stageIn = (group: List | "conflicted", files: FileChange[]) => {
+  const stageIn = (group: List | "conflicted", files: FileChange[], stageOpts?: StageOptions) => {
     const origin = group === "conflicted" ? undefined : group;
-    return idOf(group) || shares(group, files) ? act(stagePartRequest(files, idOf(group), lists, branchPart), origin) : stage(files, origin);
+    return idOf(group) || shares(group, files) ? act(stagePartRequest(files, idOf(group), lists, branchPart), origin, undefined, stageOpts) : stage(files, origin, stageOpts);
   };
   const discardIn = (group: List | "conflicted", files: FileChange[]) => (idOf(group) || shares(group, files) ? act(discardPartRequest(files, idOf(group), lists)) : discard(files));
   /** Stage and discard in the diff column: of the list it shows. */
@@ -1230,6 +1278,7 @@
 
   let commitForm = $state<CommitForm>();
   export function openCommit() {
+    if (formOpen && !emptyCommit && !isTargetShown) showCommitTarget();
     void commitForm?.openForm();
   }
   async function loadChangelists() {
@@ -1434,6 +1483,84 @@
     }
     return shown.side === "staged" ? shownStaged : shown.list ? listOf(keyOf(shown.list)) : shown.untracked ? shownUntracked : [...shownConflicted, ...shownTracked];
   });
+  const isTargetShown = $derived(
+    !overview &&
+    !lastOpen &&
+    !!shown &&
+    (draft.changelist ? shown.side === "unstaged" && shown.list === draft.changelist : shown.side === "staged"),
+  );
+
+  function showCommitTarget() {
+    const list = draft.changelist;
+    const targetGroup: List = list ? keyOf(list) : "staged";
+    const foldKey: DiffSectionKey = list ? keyOf(list) : "Staged";
+    if (overview && graphHidden) {
+      onCommitOpen({ changelist: list });
+      return;
+    }
+    if (!isTargetShown) {
+      for (const file of filesOf(targetGroup)) fileFoldsFor(foldKey).set(file.path, true);
+    }
+    show(allOf(targetGroup));
+  }
+
+  const outOfCommitBanner = $derived.by(() => {
+    const current = shown;
+    if (!formOpen || emptyCommit || !mainDiff || lastOpen || !current) return null;
+    if (draft.changelist) {
+      const targetName = listName(lists, draft.changelist);
+      if (current.side !== "staged" && (current.list ?? null) === draft.changelist) return null;
+      return {
+        text: `Not in “${targetName}” — stays out of this commit`,
+        primary: null as { label: string; run: () => void } | null,
+        secondary: { label: `Show “${targetName}”`, run: showCommitTarget },
+      };
+    }
+    if (current.side === "staged") return null;
+    const stagedAction = staged.length ? { label: `Show ${staged.length} Staged`, run: showCommitTarget } : null;
+    if (current.kind === "file") {
+      if (!openUnstaged || openUnstaged.status === "conflicted") return null;
+      if (openStaged) {
+        const stagedFile: Shown = { kind: "file", path: current.path, side: "staged" };
+        return {
+          text: "Unstaged changes — not in this commit",
+          primary: { label: "Stage the Rest", run: () => stageIn(shownGroup ?? "unstaged", [openUnstaged], { fromBanner: true }) },
+          secondary: { label: "View Staged Part", run: () => show(stagedFile) },
+        };
+      }
+      const isUntracked = openUnstaged.status === "untracked";
+      return {
+        text: `${isUntracked ? "Untracked file" : "Unstaged file"} — not in this commit`,
+        primary: { label: "Stage File", run: () => stageIn(shownGroup ?? "unstaged", [openUnstaged], { fromBanner: true }) },
+        secondary: stagedAction,
+      };
+    }
+    if (current.kind === "all" && sideFiles.length > 0) {
+      if (current.list) {
+        const name = listName(lists, current.list);
+        const listId = current.list;
+        return {
+          text: `Changelist “${name}” — not in this commit`,
+          primary: { label: "Commit This List", run: () => commitList(listId) },
+          secondary: stagedAction,
+        };
+      }
+      // The Unstaged diff also displays conflicts. Only the ordinary group can be staged here.
+      const isUntracked = !!current.untracked;
+      const files = isUntracked ? shownUntracked : shownTracked;
+      if (!files.length) return null;
+      return {
+        text: `${isUntracked ? "Untracked files" : "Unstaged changes"} — not in this commit`,
+        primary: {
+          label: filtering ? "Stage Shown" : "Stage All",
+          run: () => stageIn(isUntracked ? "untracked" : "unstaged", files, { bulk: true, fromBanner: true }),
+        },
+        secondary: stagedAction,
+      };
+    }
+    return null;
+  });
+
   const diffProps = $derived({
     fullWidthOneSided: true,
     color, counted: tree?.counted !== false, staged, tracked, untracked, conflicted, stagedByPath,
@@ -1515,7 +1642,7 @@
       {#if showSummary && tree}
         <span class="sub">{worktreeCountParts(summaryCounts).map((part) => part.text).join(" · ")}</span>
       {/if}
-      {#if mainDiff}
+      {#if mainDiff && (!toolbarFile || (!!openUnstaged && !!openStaged))}
         <div class="segmented part-switch" role="radiogroup" aria-label={toolbarFile ? `Which part of ${toolbarFile.path}` : "Which changes to review"}>
           <button role="radio" aria-checked={toolbarSide === "unstaged"} class:on={toolbarSide === "unstaged"} disabled={!!toolbarFile && !openUnstaged}
             onclick={() => showSide("unstaged")}
@@ -1523,7 +1650,7 @@
             data-tooltip={!toolbarFile ? "Show unstaged changes" : openUnstaged ? fileCaption ?? "What stays out of the commit" : "Nothing of this file is left out of the commit"}>Unstaged</button>
           <button role="radio" aria-checked={toolbarSide === "staged"} class:on={toolbarSide === "staged"} disabled={!!toolbarFile && !openStaged}
             onclick={() => showSide("staged")}
-            data-tooltip={!toolbarFile ? "Show the next commit" : openStaged ? "What goes into the commit" : "Nothing of this file is staged yet"}>Staged</button>
+            data-tooltip={!toolbarFile ? "Show staged changes" : openStaged ? "What goes into the commit" : "Nothing of this file is staged yet"}>Staged</button>
           {#if toolbarFile && fileCaption}<span id={fileHelpId} hidden>{fileCaption}</span>{/if}
         </div>
       {/if}
@@ -1541,7 +1668,7 @@
     style:--selection-border={`color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`}>
     <div class="commit-slot">
       <CommitForm bind:this={commitForm} bind:empty={emptyCommit} bind:formOpen={() => formOpen, setFormOpen} compact
-        onOpen={onCommitOpen} {draft} {branch} {color} {head} {locked} {pushed} {staged} {unstaged} {conflicted} {amendedCount}
+        onOpen={onCommitOpen} onShowTarget={showCommitTarget} {draft} {branch} {color} {head} {locked} {pushed} {staged} {unstaged} {conflicted} {amendedCount}
         {hidden} {filtering} {revealCommit} {pushBlocked} {onPush} {repo}
         {stageOffer} {onChanged} {onResolve} {operationInProgress} blockCommit={indexBlocked} lists={lists?.lists ?? null} listFiles={grouped.lists} />
     </div>
@@ -1612,6 +1739,15 @@
                 >
                   {#snippet meta()}{files.length.toLocaleString()}{/snippet}
                 </DiffSectionHeading>
+                {#if formOpen && !emptyCommit && (draft.changelist ? key === keyOf(draft.changelist) : key === "Staged")}
+                  <span
+                    class="in-commit-pill"
+                    style:color={plate(color)}
+                    style:background={tint(color, "head")}
+                    style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`}
+                    data-tooltip="These changes will go into the commit"
+                  >In commit</span>
+                {/if}
                 {#if key === "Conflicted"}
                   {#if onResolve}<button class="button mini text section-action" onclick={onResolve}>Resolve…</button>{/if}
                 {:else if key === "Staged"}
@@ -1619,7 +1755,7 @@
                     onclick={() => unstage(files)}>{progress ?? (filtering ? "Unstage Shown" : "Unstage All")}</button>
                 {:else}
                   <button class="button mini text section-action" disabled={indexBlocked || activeMatch !== diffMatch}
-                    aria-label={progress ?? `Stage all visible files in ${title}`} onclick={() => stageIn(group, files)}>{progress ?? (filtering ? "Stage Shown" : "Stage All")}</button>
+                    aria-label={progress ?? `Stage all visible files in ${title}`} onclick={() => stageIn(group, files, { bulk: true })}>{progress ?? (filtering ? "Stage Shown" : "Stage All")}</button>
                   {#if list}<button class="button mini text section-commit" disabled={indexBlocked} aria-label={`Commit “${title}”…`} onclick={() => commitList(list)}>Commit…</button>{/if}
                 {/if}
               </div>
@@ -1660,8 +1796,27 @@
       </div>
     {/if}
     <div class="diff" class:pane-hidden={!mainDiff} aria-label="Diff">
+      {#if outOfCommitBanner}
+        <div class="not-in-commit" role="status" aria-live="polite">
+          <LucideIcon name="info" size={14} />
+          <span class="nic-text">{outOfCommitBanner.text}</span>
+          <div class="nic-actions">
+            {#if outOfCommitBanner.primary}
+              <button type="button" class="button mini quiet" disabled={indexBlocked || (shown?.kind === "all" && activeMatch !== diffMatch)} onclick={outOfCommitBanner.primary.run}>
+                {outOfCommitBanner.primary.label}
+              </button>
+            {/if}
+            {#if outOfCommitBanner.secondary}
+              <button type="button" class="button mini" onclick={outOfCommitBanner.secondary.run}>
+                {outOfCommitBanner.secondary.label}
+              </button>
+            {/if}
+          </div>
+        </div>
+      {/if}
       <ChangesDiff
         {...diffProps}
+        inCommit={shown?.kind === "all" && !emptyCommit && (draft.changelist ? shown.list === draft.changelist : shown.side === "staged")}
         blocked={indexBlocked || !reads.diffReady}
         feedback={indexFeedbackIn(shownGroup, reads)}
         act={(request) => act(request, shownGroup ?? undefined, reads)}
@@ -1742,7 +1897,7 @@
             expanded={!shut.unstaged} selected={isAll("unstaged")} ticked={ticksOf("unstaged")} picked={pickedUnstaged}
             events={{ open: (e) => openGroup(e, "unstaged"), toggle: () => { shut.unstaged = !shut.unstaged; },
               selectAll: () => tickAll("unstaged", shownTracked.map((f) => f.path)), keyDown: onFilesKey, keyUp: onFilesKeyUp,
-              picked: () => actOnPicked("unstaged"), all: () => stageIn("unstaged", shownTracked),
+              picked: () => actOnPicked("unstaged"), all: () => stageIn("unstaged", shownTracked, { bulk: true }),
               discard: () => discardIn("unstaged", pickedUnstaged),
               menu: (e) => openGroupMenu(e, "unstaged"),
             }} />
@@ -1786,7 +1941,7 @@
             expanded={untrackedOpen} selected={isAll("unstaged", true)} ticked={ticksOf("untracked")} picked={pickedUntracked} foldDisabled={filtering}
             events={{ open: (e) => openGroup(e, "untracked"), toggle: toggleUntracked,
               selectAll: () => tickAll("untracked", shownUntracked.map((f) => f.path)), keyDown: onFilesKey, keyUp: onFilesKeyUp,
-              picked: () => actOnPicked("untracked"), all: () => stageIn("untracked", shownUntracked),
+              picked: () => actOnPicked("untracked"), all: () => stageIn("untracked", shownUntracked, { bulk: true }),
               discard: () => discardIn("untracked", pickedUntracked),
               menu: (e) => openGroupMenu(e, "untracked"),
             }} />
@@ -2060,7 +2215,48 @@
   }
   .section-head {
     min-height: 22px;
+    gap: 8px;
     padding: 0 var(--diff-file-inset);
+  }
+  .in-commit-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 7px;
+    border-radius: var(--radius-pill);
+    font-size: var(--text-caption);
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .not-in-commit {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px var(--space-2);
+    padding: 6px var(--space-3);
+    background: color-mix(in srgb, var(--orange-soft) 58%, var(--win));
+    border-top: 1px solid color-mix(in srgb, var(--orange) 22%, var(--sep));
+    border-bottom: 1px solid color-mix(in srgb, var(--orange) 22%, var(--sep));
+    font-size: var(--text-small);
+    color: var(--text);
+    flex-shrink: 0;
+  }
+  .not-in-commit :global(.icon) {
+    color: var(--orange);
+    flex-shrink: 0;
+  }
+  .nic-text {
+    font-weight: 500;
+    margin-right: auto;
+    min-width: 0;
+  }
+  .nic-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
   }
   .section-action {
     flex-shrink: 0;

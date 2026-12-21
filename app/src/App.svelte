@@ -3570,6 +3570,7 @@
                 head={headRow}
                 onSelect={chainJump}
                 historyOpen={openFiles.has(WORKTREE_ID)}
+                graphHidden={expanded}
                 showDetails={onChanges}
                 onActivate={() => activateHistoryFile(WORKTREE_ID)}
                 bind:filesInHistory={worktreeFiles}

@@ -17,15 +17,22 @@ export type DiffSectionTitle = "Conflicted" | "Unstaged" | "Untracked" | "Staged
 
 export type DiffSectionKey = DiffSectionTitle | `cl:${string}`;
 
+/** Collapse all staged files, or just the requested paths that reached the index. */
+export function foldStagedFiles(folds: Map<string, boolean>, staged: readonly { path: string }[], paths?: ReadonlySet<string>) {
+  for (const { path } of staged) {
+    if (!paths || paths.has(path)) folds.set(path, true);
+  }
+}
+
 /** The visible section to review when opening Commit or changing its target. */
 export function commitReviewSection(changelist: string | null, visible: readonly DiffSectionKey[]): DiffSectionKey | null {
   const section = changelist === null ? "Staged" : `cl:${changelist}` as const;
   return visible.includes(section) ? section : null;
 }
 
-/** Fold the other sections to bars and expand the one being reviewed. */
-export function commitReviewFolds(visible: readonly DiffSectionKey[], target: DiffSectionKey): Partial<Record<DiffSectionKey, boolean>> {
-  return Object.fromEntries(visible.map((key) => [key, key !== target]));
+/** Fold every section to compact file bars when opening Commit review. */
+export function commitReviewFolds(visible: readonly DiffSectionKey[], _target?: DiffSectionKey): Partial<Record<DiffSectionKey, boolean>> {
+  return Object.fromEntries(visible.map((key) => [key, true]));
 }
 
 /** Whether the section should be scrolled into view after expanding Commit…. */

@@ -81,6 +81,97 @@ export function commitFooterText({ staged, amend, amendedCount, changelist, empt
   return draft ? `${status} · “${draft}”` : status;
 }
 
+/** Short single-line preview of filenames that go into the commit. */
+export function commitFilePreview(paths: readonly string[], max = 3): string {
+  if (!paths.length) return "";
+  const names = paths.map((path) => path.slice(path.lastIndexOf("/") + 1));
+  if (names.length <= max) return names.join(", ");
+  return `${names.slice(0, max).join(", ")} +${names.length - max} more`;
+}
+
+/** Full tooltip listing commit target paths and the jump hint. */
+export function commitFileTooltip(paths: readonly string[], heading: string, maxListed = 20): string {
+  const listed = paths.slice(0, maxListed);
+  const extra = paths.length > maxListed ? `\n…and ${paths.length - maxListed} more` : "";
+  return `${heading}\n${listed.join("\n")}${extra}\n\nClick to review in diff`;
+}
+
+export interface PostStageContext {
+  kind: "stage" | "stageHunk" | "stageChangelist";
+  group: "unstaged" | "untracked" | "changelist";
+  listId: string | null;
+  stagedPaths: ReadonlySet<string>;
+  stillUnstaged: boolean;
+  bulk: boolean;
+  fromBanner: boolean;
+  formOpen: boolean;
+  overview: boolean;
+  graphHidden: boolean;
+  shown: Shown | null;
+  nextUnstaged: Shown | null;
+  remaining: {
+    staged: number;
+    /** Includes edits assigned to named changelists. */
+    unstaged: readonly FileChange[];
+    conflicted: number;
+    groupCount: number;
+  };
+}
+
+export type PostStageDecision =
+  | { action: "stay"; foldAllStaged: boolean }
+  | { action: "show"; next: Shown; foldAllStaged: boolean };
+
+/** Choose where the diff column lands and whether existing staged files collapse after staging. */
+export function postStageTransition(ctx: PostStageContext): PostStageDecision {
+  if (ctx.remaining.staged === 0) return { action: "stay", foldAllStaged: false };
+  if (ctx.kind === "stageHunk" && ctx.stillUnstaged) return { action: "stay", foldAllStaged: false };
+
+  const { unstaged, conflicted } = ctx.remaining;
+  const stagedLastEverything = conflicted === 0 && unstaged.length === 0;
+  const stagedLastTracked =
+    ctx.group === "unstaged" && conflicted === 0 && unstaged.every((file) => file.status === "untracked");
+
+  if (ctx.bulk || stagedLastTracked || stagedLastEverything) {
+    if (ctx.overview && (stagedLastEverything || ctx.graphHidden)) {
+      return { action: "stay", foldAllStaged: true };
+    }
+    return { action: "show", next: { kind: "all", side: "staged" }, foldAllStaged: true };
+  }
+
+  const stagedCurrentOpenFile =
+    !ctx.overview &&
+    ctx.shown?.kind === "file" &&
+    ctx.shown.side === "unstaged" &&
+    ctx.stagedPaths.has(ctx.shown.path);
+
+  if (stagedCurrentOpenFile) {
+    if (ctx.formOpen || ctx.fromBanner) {
+      return { action: "show", next: { kind: "all", side: "staged" }, foldAllStaged: false };
+    }
+    if (ctx.nextUnstaged) {
+      return { action: "show", next: ctx.nextUnstaged, foldAllStaged: false };
+    }
+    return { action: "show", next: { kind: "all", side: "staged" }, foldAllStaged: false };
+  }
+
+  const stagedOpenGroup =
+    !ctx.overview &&
+    ctx.shown?.kind === "all" &&
+    ctx.shown.side === "unstaged" &&
+    (ctx.group === "untracked"
+      ? !!ctx.shown.untracked
+      : ctx.group === "unstaged"
+        ? !ctx.shown.untracked && !ctx.shown.list
+        : ctx.shown.list === ctx.listId);
+
+  if (stagedOpenGroup && ctx.remaining.groupCount === 0) {
+    return { action: "show", next: { kind: "all", side: "staged" }, foldAllStaged: false };
+  }
+
+  return { action: "stay", foldAllStaged: false };
+}
+
 /** One file on one side of the staging area, several files of one list selected together, or
  *  every file of a side: the unstaged edits, the new files git does not track yet (`untracked`),
  *  or the next commit. `list`: of the unstaged ones, the changelist they are in. */

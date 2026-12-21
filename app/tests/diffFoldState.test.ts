@@ -10,6 +10,7 @@ import {
   nextFoldAll,
   commitReviewSection,
   commitReviewFolds,
+  foldStagedFiles,
 } from "../src/lib/diffFoldState.ts";
 
 test("hasExpandedFile reports whether at least one loaded file is expanded", () => {
@@ -248,13 +249,29 @@ test("oxbow.diff.boldFileNames controls file name weight while keeping folder pa
   assert.match(pathName, /\.dir\s*\{[\s\S]*font-weight:\s*400;/);
 });
 
+test("folding staged paths scans the index once and preserves unrelated choices", () => {
+  let reads = 0;
+  const files = Array.from({ length: 256 }, (_, i) => ({
+    get path() { reads++; return String(i); },
+  }));
+  const paths = new Set(Array.from({ length: 256 }, (_, i) => String(i + 1)));
+  const folds = new Map([["0", false], ["1", false]]);
+  foldStagedFiles(folds, files, paths);
+  assert.equal(folds.get("0"), false);
+  assert.equal(folds.get("1"), true);
+  assert.equal(folds.get("255"), true);
+  assert.equal(folds.has("256"), false);
+  assert.equal(folds.size, files.length);
+  assert.ok(reads <= 2 * files.length, `${reads} path reads for ${files.length} files`);
+});
+
 test("commit review uses the visible target section", () => {
   const visible = ["Unstaged", "cl:a", "cl:b", "Staged"] as const;
   assert.equal(commitReviewSection(null, visible), "Staged");
   assert.equal(commitReviewSection("a", visible), "cl:a");
   assert.equal(commitReviewSection("b", visible), "cl:b");
   assert.equal(commitReviewSection("hidden", visible), null);
-  assert.deepEqual(commitReviewFolds(visible, "cl:a"), { Unstaged: true, "cl:a": false, "cl:b": true, Staged: true });
+  assert.deepEqual(commitReviewFolds(visible, "cl:a"), { Unstaged: true, "cl:a": true, "cl:b": true, Staged: true });
 });
 
 test("needsScrollToSection detects when STAGED heading or body needs scrolling into view", () => {

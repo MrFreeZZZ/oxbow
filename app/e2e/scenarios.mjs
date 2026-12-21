@@ -515,6 +515,114 @@ export const SCENARIOS = [
       assert.equal(git(dir, "diff", "--cached", "--name-only"), "");
     },
   },
+  {
+    name: "commit banner stages ordinary files without resolving conflicts",
+    async run(ctx) {
+      const dir = rebaseInConflict(`${ctx.dir}/conflicted-stage`);
+      write(dir, "src/f1.txt", "ordinary edit\n");
+      const conflicts = git(dir, "ls-files", "-u");
+      assert.ok(conflicts);
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        await page.click("Changes");
+        const group = await page.until(() => page.all('[data-drop="unstaged"] .gname')[0], "unstaged group");
+        const mac = navigator.platform.startsWith("Mac");
+        const graph = document.querySelector('[role="tree"][aria-label="Commits"]');
+        graph.focus();
+        graph.dispatchEvent(new KeyboardEvent("keydown", {
+          key: "Enter", code: "Enter", shiftKey: true, metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true,
+        }));
+        await page.until(() => page.all(".commit .footer").length, "open form with conflicts");
+        group.click();
+        const stage = await page.until(() => page.all(".not-in-commit button", "Stage All")[0], "banner stage");
+        stage.click();
+        await page.until(() => page.all('[data-drop="staged"] [data-path="src/f1.txt"]').length, "ordinary edit staged");
+      });
+      assert.equal(git(dir, "ls-files", "-u"), conflicts);
+      assert.equal(git(dir, "diff", "--cached", "--diff-filter=M", "--name-only"), "src/f1.txt");
+    },
+  },
+  ...["staged", "cl:work"].map((group) => ({
+    name: `commit footer returns from one file to the complete ${group} group`,
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/footer`, 2);
+      const files = ["src/f1.txt", "src/f2.txt"];
+      for (const file of files) write(dir, file, "edit\n");
+      if (group === "staged") git(dir, "add", "-u");
+      else write(dir, ".git/oxbow/changelists.json", JSON.stringify({ lists: [{ id: "work", name: "Work", files }] }));
+      const app = await ctx.start(dir);
+      await app.js(async (page, group) => {
+        await page.click("Changes");
+        const list = `[data-drop="${group}"]`;
+        if (group === "staged") await page.click("Commit…");
+        else (await page.until(() => page.all(`${list} .ghead button:enabled`, "Commit…")[0], "commit list")).click();
+        const summary = await page.until(() => page.all('[aria-label="Commit summary"]')[0], "open form");
+        summary.value = "Review both files";
+        summary.dispatchEvent(new Event("input", { bubbles: true }));
+        (await page.until(() => page.all(`${list} button.name`, "f1.txt")[0], "first file")).click();
+        await page.until(() => page.all(".diff .code").length, "single file diff");
+        (await page.until(() => page.all(".commit .status-jump")[0], "footer preview")).click();
+        await page.until(() => page.all(".diff .file-toggle").length === 2 && page.all(".diff .in-commit-pill").length, "both files in commit");
+      }, group);
+    },
+  })),
+  {
+    name: "commit banner waits for the filtered diff and stages only shown files",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/banner-filter`, 5);
+      for (let i = 1; i <= 5; i++) write(dir, `src/f${i}.txt`, "edit\n");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        await page.click("Changes");
+        await page.click("Commit…");
+        (await page.until(() => page.all('[data-drop="unstaged"] .gname')[0], "unstaged group")).click();
+        await page.until(() => page.all(".not-in-commit button", "Stage All").length, "unfiltered banner");
+        const field = page.all('.history input[aria-label="Filter files"]')[0];
+        field.value = "f2.txt";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        await Promise.resolve();
+        if (!page.all(".not-in-commit button:disabled", "Stage Shown").length)
+          throw Error("Stage Shown must wait for the filtered diff");
+        (await page.until(() => page.all(".not-in-commit button:enabled", "Stage Shown")[0], "filtered banner")).click();
+      });
+      await eventually(() => git(dir, "diff", "--cached", "--name-only") === "src/f2.txt", "only f2 staged");
+    },
+  },
+  {
+    name: "hidden graph keeps All Changes after staging tracked files with untracked files left",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/stage-hidden`, 1);
+      write(dir, "src/f1.txt", "edit\n");
+      write(dir, "new.txt", "new\n");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        await page.click("Changes");
+        await page.until(() => page.all('[data-drop="unstaged"] .gname').length, "expanded file list");
+        await page.click("Hide Graph");
+        await page.act("Stage all visible files in Unstaged", "Stage");
+        await page.until(() => page.all('.all-diffs [data-path="src/f1.txt"] .file-toggle[aria-expanded="false"]').length &&
+          page.all('.all-diffs [data-path="new.txt"]').length, "collapsed staged file alongside untracked file");
+      });
+      assert.equal(git(dir, "diff", "--cached", "--name-only"), "src/f1.txt");
+    },
+  },
+  {
+    name: "staging one changelist file advances to the next listed file",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/stage-list`, 2);
+      const files = ["src/f1.txt", "src/f2.txt"];
+      for (const file of files) write(dir, file, "edit\n");
+      write(dir, ".git/oxbow/changelists.json", JSON.stringify({ lists: [{ id: "work", name: "Work", files }] }));
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        await page.click("Changes");
+        (await page.until(() => page.all('[data-drop="cl:work"] button.name', "f1.txt")[0], "first listed file")).click();
+        (await page.until(() => page.all(".diff .file-actions button:enabled", "Stage")[0], "stage first file")).click();
+        await page.until(() => page.all('.diff [data-path="src/f2.txt"] .code').length, "next listed file");
+      });
+      assert.equal(git(dir, "diff", "--cached", "--name-only"), files[0]);
+    },
+  },
   ...commitTemplateScenarios,
   fileHistoryCompare,
   customComparison,
@@ -623,7 +731,7 @@ export const SCENARIOS = [
         await page.until(() => document.querySelector(`${group} [data-path="${last}"] .code`), "manually expanded file");
         if (layout === "wide") {
           await page.click("Commit…");
-          await page.until(() => files().every((file) => file.ariaExpanded === "true"), "explicit review of all staged diffs");
+          await page.until(() => files().every((file) => file.ariaExpanded === "false"), "staged diffs stay collapsed to review bars");
         } else {
           const staged = document.querySelector('[data-drop="staged"]');
           const unstaged = document.querySelector('[data-drop="unstaged"]');
