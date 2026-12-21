@@ -131,7 +131,9 @@ Compare a file with your working copy or save a copy of that revision. In **File
 
 **Shape a commit.** Stage by file, hunk or line. You can also stash staged changes, a hunk or selected lines. Changelists group files and runs of lines and use a separate index when you commit them. Start a message from Git’s `commit.template`, amend the last commit or return to a saved draft. Oxbow checks staged lines for secrets by default and runs configured commit checks.
 
-In **Uncommitted changes**, click **Commit…** or press Command+Shift+Enter on macOS or Ctrl+Shift+Enter on Windows and Linux. Choose staged changes, a changelist or **Without Changes**. Review and stage changes by section in the full-width diff.
+In **Uncommitted changes**, click **Commit…** or press Command+Shift+Enter on macOS or Ctrl+Shift+Enter on Windows and Linux. Choose staged changes, a changelist or **Without Changes**. The form remembers whether you left it open in this working copy. Use **Stage Selected** for checked files or **Stage Shown** for filtered files. If the filter hides files in the commit, **Show All** clears it for review.
+
+**Commit & Push…** creates a local commit and opens the Push or Publish confirmation. Review the outgoing changes before sending them. Cancel to keep the commit local.
 
 **Read a diff.** Choose **Unified** for a single column or **Side by Side** for two. In History, Compare and File History, the two-column view aligns similar lines between committed versions and highlights the parts that changed. Hatched space marks lines with no counterpart on the other side. The **+** and **−** markers are on by default and repeat on each wrapped line. To hide them, turn off **Show + and − markers** in **Settings → Diff & Text → Diff display**.
 

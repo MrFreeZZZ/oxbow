@@ -28,6 +28,25 @@ export function worktreeCountParts({ files, staged, unstaged, untracked, conflic
   return parts;
 }
 
+/** One staging action can take files from both ordinary groups, or the share
+ *  belonging to one named list. Never fall back to unrelated files on a mixed pick. */
+export function commitStageOffer(
+  tracked: FileChange[], untracked: FileChange[], picked: FileChange[], fresh: FileChange[], filtering: boolean,
+  lists: { group: `cl:${string}`; files: FileChange[] }[] = [],
+) {
+  const selected = picked.length + fresh.length;
+  if (lists.length) {
+    if (lists.length > 1 || selected) return "multiple";
+    return { ...lists[0], label: "Stage Selected" };
+  }
+  const files = selected ? [...picked, ...fresh] : (tracked.length ? tracked : untracked);
+  if (!files.length) return null;
+  const group = files[0].status === "untracked" ? "untracked" : "unstaged";
+  const label = selected ? "Stage Selected" : filtering ? "Stage Shown"
+    : files.length === 1 ? "Stage 1 File" : `Stage All ${files.length} Files`;
+  return { group, files, label } as const;
+}
+
 export const NO_COMMIT_FILES = "No files will be committed";
 
 export interface CommitFooterState {

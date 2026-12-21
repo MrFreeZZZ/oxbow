@@ -35,7 +35,7 @@
   import { newWorktreeRequest as newWorktreeRequestInRepo } from "./lib/worktrees";
   import StashesView from "./lib/StashesView.svelte";
   import { ancestors, cherryPickRequest } from "./lib/commits";
-  import { lockedCommit } from "./lib/protect";
+  import { amendPublished, lockedCommit } from "./lib/protect";
   import type { Operation } from "./lib/types";
   import MainMenu from "./lib/MainMenu.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./lib/Menu.svelte";
@@ -2261,7 +2261,7 @@
       operation: history.operation,
       bisect: history.bisect,
       protected: history.protected,
-      unread: reads?.tracking.phase === "failed" || (reads?.tracking.phase === "loading" && reads.tracking.at === null) ? reads.tracking.error : null,
+      unread: reads?.tracking.phase === "ready" ? null : reads?.tracking.error || "Waiting for the upstream to be read.",
     },
   );
   const pullBlock = $derived(remoteCtx && syncBlock(remoteCtx, "pull"));
@@ -2322,10 +2322,21 @@
     } });
   }
 
+  /** Never queue the second step of Commit & Push on another checkout. */
+  async function pushAfterCommit(path: string, branch: string, previous: string | null) {
+    if (repo?.path !== path) return;
+    if (!scope.isActive() || activity.hasFetch || activity.queued.length || remoteCtx?.branch !== branch) {
+      await refresh();
+      if (repo?.path === path) confirm.say("Committed locally. Review the current branch before pushing.");
+      return;
+    }
+    await sync("push", undefined, undefined, branch, { previous });
+  }
+
   /** `mode` picks merge or rebase for this one pull, over Settings › Git. */
-  async function sync(kind: "fetch" | "pull" | "push", mode?: "merge" | "rebase", queuedId?: number, expectedBranch?: string) {
+  async function sync(kind: "fetch" | "pull" | "push", mode?: "merge" | "rebase", queuedId?: number, expectedBranch?: string, afterCommit?: { previous: string | null }) {
     // A branch menu must not follow HEAD across a checkout or queue work for a different tab.
-    const stillCurrent = () => expectedBranch === undefined || (scope.isActive() && remoteCtx?.branch === expectedBranch && !!remoteCtx.tracking && !remoteCtx.tracking.gone);
+    const stillCurrent = () => expectedBranch === undefined || (scope.isActive() && remoteCtx?.branch === expectedBranch && (!!afterCommit || !!remoteCtx.tracking && !remoteCtx.tracking.gone));
     if (!stillCurrent()) return;
     if (expectedBranch && (activity.hasFetch || activity.queued.length)) {
       activity.open = true;
@@ -2390,10 +2401,16 @@
       }
     }
     if (repo !== opened || !remoteCtx || !stillCurrent()) return;
-    const request = kind === "pull" ? pullRequest(remoteCtx, setup) : pushRequest(remoteCtx, unpushedSubs);
+    if (afterCommit && (!headRow || headRow.id === afterCommit.previous || (headRow.parents[0] ?? null) !== afterCommit.previous ||
+        activity.hasFetch || activity.queued.length || syncBlock(remoteCtx, "push"))) {
+      confirm.say("Committed locally. Review the current branch before pushing.");
+      return;
+    }
+    const request = kind === "pull" ? pullRequest(remoteCtx, setup)
+      : pushRequest(afterCommit ? { ...remoteCtx, expectedHead: headRow!.id } : remoteCtx, unpushedSubs);
     const opBefore = history?.operation ?? null;
     let started = false;
-    await confirm.run(request, () => { started = true; });
+    await confirm.run(afterCommit ? { ...request, always: true } : request, () => { started = true; });
     if (repo !== opened || kind === "pull" && !started) return;
     // Even a failed pull or push may have fetched, so the counts are worth reloading either way.
     await (kind === "pull" ? loader.refreshForSync(true) : refresh());
@@ -3559,6 +3576,9 @@
                 bind:filterTrigger={() => filterTriggers.get(WORKTREE_ID), (trigger) => setFilterTrigger(WORKTREE_ID, trigger)}
                 restoreFile={onChanges && historyRestore?.id === WORKTREE_ID ? historyRestore : null}
                 onFileSelection={(selection) => { historyFile = { id: WORKTREE_ID, selection }; }}
+                pushed={amendPublished(history, headRow)}
+                pushBlocked={pushBlock?.title ?? null}
+                onPush={pushAfterCommit}
                 locked={headRow && lockedCommit(history, headRow) ? history.head.branch : null}
                 changes={history.changes}
                 snapshot={history.snapshot}

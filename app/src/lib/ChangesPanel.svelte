@@ -40,8 +40,8 @@
   import { discardRequest, stageRequest, stashFilesRequest, unstageRequest } from "./changes";
   import { discardPartRequest, groupFiles, hunkLists, idOf, keyOf, listName, nameRequest, originalHunk, runList, runsOfLines, shareOf, stagePartRequest, type ListKey } from "./changelists";
   import type { Changelist } from "./types";
-  import { countedFile, keepShown, lineCounts, nextAfter, pickRange, sameShown, shareDiffBudget, stepShown, worktreeCountParts, type Shown, type WorktreeCounts } from "./changesView";
-  import { draftFor, saveDraft } from "./commitDrafts.svelte";
+  import { commitStageOffer, countedFile, keepShown, lineCounts, nextAfter, pickRange, sameShown, shareDiffBudget, stepShown, worktreeCountParts, type Shown, type WorktreeCounts } from "./changesView";
+  import { commitFormOpen, draftFor, rememberCommitForm, saveDraft } from "./commitDrafts.svelte";
   import { ChangesReads } from "./changesReads.svelte";
   import type { HistoryFileSelection } from "./backStack";
   import { historyFileKey, registerHistoryFiles, revealHistoryFile, type HistoryFilePane, type HistoryFileTitle, type HistoryFilesViewport } from "./historyFiles";
@@ -61,6 +61,9 @@
     head,
     onSelect,
     locked = null,
+    pushed,
+    pushBlocked,
+    onPush,
     changes,
     snapshot,
     changesRevision,
@@ -96,6 +99,9 @@
     onSelect: (id: string) => void;
     /** The protected branch whose last commit is already pushed: Amend stays off. */
     locked?: string | null;
+    pushed: boolean | null;
+    pushBlocked: string | null;
+    onPush: (repo: string, branch: string, previous: string | null) => void;
     /** The files the reload read, and which reading that was: the panel shows those, so git
      *  lists them once per reload. Null when git could not list them; the panel then asks itself
      *  to show why. */
@@ -130,12 +136,14 @@
     // Picked lines belong to the hunks they were picked in.
     () => (sel = null),
   );
-  let formOpen = $state(false);
+  let formOpen = $derived(showDetails && commitFormOpen(repo));
+  function setFormOpen(open: boolean) {
+    formOpen = open;
+    rememberCommitForm(repo, open);
+  }
   let emptyCommit = $state(false);
   $effect(() => {
-    if (showDetails) return;
-    formOpen = false;
-    emptyCommit = false;
+    if (!showDetails) emptyCommit = false;
   });
   let overview = $state(false);
   let sectionReview = $state(false);
@@ -920,7 +928,18 @@
   const pickedUnstaged = $derived(pickedFiles("unstaged"));
   const pickedUntracked = $derived(pickedFiles("untracked"));
   const pickedStaged = $derived(pickedFiles("staged"));
-  /** The heading's button for the selected files of its list. */
+  const stageOffer = $derived.by(() => {
+    const selected = shownLists.flatMap(({ list, shown }) => {
+      const group = keyOf(list.id);
+      const ticks = ticksOf(group);
+      if (!ticks.size) return [];
+      const files = shown.filter(f => ticks.has(f.path));
+      return files.length ? [{ group, files }] : [];
+    });
+    const offer = commitStageOffer(shownTracked, shownUntracked, pickedUnstaged, pickedUntracked, filtering, selected);
+    if (!offer || offer === "multiple") return offer;
+    return { label: offer.label, run: () => stageIn(offer.group, offer.files) };
+  });
 
   /** Changed lines of `file` on `side`, "+12 −3", or what the change is when it has none. */
   const counts = (file: FileChange, side: Side): string => lineCounts(lined(file, side));
@@ -1383,6 +1402,23 @@
   $effect(() => { if (showDetails) onFileSelection?.(overview ? { overview: true } : { shown, amend: lastOpen }); });
 
   /** Files the amended commit will have: its own and the staged ones. */
+  const hidden = $derived.by(() => {
+    if (emptyCommit || (!filtering && !fileFilterActive(amendFilter))) return null;
+    const list = shownLists.find(g => g.list.id === draft.changelist);
+    const files = list?.files ?? staged;
+    const visible = list?.shown ?? shownStaged;
+    const total = lastFiles.length ? new Set([...files, ...lastFiles].map(f => f.path)).size : files.length;
+    const shown = lastFiles.length ? new Set([...visible, ...shownLastFiles.filter(amendMatch)].map(f => f.path)).size : visible.length;
+    if (total === shown) return null;
+    const kind = list || amending ? "" : "staged ";
+    return `${total - shown} of ${total} ${kind}${total === 1 ? "file" : "files"} hidden by filter`;
+  });
+  function revealCommit() {
+    filterWorktree({ text: "" });
+    diffMatch = undefined;
+    amendFilter = { text: "" };
+    onCommitOpen({ changelist: draft.changelist });
+  }
   const amendedCount = $derived(new Set([...lastFiles, ...staged].map((f) => f.path)).size);
 
   /** The part of the open file staged in part that the other side holds. */
@@ -1504,7 +1540,10 @@
   <div class="body" style:--selection-fill={tint(color, "head")}
     style:--selection-border={`color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`}>
     <div class="commit-slot">
-      <CommitForm bind:this={commitForm} bind:empty={emptyCommit} bind:formOpen compact onOpen={onCommitOpen} {draft} {branch} {color} {head} {locked} {staged} {unstaged} {conflicted} {amendedCount} {stage} {onChanged} {onResolve} {operationInProgress} blockCommit={indexBlocked} lists={lists?.lists ?? null} listFiles={grouped.lists} />
+      <CommitForm bind:this={commitForm} bind:empty={emptyCommit} bind:formOpen={() => formOpen, setFormOpen} compact
+        onOpen={onCommitOpen} {draft} {branch} {color} {head} {locked} {pushed} {staged} {unstaged} {conflicted} {amendedCount}
+        {hidden} {filtering} {revealCommit} {pushBlocked} {onPush} {repo}
+        {stageOffer} {onChanged} {onResolve} {operationInProgress} blockCommit={indexBlocked} lists={lists?.lists ?? null} listFiles={grouped.lists} />
     </div>
     {#if allDiffs}
       <div class="diff" aria-label="Diff" style:--lane={lane(color)}>
@@ -1577,10 +1616,10 @@
                   {#if onResolve}<button class="button mini text section-action" onclick={onResolve}>Resolve…</button>{/if}
                 {:else if key === "Staged"}
                   <button class="button mini text section-action" disabled={indexBlocked || activeMatch !== diffMatch}
-                    onclick={() => unstage(files)}>{progress ?? "Unstage All"}</button>
+                    onclick={() => unstage(files)}>{progress ?? (filtering ? "Unstage Shown" : "Unstage All")}</button>
                 {:else}
                   <button class="button mini text section-action" disabled={indexBlocked || activeMatch !== diffMatch}
-                    aria-label={progress ?? `Stage all visible files in ${title}`} onclick={() => stageIn(group, files)}>{progress ?? "Stage All"}</button>
+                    aria-label={progress ?? `Stage all visible files in ${title}`} onclick={() => stageIn(group, files)}>{progress ?? (filtering ? "Stage Shown" : "Stage All")}</button>
                   {#if list}<button class="button mini text section-commit" disabled={indexBlocked} aria-label={`Commit “${title}”…`} onclick={() => commitList(list)}>Commit…</button>{/if}
                 {/if}
               </div>

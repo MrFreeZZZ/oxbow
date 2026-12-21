@@ -909,7 +909,7 @@ function draftStore(storage = new Map<string, string>()) {
   const compiled = compileModule(js, { filename: "commitDrafts.svelte.js", generate: "client" }).js.code
     .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
   let full = false;
-  const api = Function("$", "localStorage", "splitMessage", `${compiled}; return { draftFor, saveDraft, keepCommitMessage, initializeTemplate, unchangedTemplate };`)(runtime, {
+  const api = Function("$", "localStorage", "splitMessage", `${compiled}; return { draftFor, saveDraft, keepCommitMessage, initializeTemplate, unchangedTemplate, rememberCommitForm, commitFormOpen };`)(runtime, {
     getItem: (key: string) => storage.get(key),
     removeItem: (key: string) => storage.delete(key),
     setItem: (key: string, value: string) => {
@@ -919,6 +919,20 @@ function draftStore(storage = new Map<string, string>()) {
   }, splitMessage) as typeof Drafts;
   return { ...api, storage, fill: (value: boolean) => { full = value; } };
 }
+
+test("the commit form remembers expansion separately from drafts and worktrees", () => {
+  const store = draftStore();
+  assert.equal(store.commitFormOpen("/repo"), false);
+  store.rememberCommitForm("/repo", true);
+  store.saveDraft("/repo", store.draftFor("/repo"));
+  const restored = draftStore(store.storage);
+  assert.equal(restored.commitFormOpen("/repo"), true);
+  assert.equal(restored.commitFormOpen("/other"), false);
+  restored.rememberCommitForm("/repo", false);
+  assert.equal(store.commitFormOpen("/repo"), false);
+  store.fill(true);
+  assert.doesNotThrow(() => store.rememberCommitForm("/other", true));
+});
 
 test("different worktrees keep separate commit drafts even after their panels return", () => {
   const { draftFor, saveDraft, keepCommitMessage, storage, fill } = draftStore();

@@ -13,6 +13,8 @@ import { isProtected } from "./protect";
 export interface RemoteContext {
   /** Checked-out branch; null when HEAD is detached. */
   branch: string | null;
+  /** Local tip reviewed by Commit & Push. */
+  expectedHead?: string;
   /** Lane color of the checked-out branch. */
   color: number;
   tracking: Tracking | null;
@@ -24,7 +26,7 @@ export interface RemoteContext {
   /** A merge, rebase, cherry-pick, revert or stash apply waiting to be finished. */
   operation?: Operation | null;
   bisect?: Bisect | null;
-  /** git's error when the upstreams couldn't be read: `tracking` null then says nothing. */
+  /** A failed upstream read can leave a stale destination in tracking. */
   unread?: string | null;
   /** The protected branches' names and patterns: never force pushed. */
   protected?: string[];
@@ -105,7 +107,7 @@ export function syncBlock(ctx: RemoteContext, kind: "pull" | "push"): SyncBlock 
     };
   }
   const t = ctx.tracking;
-  if (!t && ctx.unread) {
+  if (ctx.unread) {
     return {
       title: "Couldn’t read the upstream",
       body: ["Oxbow doesn’t know where ", chip(ctx, ctx.branch), " pushes and pulls, so it doesn’t guess: ", { code: errorLine(ctx.unread) }],
@@ -258,6 +260,7 @@ function plainPushRequest(scope: RepoScope, ctx: RemoteContext): Request {
   const branch = ctx.branch!;
   const action: Action = {
     kind: "push",
+    expectedHead: ctx.expectedHead,
     remote: to.remote,
     branch,
     upstream: to.upstream,
@@ -273,9 +276,7 @@ function plainPushRequest(scope: RepoScope, ctx: RemoteContext): Request {
       body: [
         "Creates ",
         chip(ctx, `${to.remote}/${branch}`),
-        " with ",
-        plural(ctx.unpushed.length, "commit"),
-        " of ",
+        ctx.unpushed.length ? ` with ${plural(ctx.unpushed.length, "commit")} of ` : " from ",
         chip(ctx, branch),
         " and remembers it as the upstream, so Pull and Push know where the branch lives.",
       ],
@@ -319,7 +320,7 @@ function plainPushRequest(scope: RepoScope, ctx: RemoteContext): Request {
 function protectedPullAndPush(ctx: RemoteContext, action: Action & { kind: "push" }) {
   const remoteBranch = `${action.remote}/${action.upstream}`;
   return {
-    action: { kind: "pullAndPush", remote: action.remote, branch: action.branch, upstream: action.upstream, noVerify: action.noVerify } as Action,
+    action: { kind: "pullAndPush", expectedHead: action.expectedHead, remote: action.remote, branch: action.branch, upstream: action.upstream, noVerify: action.noVerify } as Action,
     body: [
       "You rewrote commits that are already on ",
       chip(ctx, remoteBranch),
@@ -404,6 +405,7 @@ function replayPushRequest(scope: RepoScope, ctx: RemoteContext, push: Action & 
   const branch = push.branch;
   const action: Action & { kind: "replayAndPush" } = {
     kind: "replayAndPush",
+    expectedHead: push.expectedHead,
     remote: push.remote,
     branch,
     upstream: push.upstream,
@@ -467,7 +469,7 @@ function whoPushed(incoming: CommitBrief[]): Part[] {
 
 export function pushRecovery(scope: RepoScope, failure: Failure, ctx: RemoteContext, action: Action & { kind: "push" }): Recovery | null {
   const remoteBranch = `${action.remote}/${action.upstream}`;
-  const pullAndPush: Action = { kind: "pullAndPush", remote: action.remote, branch: action.branch, upstream: action.upstream, noVerify: action.noVerify };
+  const pullAndPush: Action = { kind: "pullAndPush", expectedHead: action.expectedHead, remote: action.remote, branch: action.branch, upstream: action.upstream, noVerify: action.noVerify };
   const n = Math.max(ctx.unpushed.length, ctx.tracking?.ahead ?? 0);
   const rewrite = failure.tracking;
   const guarded = isProtected(ctx.protected, action.upstream);
@@ -526,7 +528,7 @@ function rewrittenRecovery(scope: RepoScope, failure: Failure, ctx: RemoteContex
   const remoteBranch = `${action.remote}/${action.upstream}`;
   // Its own failures go on from what it runs, with the new lease, not from the first push.
   const copy: Action & { kind: "replayAndPush" } | null = replay
-    ? { kind: "replayAndPush", remote: action.remote, branch: action.branch, upstream: action.upstream, base: replay.base, lease: tip, noVerify: action.noVerify }
+    ? { kind: "replayAndPush", expectedHead: action.expectedHead, remote: action.remote, branch: action.branch, upstream: action.upstream, base: replay.base, lease: tip, noVerify: action.noVerify }
     : null;
   const forced: Action & { kind: "push" } = { ...action, force: true, lease: tip };
   const button: Step & { recover: (f: Failure) => Recovery | null } =

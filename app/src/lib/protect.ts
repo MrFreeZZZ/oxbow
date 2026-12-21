@@ -43,6 +43,14 @@ export function protectedHead(history: Protecting): string | null {
 /** Whether a remote has the commit of `row`, as far as History knows: without remotes, none. */
 const pushed = (history: Protecting, row: HistoryRow) => !row.unpushed && history.remotes.length > 0;
 
+/** An exact remote tip is conclusive even while History checks other branches. */
+export function amendPublished(history: Pick<History, "remotes" | "refs" | "unpushedPending">, head: HistoryRow | null): boolean | null {
+  if (!head || !history.remotes.length || !history.refs.some(ref => ref.kind === "remote")) return false;
+  if (history.refs.some(ref => ref.kind === "remote" && ref.target === head.id)) return true;
+  if (head.unpushed) return false;
+  return history.unpushedPending ? null : true;
+}
+
 /** A commit of the checked-out branch that stays as it is: the branch is protected and the commit
  *  is already pushed. */
 export function lockedCommit(history: Protecting, row: HistoryRow): boolean {

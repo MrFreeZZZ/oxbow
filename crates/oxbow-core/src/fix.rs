@@ -561,6 +561,7 @@ impl Repo {
                 .filter(|t| !t.gone)
                 .ok_or_else(|| Error::Git(format!("{branch} has no upstream to push to")))?;
             let push = Action::Push {
+                expected_head: None,
                 remote: tracking.remote.clone(),
                 branch: branch.clone(),
                 upstream: tracking.branch.clone(),

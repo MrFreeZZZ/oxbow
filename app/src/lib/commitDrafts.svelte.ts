@@ -28,6 +28,25 @@ const drafts = new Map<string, Draft>();
 // two windows never write over each other's.
 const DRAFT_KEY = "oxbow.commitDraft:";
 
+const FORM_KEY = "oxbow.commitOpen:";
+
+export function commitFormOpen(repo: string): boolean {
+  try {
+    return localStorage.getItem(FORM_KEY + repo) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function rememberCommitForm(repo: string, open: boolean) {
+  try {
+    if (open) localStorage.setItem(FORM_KEY + repo, "true");
+    else localStorage.removeItem(FORM_KEY + repo);
+  } catch {
+    // The form still works without persistent storage.
+  }
+}
+
 function savedDraft(repo: string): Partial<Draft> {
   try {
     const saved = JSON.parse(localStorage.getItem(DRAFT_KEY + repo) ?? "null");

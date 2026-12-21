@@ -1,9 +1,21 @@
-import { countedFile, commitFooterText, firstShown, keepShown, lineCounts, nextAfter, pickRange, stepShown, worktreeCountParts, type Lists, type Shown } from "../src/lib/changesView.ts";
+import { commitStageOffer, countedFile, commitFooterText, firstShown, keepShown, lineCounts, nextAfter, pickRange, stepShown, worktreeCountParts, type Lists, type Shown } from "../src/lib/changesView.ts";
 import type { FileChange } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
 
 const file = (path: string, status: FileChange["status"] = "modified") => ({ path, status, additions: 1, deletions: 0 }) as FileChange;
 const lists = (unstaged: FileChange[], staged: FileChange[] = [], conflicted: FileChange[] = []): Lists => ({ unstaged, staged, conflicted });
+
+const edit = file("edit");
+const other = file("other");
+const added = file("new", "untracked");
+assert.deepEqual(commitStageOffer([edit], [added], [], [], true), { group: "unstaged", files: [edit], label: "Stage Shown" });
+assert.deepEqual(commitStageOffer([edit], [added], [], [added], false), { group: "untracked", files: [added], label: "Stage Selected" });
+assert.deepEqual(commitStageOffer([edit, other], [added], [other], [added], true), { group: "unstaged", files: [other, added], label: "Stage Selected" });
+const selection = { group: "cl:work" as const, files: [other] };
+assert.deepEqual(commitStageOffer([edit], [], [], [], false, [selection]), { ...selection, label: "Stage Selected" });
+assert.equal(commitStageOffer([edit], [], [edit], [], false, [selection]), "multiple");
+assert.equal(commitStageOffer([], [], [], [], true), null);
+assert.deepEqual(commitStageOffer([edit], [], [], [], false), { group: "unstaged", files: [edit], label: "Stage 1 File" });
 
 const text = (counts: Parameters<typeof worktreeCountParts>[0]) => worktreeCountParts(counts).map((part) => part.text);
 assert.deepEqual(text({ files: 2, staged: 0, unstaged: 2, untracked: 0, conflicted: 0 }), ["2 files", "0 staged", "2 unstaged"]);

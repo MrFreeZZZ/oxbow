@@ -32,7 +32,14 @@
     unstaged,
     conflicted,
     amendedCount,
-    stage,
+    stageOffer,
+    hidden,
+    filtering,
+    revealCommit,
+    repo,
+    pushed,
+    pushBlocked,
+    onPush,
     onChanged,
     onResolve,
     lists = null,
@@ -57,8 +64,14 @@
     conflicted: FileChange[];
     /** Files the amended commit will have: its own and the staged ones. */
     amendedCount: number;
-    /** Stage All, when nothing is staged yet. */
-    stage: (files: FileChange[]) => unknown;
+    stageOffer: { label: string; run: () => void } | "multiple" | null;
+    hidden: string | null;
+    filtering: boolean;
+    revealCommit: () => void;
+    repo: string;
+    pushed: boolean | null;
+    pushBlocked: string | null;
+    onPush: (repo: string, branch: string, previous: string | null) => void;
     /** Called after the commit was made. */
     onChanged: () => void;
     /** Opens the Conflicts screen. */
@@ -67,7 +80,7 @@
     lists?: Changelist[] | null;
     /** Each changelist with its files. */
     listFiles?: { list: Changelist; files: FileChange[] }[];
-    /** Collapse after committing in the full-width diff. */
+    /** The form shares the full-width diff column. */
     compact?: boolean;
     empty?: boolean;
     operationInProgress?: boolean;
@@ -173,10 +186,6 @@
   }
 
   const branchPart = $derived<Part>(branch ? { branch, color } : { code: "HEAD" });
-  /** Edits to tracked files, and new files git does not track yet, for Stage All. */
-  const tracked = $derived(unstaged.filter((f) => f.status !== "untracked"));
-  const untracked = $derived(unstaged.filter((f) => f.status === "untracked"));
-
   /** Settings › Git › Subject line guide; 0 hides the counter. */
   const SUMMARY_LIMIT = $derived(prefs.get("oxbow.commit.subjectGuide"));
 
@@ -227,9 +236,10 @@
     if (stagedOverlap) return { text: `Unstage changes in ${stagedOverlap} to commit this changelist.`, warn: true };
     if (!empty && !target && !staged.length && !draft.amend) {
       if (!unstaged.length) return { text: "No changes to commit" };
-      // Edits first: new files, listed apart, are staged by their own list's Stage All.
-      const pool = tracked.length ? tracked : untracked;
-      return { text: "Nothing staged yet", fix: { label: pool.length === 1 ? "Stage 1 File" : `Stage All ${pool.length} Files`, run: () => stage(pool) } };
+      if (stageOffer === "multiple") return { text: "Use Stage Selected in each group to add its changes." };
+      if (stageOffer) return { text: "Nothing staged yet", fix: stageOffer };
+      if (filtering) return { text: "No files to stage in this view", fix: { label: "Show All", run: revealCommit } };
+      return { text: "Choose a changelist to commit or stage files from its group." };
     }
     if (templateNeedsEdit) return { text: templateHint };
     if (!subject && !summaryFocused) {
@@ -250,12 +260,12 @@
       : "square-check",
   );
 
-  async function commit() {
-    if (!canCommit) return;
+  async function commit(andPush = false) {
+    if (!canCommit || (andPush && (pushBlocked || !branch || draft.amend))) return;
+    const destination = andPush && branch ? { repo, branch, previous: head?.id ?? null } : null;
     const own = draft;
     const list = target;
     const files = empty ? 0 : list ? targetFiles.length : staged.length;
-    const pushed = draft.amend && head && !head.unpushed;
     const action = { kind: "commit" as const, message, amend: draft.amend, signOff: draft.signOff, ...(empty ? { empty: true } : list ? { changelist: list.id } : {}) };
     const where = branch ?? "HEAD";
     const fileWord = `${files} ${files === 1 ? "file" : "files"}`;
@@ -276,12 +286,19 @@
           : ["Makes the commit ", { quote: subject }, " on ", branchPart, empty ? " without changing any files." : " with the staged changes."],
       icon: "commit",
       button: draft.amend ? "Amend" : "Commit",
-      note: pushed ? "The last commit is already pushed. After amending, pushing will need --force-with-lease." : undefined,
+      note: !draft.amend || pushed === false ? undefined : pushed
+        ? "A remote branch contains this commit. Pushing the amended commit may require --force-with-lease."
+        : "If this commit is already on a remote branch, pushing the amended commit may require --force-with-lease.",
       status: `Committing to ${where}…`,
       past: draft.amend ? `Amended the last commit on ${where}` : list ? `Committed “${list.name}” to ${where}` : empty ? `Committed without changes to ${where}` : `Committed ${fileWord} to ${where}`,
       recover: (failure) => commitRecovery(failure, action, subject, where),
       action,
     });
+    // A successful recovery can be Unstage File instead of a commit.
+    if (done && confirm.ran?.kind !== "commit") {
+      onChanged();
+      return;
+    }
     if (done) {
       own.summary = "";
       own.description = "";
@@ -295,22 +312,22 @@
       empty = false;
       // The new commit is the newest message.
       resetMessageHistory();
-      if (compact) void collapseForm();
-      onChanged();
+      if (destination) onPush(destination.repo, destination.branch, destination.previous);
+      else onChanged();
     }
   }
 
   function amendBody(files: number, list: Changelist | null = null): Part[] {
     const last = { quote: head?.summary ?? "" };
     const reworded = subject !== (head?.summary ?? "");
-    if (list) {
-      const what: Part[] = ["the changes of ", { quote: list.name }];
-      if (!reworded) return ["Adds ", ...what, " to the last commit ", last, " on ", branchPart, ". The message stays the same."];
-      return ["Replaces the last commit ", last, " on ", branchPart, " with ", { quote: subject }, ", adding ", ...what, "."];
-    }
-    if (!files) return ["Rewords the last commit ", last, " on ", branchPart, " to ", { quote: subject }, ". Its changes stay the same."];
-    if (!reworded) return ["Adds the staged changes to the last commit ", last, " on ", branchPart, ". The message stays the same."];
-    return ["Replaces the last commit ", last, " on ", branchPart, " with ", { quote: subject }, ", adding the staged changes."];
+    const body: Part[] = ["Replaces the last commit ", last, " on ", branchPart];
+    if (reworded) body.push(" with ", { quote: subject });
+    else if (draft.prefilled && message !== draft.prefilled) body.push(" with an updated description");
+    if (list) body.push(", adding the changes of ", { quote: list.name });
+    else if (files) body.push(", adding the staged changes");
+    else body.push(" without changing its files");
+    body.push(".");
+    return body;
   }
 
   /** Amend starts from the last commit's message; turning it off again drops that message if it was not edited. */
@@ -553,17 +570,23 @@
         onkeydown={onCommitKey}
       ></textarea>
     </div>
-    <div class="actions" class:two={!!commitHint?.fix}>
+    <div class="actions" class:two={!!commitHint?.fix || !draft.amend}>
       {#if commitHint?.fix}
-        <button class="button fix" onclick={commitHint.fix.run}>{commitHint.fix.label}</button>
+        <button class="button fix" onclick={commitHint.fix.run} disabled={blockCommit && commitHint.fix === stageOffer}>{commitHint.fix.label}</button>
+      {:else if !draft.amend}
+        <button class="button push" disabled={!canCommit || !!pushBlocked}
+          data-tooltip={pushBlocked ?? "Commit locally, then review the push"} onclick={() => commit(true)}>Commit &amp; Push…</button>
       {/if}
-      <button class="button primary go" onclick={commit} disabled={!canCommit} data-tooltip={commitHint?.text ?? (!subject ? missingSummary : undefined)}>
+      <button class="button primary go" onclick={() => commit()} disabled={!canCommit} data-tooltip={commitHint?.text ?? (!subject ? missingSummary : undefined)}>
         {draft.amend ? "Amend" : "Commit"} {#if shortcut("commitNow")}<span class="keys">{shortcut("commitNow")}</span>{/if}
       </button>
     </div>
   </div>
   <div class="footer">
-    {#if commitHint}
+    {#if hidden && !empty && !commitHint?.warn}
+      <WhyNote text={hidden} warn grow />
+      <button class="button mini" onclick={revealCommit}>Show All</button>
+    {:else if commitHint}
       <WhyNote text={commitHint.text} warn={commitHint.warn} grow />
     {:else}
       <span class="status-note" class:branch={!empty} class:empty-status={empty} style:color={!empty ? plate(color) : undefined} data-tooltip={readyText}>

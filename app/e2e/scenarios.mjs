@@ -476,6 +476,45 @@ export const SCENARIOS = [
       });
     },
   },
+  {
+    name: "commit review shows hidden files and keeps the draft after Unstage File",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/commit-review`, 5);
+      git(dir, "config", "user.name", "Fixture");
+      git(dir, "config", "user.email", "fixture@example.com");
+      const head = git(dir, "rev-parse", "HEAD");
+      for (let i = 1; i <= 5; i++) write(dir, `src/f${i}.txt`, "Edit\n");
+      write(dir, "src/f1.txt", "aws = AKIA" + "Q7XKZ3M4P2LJ6WVB\n");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        const input = (label, text) => {
+          const field = document.querySelector(`[aria-label="${label}"]`);
+          field.value = text;
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        await page.click("Changes");
+        await page.until(() => document.querySelector('.history input[aria-label="Filter files"]'), "worktree filter");
+        input("Filter files", "f1.txt");
+        await page.click("Commit…");
+        input("Commit summary", "Keep this draft");
+        input("Commit description", "Keep the details");
+        (await page.until(() => page.all(".commit .fix", "Stage Shown").find(b => !b.disabled), "filtered Stage")).click();
+        await page.until(() => page.all(".commit .footer", "1 file staged").length, "only the visible file staged");
+        input("Filter files", "f2.txt");
+        await page.until(() => page.all(".commit .footer", "1 of 1 staged file hidden").length, "hidden commit warning");
+        await page.click("Show All");
+        await page.until(() => page.all('.history [data-group="staged"][data-path="src/f1.txt"]').length, "staged file revealed");
+        (await page.until(() => document.querySelector(".commit .go:not(:disabled)"), "Commit ready")).click();
+        (await page.until(() => page.all('[role="alertdialog"] button', "Unstage File").find(b => !b.disabled), "secret recovery")).click();
+        await page.until(() => !page.all('[role="alertdialog"]').length && page.all(".commit .footer", "Nothing staged yet").length, "recovery finished");
+        if (document.querySelector('[aria-label="Commit summary"]').value !== "Keep this draft" ||
+            document.querySelector('[aria-label="Commit description"]').value !== "Keep the details")
+          throw new Error("Unstage discarded the commit message");
+      });
+      assert.equal(git(dir, "rev-parse", "HEAD"), head);
+      assert.equal(git(dir, "diff", "--cached", "--name-only"), "");
+    },
+  },
   ...commitTemplateScenarios,
   fileHistoryCompare,
   customComparison,

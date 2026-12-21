@@ -125,6 +125,9 @@ pub enum Action {
     },
     /// Send the local `branch` to `remote`, where it is called `upstream`.
     Push {
+        /// Local tip reviewed by Commit & Push, including retries after a rejection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_head: Option<String>,
         remote: String,
         branch: String,
         upstream: String,
@@ -145,6 +148,9 @@ pub enum Action {
     },
     /// Pull with rebase, then push: the way out of a push rejected for new remote commits.
     PullAndPush {
+        /// Local tip reviewed by Commit & Push, including retries after a rejection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_head: Option<String>,
         remote: String,
         branch: String,
         upstream: String,
@@ -156,6 +162,9 @@ pub enum Action {
     /// onto the branch first, then replace the old versions with `--force-with-lease` at
     /// `lease`. A pull with rebase would drop an edited message as already upstream.
     ReplayAndPush {
+        /// Local tip reviewed by Commit & Push, including retries after a rejection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_head: Option<String>,
         remote: String,
         branch: String,
         upstream: String,

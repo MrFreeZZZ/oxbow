@@ -707,6 +707,7 @@ export type Action = (
   | { kind: "pull"; remote: string; branch: string; fetchFirst?: boolean; submodules?: boolean; mode?: "rebase" | "merge" | "fastForward" }
   | {
       kind: "push";
+      expectedHead?: string;
       remote: string;
       branch: string;
       upstream: string;
@@ -719,8 +720,8 @@ export type Action = (
       /** Ask GitLab to open a merge request of the branch with the push. */
       mergeRequest?: MergeRequest | null;
     }
-  | { kind: "pullAndPush"; remote: string; branch: string; upstream: string; noVerify: boolean }
-  | { kind: "replayAndPush"; remote: string; branch: string; upstream: string; base: string; lease: string; noVerify: boolean }
+  | { kind: "pullAndPush"; expectedHead?: string; remote: string; branch: string; upstream: string; noVerify: boolean }
+  | { kind: "replayAndPush"; expectedHead?: string; remote: string; branch: string; upstream: string; base: string; lease: string; noVerify: boolean }
   | { kind: "abortRebase" }
   | { kind: "switch"; branch: string; stash: boolean; keep: string | null }
   | { kind: "detach"; commit: string; stash: boolean }

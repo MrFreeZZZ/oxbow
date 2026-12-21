@@ -415,6 +415,7 @@ fn a_commit_only_this_clone_has_is_found_before_push_and_pushed_first() {
     );
 
     let push = Action::Push {
+        expected_head: None,
         remote: "origin".into(),
         branch: "main".into(),
         upstream: "main".into(),
