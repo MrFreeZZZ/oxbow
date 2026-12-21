@@ -22,7 +22,7 @@
 {/snippet}
 
 {#if tips.shows(id)}
-  <div class="tip" class:wide role="note" aria-label="Git tip: {tip.title}">
+  <div class={["tip", { wide }]} role="note" aria-label="Git tip: {tip.title}">
     <span class="bulb" aria-hidden="true">
       <LucideIcon name="lightbulb" size={15} />
     </span>

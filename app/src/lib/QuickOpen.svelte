@@ -264,7 +264,7 @@
 
 {#snippet highlight(text: string, hits: number[], start = 0, compact = false)}
   {#each pieces(text, hits, start) as piece, k (k)}
-    <span class:hit={piece.hit}>{compact ? piece.text.replaceAll("/", " / ") : piece.text}</span>
+    <span class={{ hit: piece.hit }}>{compact ? piece.text.replaceAll("/", " / ") : piece.text}</span>
   {/each}
 {/snippet}
 

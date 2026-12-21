@@ -106,7 +106,9 @@
   {#if !sharedMode}<FileListMode />{/if}
 {/snippet}
 
-<div class="file-list history-inline-files" class:rail={fileListDefaults.rail && variant !== "history" && variant !== "worktree" && !collapsed} data-file-list={variant}>
+<div class={["file-list history-inline-files", {
+  rail: fileListDefaults.rail && variant !== "history" && variant !== "worktree" && !collapsed,
+}]} data-file-list={variant}>
   <div class="history-file-list">
     {#if header}{@render header(controls)}{/if}
     {#if !collapsed && visible}

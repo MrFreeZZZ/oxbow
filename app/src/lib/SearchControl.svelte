@@ -106,8 +106,8 @@
   }}
 />
 
-<div class="field" bind:this={field} class:has-query={value.length > 0} class:search-menu-open={menu}>
-  <div class="control search-control" class:search-menu-open={menu}>
+<div class={["field", { "has-query": value.length > 0, "search-menu-open": menu }]} bind:this={field}>
+  <div class={["control search-control", { "search-menu-open": menu }]}>
     <LucideIcon name="search" size={13} />
     <!-- Keep the field focused: macOS WebKit does not focus a button on a mouse click. -->
     <button class="token" onmousedown={(event) => { if (event.button === 0) event.preventDefault(); }} onclick={openMenu} aria-haspopup="menu" aria-expanded={menu} aria-label="Search in {label}">

@@ -24,7 +24,7 @@
 </script>
 
 <div class="place">
-  <button class="restricted" class:open onclick={() => (open = !open)} aria-expanded={open}>
+  <button class={["restricted", { open }]} onclick={() => (open = !open)} aria-expanded={open}>
     <LucideIcon name="shield-alert" size={14} />Restricted
   </button>
   {#if open}

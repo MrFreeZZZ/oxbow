@@ -457,7 +457,7 @@
   }}
 />
 
-<div class="settings" class:mac>
+<div class={["settings", { mac }]}>
   <nav aria-label="Settings sections">
     <div class="lights" data-tauri-drag-region></div>
     <div class="filters">
@@ -467,17 +467,18 @@
         <input type="search" aria-label="Search settings" disabled={json} placeholder="Search settings" value={model.query} oninput={(event) => search(event.currentTarget.value)} spellcheck="false" autofocus={!initial?.group} />
         {#if model.query && !json}<button type="button" class="clear" onclick={() => search("")} aria-label="Clear the filter" data-tooltip="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
       </label>
-      <button class="button small changed" aria-label="Changed settings" disabled={json} class:on={model.changedOnly} aria-pressed={model.changedOnly}
+      <button class={["button small changed", { on: model.changedOnly }]} aria-label="Changed settings" disabled={json} aria-pressed={model.changedOnly}
         data-tooltip="Show settings saved in settings.json" onclick={() => search(model.query, !model.changedOnly)}>Changed</button>
     </div>
     <div class="sections" bind:this={sidebar}>
       {#each shownSections as section (section.id)}
         {#if section.head}<div class="head">{section.head}</div>{/if}
         <button
-          class="section"
-          class:child={section.child}
-          class:current={!searching && !json && section.id === current.id}
-          class:match={searching && hits.has(section.id)}
+          class={["section", {
+            child: section.child,
+            current: !searching && !json && section.id === current.id,
+            match: searching && hits.has(section.id),
+          }]}
           aria-current={!searching && !json && section.id === current.id ? "page" : undefined}
           onclick={() => go(section.id)}
         >
@@ -571,7 +572,7 @@
         <RepoFileEditor kind={fileOpen} gitlab={repoFiles.list?.gitlab ?? false} />
       {/key}
     {:else}
-      <div class="scroll" class:diffOverview={!searching && current.id === "diff"} bind:this={scroll}>
+      <div class={["scroll", { diffOverview: !searching && current.id === "diff" }]} bind:this={scroll}>
         {#if model.problem}<p class="problem" role="alert">{model.problem}</p>{/if}
         {#if !searching && current.id === "repoFiles" && repoFiles.problem}<p class="problem" role="alert">{repoFiles.problem}</p>{/if}
         {#if prefs.failure}

@@ -1651,11 +1651,11 @@
       {/if}
       {#if mainDiff && (!toolbarFile || (!!openUnstaged && !!openStaged))}
         <div class="segmented part-switch" role="radiogroup" aria-label={toolbarFile ? `Which part of ${toolbarFile.path}` : "Which changes to review"}>
-          <button role="radio" aria-checked={toolbarSide === "unstaged"} class:on={toolbarSide === "unstaged"} disabled={!!toolbarFile && !openUnstaged}
+          <button role="radio" aria-checked={toolbarSide === "unstaged"} class={{ on: toolbarSide === "unstaged" }} disabled={!!toolbarFile && !openUnstaged}
             onclick={() => showSide("unstaged")}
             aria-describedby={toolbarFile && fileCaption ? fileHelpId : undefined}
             data-tooltip={!toolbarFile ? "Show unstaged changes" : openUnstaged ? fileCaption ?? "What stays out of the commit" : "Nothing of this file is left out of the commit"}>Unstaged</button>
-          <button role="radio" aria-checked={toolbarSide === "staged"} class:on={toolbarSide === "staged"} disabled={!!toolbarFile && !openStaged}
+          <button role="radio" aria-checked={toolbarSide === "staged"} class={{ on: toolbarSide === "staged" }} disabled={!!toolbarFile && !openStaged}
             onclick={() => showSide("staged")}
             data-tooltip={!toolbarFile ? "Show staged changes" : openStaged ? "What goes into the commit" : "Nothing of this file is staged yet"}>Staged</button>
           {#if toolbarFile && fileCaption}<span id={fileHelpId} hidden>{fileCaption}</span>{/if}
@@ -1717,7 +1717,7 @@
           {#if error}<p class="empty" role="alert">{error}</p>{/if}
           {#if amending}
             <div class="wide-amend">
-              <div class="amend-files" style:--cap-lane={lane(color)} class:expanded-capsule={lastExpanded}>
+              <div class={["amend-files", { "expanded-capsule": lastExpanded }]} style:--cap-lane={lane(color)}>
                 <ChangesAmendFiles source={lastFiles} files={visibleLastFiles} total={lastFiles.length} opened={lastOpen}
                   view={amendView} filter={amendFilter} onFilter={(next) => (amendFilter = next)} outerMatch={diffMatch} {color}
                   expanded={lastExpanded} onToggle={() => (lastExpanded = !lastExpanded)}
@@ -1802,7 +1802,7 @@
         </div>
       </div>
     {/if}
-    <div class="diff" class:pane-hidden={!mainDiff} aria-label="Diff">
+    <div class={["diff", { "pane-hidden": !mainDiff }]} aria-label="Diff">
       {#if outOfCommitBanner}
         <div class="not-in-commit" role="status" aria-live="polite">
           <LucideIcon name="info" size={14} />
@@ -1874,8 +1874,8 @@
 
   {#snippet filesPane(view: HistoryFilesViewport, title: HistoryFileTitle)}
     <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
-    <div class="files history-file-list" use:registerHistoryFiles={view} bind:this={filesBox} aria-label="Working copy"
-      data-steps use:tabStepper={{ step: stepper, canStep: canStepFiles, available: scope.fileSteppers }} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth}
+    <div class={["files history-file-list", { dragging: !!dragging }]} use:registerHistoryFiles={view} bind:this={filesBox} aria-label="Working copy"
+      data-steps use:tabStepper={{ step: stepper, canStep: canStepFiles, available: scope.fileSteppers }} style:--file-deletion-width={deletionWidth}
       style:--selection-fill={tint(color, "head")} onkeydown={(event) => moveHistoryFileFocus(event, view)}
       style:--changes-row-cursor={dragging ? "grabbing" : null}>
       <FileList variant="worktree" total={fileFilterCount(filterSource)} source={filterSource}
@@ -1898,7 +1898,7 @@
             {@render fileList(shownConflicted, "conflicted", view)}
           </div>
         {/if}
-        <div class="group" class:drop={canDrop("unstaged")} class:over={dropOn === "unstaged"} data-drop="unstaged">
+        <div class={["group", { drop: canDrop("unstaged"), over: dropOn === "unstaged" }]} data-drop="unstaged">
           <ChangesGroupHeading group={"unstaged"} files={shownTracked} total={tracked.length} {color} {filtering}
             blocked={indexBlocked} feedback={groupFeedback("unstaged")}
             expanded={!shut.unstaged} selected={isAll("unstaged")} ticked={ticksOf("unstaged")} picked={pickedUnstaged}
@@ -1922,7 +1922,7 @@
           {const all = $derived(isAll("unstaged", false, g.list.id))}
           {const open = $derived(!shut[key])}
           {const picked = $derived(pickedFiles(key))}
-          <div class="group" class:drop={canDrop(key)} class:over={dropOn === key} data-drop={key}>
+          <div class={["group", { drop: canDrop(key), over: dropOn === key }]} data-drop={key}>
             <ChangesGroupHeading group={key} files={g.shown} total={g.files.length} {color} {filtering}
             blocked={indexBlocked} feedback={groupFeedback(key)}
             expanded={open} selected={all} ticked={ticksOf(key)} picked={picked} changelist={g.list} active={lists?.active === g.list.id}
@@ -1958,7 +1958,7 @@
             {/if}
           </div>
         {/if}
-        <div class="group" class:drop={canDrop("staged")} class:over={dropOn === "staged"} data-drop="staged">
+        <div class={["group", { drop: canDrop("staged"), over: dropOn === "staged" }]} data-drop="staged">
           <ChangesGroupHeading group={"staged"} files={shownStaged} total={staged.length} {color} {filtering}
             blocked={indexBlocked} feedback={groupFeedback("staged")}
             expanded={!shut.staged} selected={isAll("staged")} ticked={ticksOf("staged")} picked={pickedStaged}

@@ -252,7 +252,7 @@ test("the editor stays locked after Save and Stage until the next conflict is se
   const fields = view.slice(view.indexOf("  let preview ="), view.indexOf("  const groups ="));
   const save = view.slice(view.indexOf("  async function save("), view.indexOf("  const resolved ="));
   const reload = view.slice(view.indexOf("  async function reload("), view.indexOf("  async function loadDraft("));
-  const inert = view.match(/<div class="editing"[^>]* inert=\{([^}]+)\}/)![1];
+  const inert = view.match(/<div class=\{\["editing",[^>]* inert=\{([^}]+)\}/)![1];
   const js = ts.transpile(`
     function mount(run, api) {
       const conflicted = ["a", "b", "c"], reviewing = false;

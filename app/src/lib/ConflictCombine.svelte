@@ -72,7 +72,7 @@
   </header>
   <div class="summary">
     {#each value.edits as edit, i}
-      <div class="change" class:incoming={i === 1}>
+      <div class={["change", { incoming: i === 1 }]}>
         <div class="origin">
           <Icon name="git-branch" size={15} />
           <strong>{roles[i]}</strong>
@@ -89,10 +89,10 @@
   </div>
   <div class="code" id={id + "-versions"}>
     {#each rows as i (i)}
-      <div class="line" class:combined={i === 3}>
+      <div class={["line", { combined: i === 3 }]}>
         <strong>{labels[i]}</strong>
         <span class="number mono code-line-number">{numbers[i] || "–"}</span>
-        <code class="mono">{#each painted[i] as part}{#if part.source && part.text}<span class:old={part.source === "base"} class:ours={part.source === "ours"} class:incoming={part.source === "theirs"}>{part.text}</span>{:else}{#each part.pieces as piece}<span class={syntaxClass(piece)}>{piece.text}</span>{/each}{/if}{/each}</code>
+        <code class="mono">{#each painted[i] as part}{#if part.source && part.text}<span class={{ old: part.source === "base", ours: part.source === "ours", incoming: part.source === "theirs" }}>{part.text}</span>{:else}{#each part.pieces as piece}<span class={syntaxClass(piece)}>{piece.text}</span>{/each}{/if}{/each}</code>
       </div>
     {/each}
   </div>

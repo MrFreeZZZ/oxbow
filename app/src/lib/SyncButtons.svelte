@@ -75,7 +75,7 @@
           : `Fetch from ${history.remotes.length > 1 ? "all remotes" : remote.remote} · right-click, or the repository menu, for Activity`}
     >
       {#if activity.running}
-        <span class="ring" class:spin={activity.percent === null} aria-hidden="true">
+        <span class={["ring", { spin: activity.percent === null }]} aria-hidden="true">
           {#if activity.percent !== null}<LucideIcon name="circle" color="var(--sep)" />{/if}
           {#if activity.percent !== 0}
             {const percent = $derived(activity.percent ?? 78)}
@@ -91,9 +91,7 @@
     </button>
     <!-- Grey when it can't run, but it still answers a click: with why, under it. -->
     <button
-      class="toolbar-control"
-      class:off={!!pullBlock}
-      class:asking={why === "pull"}
+      class={["toolbar-control", { off: !!pullBlock, asking: why === "pull" }]}
       onclick={() => (pullBlock ? (why = why === "pull" ? null : "pull") : onSync("pull"))}
       aria-disabled={!!pullBlock}
       aria-haspopup={pullBlock ? "dialog" : undefined}
@@ -105,9 +103,7 @@
       <LucideIcon name="arrow-down" />
     </button>
     <button
-      class="toolbar-control"
-      class:off={!!pushBlock}
-      class:asking={why === "push"}
+      class={["toolbar-control", { off: !!pushBlock, asking: why === "push" }]}
       onclick={() => (pushBlock ? (why = why === "push" ? null : "push") : onSync("push"))}
       aria-disabled={!!pushBlock}
       aria-haspopup={pushBlock ? "dialog" : undefined}

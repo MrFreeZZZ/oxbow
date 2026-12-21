@@ -3,7 +3,7 @@
 </script>
 
 <button class="follow" role="switch" aria-checked={following} data-tooltip={title} {onclick}>
-  Follow <span class="switch" class:on={following}><span class="knob"></span></span>
+  Follow <span class={["switch", { on: following }]}><span class="knob"></span></span>
 </button>
 
 <style>

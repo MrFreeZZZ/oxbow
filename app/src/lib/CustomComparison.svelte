@@ -228,7 +228,7 @@
   {const kind = $derived(field === "commit" ? "git-commit-horizontal" : icon(value))}
   <LucideIcon name={kind} size={15} color={!value ? "var(--text2)" : kind === "tag" ? "var(--tag-border)" : "var(--lane-0)"} />
   {#if field && value?.kind === "commit"}<span class="sha">{compareLabel(value.id)}</span>{/if}
-  <span class="value" class:placeholder={!value}>
+  <span class={["value", { placeholder: !value }]}>
     {#if value && (kind === "git-branch" || kind === "cloud")}
       <BranchName name={label(value)} />
     {:else if field && value?.kind === "workingCopy"}
@@ -240,7 +240,7 @@
 {/snippet}
 
 <button class="backdrop" tabindex="-1" aria-label="Dismiss comparison" onclick={onClose}></button>
-<div role="dialog" aria-label="Custom Comparison" class="panel" class:context={!!recentMenu} aria-modal={picker < 0 && !recentMenu ? "true" : undefined}
+<div role="dialog" aria-label="Custom Comparison" class={["panel", { context: !!recentMenu }]} aria-modal={picker < 0 && !recentMenu ? "true" : undefined}
   use:popoverEscape={onClose} bind:this={panel} style:left={left + "px"} style:top={top + "px"} style:--point={center - left + "px"}>
   <div class="body">
     <div class="heading">
@@ -264,7 +264,7 @@
             <div>{title}</div>
             <div class="segmented" role="group" aria-label={title + " type"}>
               {#each kinds[i] as kind (kind)}
-                <button aria-pressed={s.kind === kind} class:chosen={s.kind === kind} onclick={() => setKind(i, kind)}>{labels[kind]}</button>
+                <button aria-pressed={s.kind === kind} class={{ chosen: s.kind === kind }} onclick={() => setKind(i, kind)}>{labels[kind]}</button>
               {/each}
             </div>
             <button class="toolbar-control toolbar-picker pick" bind:this={buttons[i]}

@@ -198,7 +198,7 @@
   {#if mode !== "file"}<div class="searchSlot">{@render finder()}</div>{/if}
   <div class="counts">
     {#if auto}<span class="ok summary">{auto} auto-merged</span>{/if}
-    <span class:ok={!count} aria-live="polite"
+    <span class={{ ok: !count }} aria-live="polite"
       >{mode === "file" ? "Choose a version" : count ? count + " unresolved" : mode === "text" ? "Review text" : "Ready to stage"}</span
     >
   </div>

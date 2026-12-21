@@ -141,7 +141,7 @@
 </script>
 
 <svelte:window bind:innerWidth={windowWidth} onkeydown={escape}/>
-<section class="ci-view" class:expanded aria-label={ci.label} bind:clientWidth={width}>
+<section class={["ci-view", { expanded }]} aria-label={ci.label} bind:clientWidth={width}>
   <div class="ci-shell">
     <div class="header">
       <Icon name={lab ? "git-graph" : "square-play"} size={17}/><h1>{ci.label}</h1>
@@ -187,12 +187,12 @@
           <Icon name="activity" size={14}/>{filters.status==="latest"?"Latest failures":filters.status?statusPresentation(filters.status).label:"All statuses"}<Icon name="chevron-down" size={12}/>
         </button>
         {#if running}
-          <button class="button small chip" class:quiet={filters.status==="running"} aria-pressed={filters.status==="running"} onclick={()=>ci.setFilters({status:filters.status==="running"?"":"running"})}>
+          <button class={["button small chip", { quiet: filters.status==="running" }]} aria-pressed={filters.status==="running"} onclick={()=>ci.setFilters({status:filters.status==="running"?"":"running"})}>
             <Spinner size={12}/>Running <span class="chip-n">{running}</span>
           </button>
         {/if}
         {#if count}
-          <button class="button small chip" data-tooltip="Latest failures in loaded history" class:quiet={filters.status==="latest"} aria-pressed={filters.status==="latest"} onclick={()=>ci.setFilters({status:filters.status==="latest"?"":"latest"})}>
+          <button class={["button small chip", { quiet: filters.status==="latest" }]} data-tooltip="Latest failures in loaded history" aria-pressed={filters.status==="latest"} onclick={()=>ci.setFilters({status:filters.status==="latest"?"":"latest"})}>
             <span class="fail-dot"></span>Latest failures <span class="chip-n">{count}</span>
           </button>
         {/if}
@@ -222,7 +222,7 @@
         {/if}
       </div>
     {:else}
-      <div class="panes" class:compact style:--ratio={ratio+"%"}>
+      <div class={["panes", { compact }]} style:--ratio={ratio+"%"}>
         {#if panels.list}
           <RunList bind:this={list} {ci} {now} {compact} {popup} {request} {busy}/>
         {/if}

@@ -258,7 +258,7 @@
   </div>
 </header>
 
-<div class="status" class:warn={status === "blocked" || status === "conflicts"} class:clean={status === "clean"} aria-live="polite">
+<div class={["status", { warn: status === "blocked" || status === "conflicts", clean: status === "clean" }]} aria-live="polite">
   {#if status === "clean"}
     <LucideIcon name="circle-check" size={14} />Applies cleanly to {here}
   {:else if status === "checking"}

@@ -133,8 +133,8 @@
         {#if commands && !query.trim() && recent.length && (i === 0 || row.recent !== shown[i - 1].recent)}
           <div class="heading">{row.recent ? "Recently used" : "Other commands"}</div>
         {/if}
-        <button class="item" class:on={i === active} data-index={i} role="option" aria-selected={i === active} onmousemove={() => (active = i)} onclick={() => go(row.item)}>
-          <span class="label">{#each pieces(row.item, row.hits) as piece, k (k)}<span class:dim={piece.dim} class:hit={piece.hit}>{piece.text}</span>{/each}{#if row.item.detail}<span class="detail">{row.item.detail}</span>{/if}</span>
+        <button class={["item", { on: i === active }]} data-index={i} role="option" aria-selected={i === active} onmousemove={() => (active = i)} onclick={() => go(row.item)}>
+          <span class="label">{#each pieces(row.item, row.hits) as piece, k (k)}<span class={{ dim: piece.dim, hit: piece.hit }}>{piece.text}</span>{/each}{#if row.item.detail}<span class="detail">{row.item.detail}</span>{/if}</span>
           {#if first}
             <span class="combo" data-tooltip={keys(first)}>
               {#each keys(first).split(" ") as part, k (k)}<kbd>{part}</kbd>{/each}

@@ -765,8 +765,8 @@
     {const no = $derived(from + i)}
     {const text = $derived(blame!.lines[no - 1].text)}
     <div class="row" data-blame-line={no}>
-      <button class="no code-line-number" class:picked={line?.no === no} onclick={() => lineHistory(no)} data-tooltip="Every change to line {no}">{no}</button>
-      <span class="text">{#each paintWithSyntax(text || " ", null, blameCode?.ranges(no, text.length) ?? EMPTY_RANGES, find || null, query.value.matchCase) as piece, k (k)}{const color = $derived(syntaxClass(piece))}{#if color || piece.found}<span class:found={piece.found} data-hit={piece.hit} class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</span>
+      <button class={["no code-line-number", { picked: line?.no === no }]} onclick={() => lineHistory(no)} data-tooltip="Every change to line {no}">{no}</button>
+      <span class="text">{#each paintWithSyntax(text || " ", null, blameCode?.ranges(no, text.length) ?? EMPTY_RANGES, find || null, query.value.matchCase) as piece, k (k)}{const color = $derived(syntaxClass(piece))}{#if color || piece.found}<span data-hit={piece.hit} class={[color, { found: piece.found }]}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</span>
     </div>
   {/each}
 {/snippet}
@@ -776,7 +776,7 @@
   {const color = $derived(colorOfCommit(c.id))}
   {const on = $derived(c.id === selected)}
   {const dim = $derived(!!line && !line.ids.includes(c.id))}
-  <div class="block" class:on class:dim class:first={block.from === 1} style:background={on ? tint(color) : undefined}>
+  <div class={["block", { on, dim, first: block.from === 1 }]} style:background={on ? tint(color) : undefined}>
     <button class="gutter" onclick={() => select(c.id)} data-tooltip="{c.summary}\n{c.authorName} · {shortId(c.id)}">
       <span class="age" style:background={lane(color)} style:opacity={ages(c.time)}></span>
       <span class="mini" style:background={person(c.authorEmail)}>{initials(c.authorName).slice(0, 1)}</span>
@@ -799,7 +799,7 @@
 
 {#snippet savedRow(v: LocalVersion)}
   {const counts = $derived(countsOf(v))}
-  <button class="commit saved" class:on={savedPick !== null && keyOf(savedPick) === keyOf(v)} class:dim={!v.kept} style:--lane={lane(colorOfCommit(headCommit ?? ""))} style:--sel={tint(colorOfCommit(headCommit ?? ""))} onclick={() => pickSaved(v)} oncontextmenu={(e) => savedMenu(e, v)} onkeydown={openMenuWithKey}>
+  <button class={["commit saved", { on: savedPick !== null && keyOf(savedPick) === keyOf(v), dim: !v.kept }]} style:--lane={lane(colorOfCommit(headCommit ?? ""))} style:--sel={tint(colorOfCommit(headCommit ?? ""))} onclick={() => pickSaved(v)} oncontextmenu={(e) => savedMenu(e, v)} onkeydown={openMenuWithKey}>
     <span class="rail"><span class="dot"></span></span>
     <span class="lines">
       <span class="summary">Saved {whenSaved(v.at)}</span>
@@ -814,8 +814,8 @@
 {#snippet commitRow(c: FileCommit, other: boolean)}
   {const color = $derived(colorOfCommit(c.id))}
   {const dim = $derived((!!line && !line.ids.includes(c.id)) || (!!finding && !finding.ids.includes(c.id)))}
-  <button class="commit" data-file-commit={c.id} class:on={selected === c.id && !savedPick} class:dim class:other style:--lane={lane(color)} style:--sel={tint(color)} aria-haspopup="menu" onclick={() => select(c.id)} oncontextmenu={(e) => changeMenu(e, c)} onkeydown={openMenuWithKey}>
-    <span class="rail"><span class="dot" class:hollow={other}></span></span>
+  <button class={["commit", { on: selected === c.id && !savedPick, dim, other }]} data-file-commit={c.id} style:--lane={lane(color)} style:--sel={tint(color)} aria-haspopup="menu" onclick={() => select(c.id)} oncontextmenu={(e) => changeMenu(e, c)} onkeydown={openMenuWithKey}>
+    <span class="rail"><span class={["dot", { hollow: other }]}></span></span>
     <span class="lines">
       <span class="summary-line">
         <span class="summary">{c.summary}</span>
@@ -1020,9 +1020,7 @@
         {#if blame?.ignoreRevs}
           {const revs = $derived(blame.ignoreRevs)}
           <button
-            class="skip"
-            class:on={revs.used}
-            class:warn={!!revs.problem}
+            class={["skip", { on: revs.used, warn: !!revs.problem }]}
             aria-pressed={revs.used}
             onclick={() => prefs.set("oxbow.blame.ignoreRevs", !skipRevs)}
             data-tooltip={revs.problem
@@ -1035,8 +1033,7 @@
           </button>
         {/if}
         <button
-          class="tool"
-          class:on={blameSpaces}
+          class={["tool", { on: blameSpaces }]}
           onclick={() => prefs.set("oxbow.blame.ignoreWhitespace", !blameSpaces)}
           aria-pressed={blameSpaces}
           aria-label="Ignore whitespace"

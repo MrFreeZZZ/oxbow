@@ -171,7 +171,7 @@
                   Parent
                 </div>
               {/if}
-              <div class="point" class:warn={entry.lost}>
+              <div class={["point", { warn: entry.lost }]}>
                 <span class="dot"></span>
                 <span class="mono" data-tooltip={entry.id}>{shortId(entry.id)}</span>
                 {entry.lost ? "Lost commit" : "Commit"}

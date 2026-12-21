@@ -291,7 +291,7 @@
 {/if}
 
 {#if files}
-  <div class="standalone-files expanded-capsule active" class:popover>
+  <div class={["standalone-files expanded-capsule active", { popover }]}>
     <FileList bind:this={list} variant="deep" {total} filter={deep.filters} onFilter={filterFiles} onFilterCleared={restore} onkeydown={filterKey}
       tools={popover ? sizePicker : undefined}>
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated file navigation) -->
@@ -317,7 +317,7 @@
   {#if expanded}
     {const entry = $derived(expanded)}
     {const text = $derived(preview?.id === entry.id ? preview.text : null)}
-    <div class="file-panel" class:zoomed class:popover>
+    <div class={["file-panel", { zoomed, popover }]}>
       <div class="heading">
         <strong>File Preview</strong>
         {#if text !== null}
@@ -398,7 +398,7 @@
   {/if}
 {/snippet}
 
-<footer class:popover>
+<footer class={{ popover }}>
   {#if result}
     <span role="status">{count}{count === total ? "" : " of " + total} {total === 1 ? category === "stashes" ? "stash" : category.slice(0, -1) : category}</span>
     {#if deep.limit < count}

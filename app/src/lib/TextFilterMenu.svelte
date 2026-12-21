@@ -62,7 +62,7 @@
   <LucideIcon name="sliders-horizontal" size={14} />
   Text
   {#if tab.active.length}
-    <span class="filter-count" class:double={tab.active.length > 9}>{tab.active.length}</span>
+    <span class={["filter-count", { double: tab.active.length > 9 }]}>{tab.active.length}</span>
   {/if}
   <LucideIcon name="chevron-down" size={11} />
 </button>

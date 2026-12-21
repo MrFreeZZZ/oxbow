@@ -58,9 +58,7 @@
     {/if}
     {#each blocks as block (block.kind)}
       <div
-        class="content"
-        class:current={block.kind === "current"}
-        class:worktree={block.kind === "worktree"}
+        class={["content", { current: block.kind === "current", worktree: block.kind === "worktree" }]}
         bind:borderBoxSize={null, (size: ResizeObserverSize[]) => (contentWidths[block.kind] = size[0]?.inlineSize ?? 0)}
       >
         <span class="ids">

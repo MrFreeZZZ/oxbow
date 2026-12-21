@@ -96,7 +96,7 @@
           <span class="words">
             <span class="line"><span class="title">{item.title}</span>{#if activity.percent !== null}<span class="pct">{activity.percent}%</span>{/if}</span>
             <span class="detail">{item.sub}</span>
-            <span class="track"><span class="fill" class:busy={activity.percent === null} style:width="{activity.percent ?? 30}%"></span></span>
+            <span class="track"><span class={["fill", { busy: activity.percent === null }]} style:width="{activity.percent ?? 30}%"></span></span>
             {#if activity.showOutput}
               <div class="term mono selectable" aria-live="polite">
                 {#each activity.lines as line, i (i)}
@@ -126,12 +126,12 @@
         {const open = $derived(item.state === "failed" && !item.fixed && !item.pauseInactive && (item.pausedRemote || activity.problem?.id === item.id))}
         {const commands = $derived(item.commands ?? [])}
         {const shown = $derived(unfolded.has(item.id) ? commands : commands.slice(0, FEW))}
-        <div class="row" class:live={open}>
-          <span class="tile" class:warn={open}><LucideIcon name={iconOf(item)} size={15} /></span>
+        <div class={["row", { live: open }]}>
+          <span class={["tile", { warn: open }]}><LucideIcon name={iconOf(item)} size={15} /></span>
           <span class="words">
             <span class="line"><span class="title">{item.title}</span><span class="time">{relativeTime(Math.floor(item.time / 1000))}</span></span>
             <!-- An action that went over several things says the ones that failed. -->
-            {#if item.sub}<span class="detail" class:bad={open || (item.state === "failed" && item.kind === "action")}>{item.sub}</span>{/if}
+            {#if item.sub}<span class={["detail", { bad: open || (item.state === "failed" && item.kind === "action") }]}>{item.sub}</span>{/if}
             {#if commands.length && !open}
               <div class="cmds mono selectable" aria-label="Git commands">
                 <button class="copy" data-tooltip="Copy the commands" onclick={() => copy(item)}>{copiedId === item.id ? "Copied" : "Copy"}</button>

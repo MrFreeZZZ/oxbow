@@ -79,7 +79,7 @@
 </script>
 
 <span class="anchor">
-  <button class="legend-button" class:on={open} onclick={() => (open = !open)} aria-expanded={open} aria-label="How to read the graph" data-tooltip="How to Read the Graph">
+  <button class={["legend-button", { on: open }]} onclick={() => (open = !open)} aria-expanded={open} aria-label="How to read the graph" data-tooltip="How to Read the Graph">
     <LucideIcon name="circle-help" size={15} />
   </button>
   {#if open}

@@ -946,8 +946,7 @@
     {/each}
   </div>
   <div
-    class="viewport thin-scroll"
-    class:has-day={visibleDays.some(day => day.start <= scrollTop && scrollTop < day.end)}
+    class={["viewport thin-scroll", { "has-day": visibleDays.some(day => day.start <= scrollTop && scrollTop < day.end) }]}
     inert={!!comparison}
     role="region" aria-label="History graph and files"
     bind:this={viewport}
@@ -964,7 +963,7 @@
       {/if}
       {#each visibleDays as { key, start, end, label } (key)}
         <div class="day-run" style:top="{start}px" style:height="{end - start}px">
-          <div class="day-divider" class:pinned={scrollTop > start}>
+          <div class={["day-divider", { pinned: scrollTop > start }]}>
             <span class="day-label">
               {label}
               <LucideIcon name="calendar" size={14} color={lane(headColor)} />
@@ -976,9 +975,7 @@
         {const capTop = $derived(rowTop(index) + 1)}
         {const capHeight = $derived(Math.max(ROW - 2, ROW / 2 + blockHeight(row.id) - 1))}
         <div
-          class="expanded-capsule"
-          class:active={row.id === pickedCommit}
-          class:faded={faded(row)}
+          class={["expanded-capsule", { active: row.id === pickedCommit, faded: faded(row) }]}
           style:top="{capTop}px"
           style:height="{capHeight}px"
           style:--cap-lane={lane(row.graph.color)}
@@ -999,16 +996,18 @@
           {const note = $derived(row.worktree ? null : foundNote(row))}
           {const fit = $derived(fitLabels(row, pill, note))}
           <div
-            class="row"
-            class:compact
-            class:two-lines={!compact}
-            class:worktree={!!row.worktree}
-            class:expanded-head={expanded}
-            class:faded={faded(row)}
-            class:flash={flash === row.id}
-            class:pointed={(comparison?.row.id ?? pointed) === row.id}
-            class:keyboard-current={row.id === focusedCommit}
-            class:menu-open={menu?.id === row.id}
+            class={["row", {
+              compact,
+              "two-lines": !compact,
+              worktree: !!row.worktree,
+              "expanded-head": expanded,
+              faded: faded(row),
+              flash: flash === row.id,
+              pointed: (comparison?.row.id ?? pointed) === row.id,
+              "keyboard-current": row.id === focusedCommit,
+              "menu-open": menu?.id === row.id,
+              picked,
+            }]}
             role="treeitem"
             data-tooltip={compact && !row.worktree ? commitTimeTooltip(row.time) : undefined}
             id={`${rowId}-history-option-${index}`}
@@ -1019,7 +1018,6 @@
             aria-controls={expanded ? `${rowId}-files-${row.id}` : undefined}
             style:top="{rowTop(index)}px"
             style:padding-left="{textStart(row)}px"
-            class:picked
             style:--flash={tint(row.graph.color, "head")}
             style:--ring={lane(row.graph.color)}
             onmouseenter={() => hoveredRow = row.id}
@@ -1041,7 +1039,7 @@
                   <LucideIcon name="git-merge" size={12} />
                 </span>
               {/if}
-              <span class="summary" class:branch-tip={row.id === branchTip} class:selected={picked}>
+              <span class={["summary", { "branch-tip": row.id === branchTip, selected: picked }]}>
                 {#if found?.mode === "message"}
                   {#each split(row.summary, found.text) as piece, k (k)}{#if piece.hit}<mark>{piece.text}</mark>{:else}{piece.text}{/if}{/each}
                 {:else}
@@ -1050,16 +1048,15 @@
               </span>
               {#if row.worktree}{@render newList()}{/if}
             </span>
-            <span class="meta" class:auto-fit={!compact && !row.worktree}>
+            <span class={["meta", { "auto-fit": !compact && !row.worktree }]}>
               {#if pill && pill !== "testing"}
                 <span class="pill bisect {pill}">{pill === "found" && history.bisect?.termBad !== "bad" ? `first ${history.bisect?.termBad} commit` : PILL[pill]}</span>
               {/if}
               {#each fit.shown as label (label.kind + label.name)}
                 {#if label.kind === "tag"}
                   {const iconOnly = $derived(fit.icons?.has(label))}
-                  <span class="pill tag" class:icon-only={iconOnly} class:auto-tag={isAutoTag(label.name)}
-                    aria-label={iconOnly ? label.name : undefined} style:flex-shrink={!iconOnly && label === fit.last ? 1 : 0}
-                    class:local={history.localTags.includes(label.name)} data-tooltip={history.localTags.includes(label.name) ? `${label.name} — Not on ${history.defaultRemote} yet` : label.name}>
+                  <span class={["pill tag", { "icon-only": iconOnly, "auto-tag": isAutoTag(label.name), local: history.localTags.includes(label.name) }]}
+                    aria-label={iconOnly ? label.name : undefined} style:flex-shrink={!iconOnly && label === fit.last ? 1 : 0} data-tooltip={history.localTags.includes(label.name) ? `${label.name} — Not on ${history.defaultRemote} yet` : label.name}>
                     <LucideIcon name="tag" size={10} />
                     {#if !iconOnly}<span class="pill-text">{label.name}</span>{/if}
                   </span>
@@ -1075,10 +1072,10 @@
                 {:else}
                   {const remote = $derived(label.kind === "remote" ? label.name : label.pairedRemote)}
                   {const foldRemote = $derived(label === fit.foldedPair)}
-                  <span class="branch-group" class:paired={!!label.pairedRemote} style:flex-shrink={remote && !foldRemote ? 0 : label === fit.last ? 1 : 0}
+                  <span class={["branch-group", { paired: !!label.pairedRemote }]} style:flex-shrink={remote && !foldRemote ? 0 : label === fit.last ? 1 : 0}
                     style:color={plate(label.color)} style:--pill-lane={lane(label.color)}>
                     {#if label.kind === "local"}
-                      <span class="pill local" class:head={label.head} data-tooltip={`Local: ${label.name}`}>
+                      <span class={["pill local", { head: label.head }]} data-tooltip={`Local: ${label.name}`}>
                         <LucideIcon name="git-branch" size={12} />
                         <span class="pill-text">{label.name}</span>
                       </span>
@@ -1093,7 +1090,7 @@
                 {/if}
               {/each}
               {#if fit.folded.length}
-                <span class="pill more" class:branch-count={fit.branchCount} data-tooltip={fit.folded.join("\n")} aria-label={fit.folded.join(", ")}>
+                <span class={["pill more", { "branch-count": fit.branchCount }]} data-tooltip={fit.folded.join("\n")} aria-label={fit.folded.join(", ")}>
                   {#if fit.branchCount}<LucideIcon name="git-branch" size={12} />{/if}+{fit.folded.length}
                 </span>
               {/if}
@@ -1109,7 +1106,7 @@
                   </span>
                 {/if}
               {:else}
-                <span class="byline" class:reserved={fit.authorLimit !== undefined} class:repeat-author={dayLayout.sameAuthorAsPrev[index]}>
+                <span class={["byline", { reserved: fit.authorLimit !== undefined, "repeat-author": dayLayout.sameAuthorAsPrev[index] }]}>
                   {#if kin.marks.has(row.id)}<span class="kin" style:--kin={lane(kin.color)} style:color={plate(kin.color)} data-tooltip="The selected commit was made on this one">↑ {kin.marks.get(row.id)}</span>{/if}
                   <span class="author" style:max-width={fit.authorLimit === undefined ? undefined : `${fit.authorLimit}px`}>
                     {#if found?.mode === "author"}
@@ -1139,7 +1136,7 @@
               <button type="button" class="button small commit-link" tabindex="-1" data-tooltip="Open commit form"
                 onclick={(event) => { event.stopPropagation(); onCommit(); }}>Commit…</button>
             {/if}
-            <button type="button" class="open-changes bar-button" class:counted={count !== undefined} tabindex="-1"
+            <button type="button" class="open-changes bar-button" data-counted={count !== undefined ? "" : undefined} tabindex="-1"
               aria-label="Open Changes" aria-describedby={description ? `${rowId}-count-${index}` : undefined}
               data-tooltip={description ? `Open Changes · ${description}` : "Open Changes"}
               onclick={(event) => {
@@ -1168,8 +1165,7 @@
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions (handles keys bubbling from file row buttons) -->
           <div
             id={`${rowId}-files-${row.id}`}
-            class="inline-files history-inline-files"
-            class:active={row.id === pickedCommit}
+            class={["inline-files history-inline-files", { active: row.id === pickedCommit }]}
             data-displayed={row.id === selected ? "" : undefined}
             use:trackFileBlock={row.id}
             use:registerHistoryFiles={fileView(row.id)}
@@ -1200,7 +1196,7 @@
                           }}
                         >
                           <span class="sticky-dot" style:background={lane(row.graph.color)}></span>
-                          <span class="sticky-text" class:branch-tip={row.id === branchTip}>{row.summary}</span>
+                          <span class={["sticky-text", { "branch-tip": row.id === branchTip }]}>{row.summary}</span>
                         </button>
                         {#if row.worktree}{@render newList(true)}{/if}
                         {#if count}<FileFilterIndicator {count} />{/if}
@@ -1220,7 +1216,7 @@
           {const activeTop = $derived(selected === row.id && selectedFileBand?.id === row.id ? ROW / 2 + selectedFileBand.top : null)}
           {const activeEnd = $derived(activeTop === null ? null : activeTop + (selectedFileBand?.height ?? HISTORY_FILE_ROW))}
           {const geometry = $derived(fileGeometry(index, row))}
-          <span class="file-graph-ticks" hidden={!fileListDefaults.rail} class:faded={!!found && !only} aria-hidden="true"
+          <span class={["file-graph-ticks", { faded: !!found && !only }]} hidden={!fileListDefaults.rail} aria-hidden="true"
             style:left={`${geometry.guideLeft + geometry.guideWidth / 2}px`}
             style:top={`${y(index)}px`} style:width={`${geometry.guideWidth * diameter / 8}px`} style:height={`${blockHeight(row.id)}px`}
             style:--selected-file-start={activeTop === null ? null : `${activeTop}px`}
@@ -1231,13 +1227,13 @@
 
       {#if only}
         {#each visible as { row, index } (row.id)}
-          <span class="flat-dot" class:upper={isExpanded(row.id)} style:left="{FLAT_LANE_X}px" style:top="{y(index)}px" style:width="{diameter}px" style:height="{diameter}px" style:background={lane(row.graph.color)}></span>
+          <span class={["flat-dot", { upper: isExpanded(row.id) }]} style:left="{FLAT_LANE_X}px" style:top="{y(index)}px" style:width="{diameter}px" style:height="{diameter}px" style:background={lane(row.graph.color)}></span>
           {#if isExpanded(row.id)}
             <span class="flat-dot lower" style:left="{FLAT_LANE_X}px" style:top="{outgoingY(index)}px" style:width="{diameter}px" style:height="{diameter}px" style:background={lane(row.graph.color)}></span>
           {/if}
         {/each}
       {:else}
-      <svg class="lines" class:faded={!!found} width="100%" height={graphHeight} style:top={graphTop + "px"} aria-hidden="true">
+      <svg class={["lines", { faded: !!found }]} width="100%" height={graphHeight} style:top={graphTop + "px"} aria-hidden="true">
         <g transform={"translate(0 " + -graphTop + ")"}>
         <defs>
           <mask id={maskId} maskUnits="userSpaceOnUse" y={graphTop} height={graphHeight}>
@@ -1370,7 +1366,7 @@
       {/if}
     </div>
     {#if only && !matchingRows.length}
-      <div class="none" class:after-selection={!!outsideMatch}>
+      <div class={["none", { "after-selection": !!outsideMatch }]}>
         <LucideIcon name="search" size={26} />
         <strong>No matching commits</strong>
         <span>Nothing in the history matches the search. In Graph keeps the commits in place and fades them instead.</span>
@@ -1765,7 +1761,7 @@
   }
   .two-lines :global(.show-file-filter) { margin: 0 5px 0 4px; }
   .two-lines .open-changes { grid-column: 4; margin-right: -5px; }
-  .two-lines .open-changes.counted {
+  .two-lines .open-changes[data-counted] {
     opacity: 1;
     pointer-events: auto;
     cursor: pointer;
@@ -1777,15 +1773,15 @@
     width: auto;
     color: color-mix(in srgb, var(--text2) 78%, transparent);
   }
-  .counted .plain-file, .counted .diff-symbol {
+  [data-counted] .plain-file, [data-counted] .diff-symbol {
     grid-area: 1 / 2;
     display: flex;
     place-self: center;
   }
-  .counted .diff-symbol { opacity: 0; }
+  [data-counted] .diff-symbol { opacity: 0; }
   .two-lines:is(:hover, :focus-within) .plain-file { opacity: 0; }
   .two-lines:is(:hover, :focus-within) .diff-symbol { opacity: 1; }
-  .two-lines:is(:hover, :focus-within) .open-changes.counted,
+  .two-lines:is(:hover, :focus-within) .open-changes[data-counted],
   .two-lines:is(:hover, :focus-within) .file-count {
     color: var(--accent-text);
     font-weight: 700;
@@ -1841,13 +1837,13 @@
     transform: translateY(-50%);
     right: 37px;
   }
-  .row .bar-button.open-changes:not(.counted),
+  .row .bar-button.open-changes:not([data-counted]),
   .row .bar-button.open-changes:hover:not(:disabled) {
     color: var(--accent-text);
   }
   @media (prefers-reduced-motion: no-preference) {
     .file-count { transition: color 90ms ease-out; }
-    .plain-file, .counted .diff-symbol {
+    .plain-file, [data-counted] .diff-symbol {
       transition: opacity 90ms ease-out;
     }
     .row:hover .open-changes .diff-symbol,

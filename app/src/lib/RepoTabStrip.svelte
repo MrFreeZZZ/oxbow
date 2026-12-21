@@ -396,9 +396,8 @@
       <LucideIcon name="chevron-down" size={16} />
     </button>
   {/if}
-  <div class="list" data-repo-tab-list role="toolbar" aria-label="Repository tabs" bind:this={list}
+  <div class={["list", { reordering: !!offsets, settling, grouped: projects.length > 0 }]} data-repo-tab-list role="toolbar" aria-label="Repository tabs" bind:this={list}
     onscroll={event => fadeEdges(event.currentTarget)} onwheel={scrollTabs}
-    class:reordering={!!offsets} class:settling class:grouped={projects.length > 0}
     onfocusout={(event) => { if (!list?.contains(event.relatedTarget as Node | null)) focused = null; }}>
     {#each entries as entry, index (entry.key)}
       {const offset = $derived(dragOffset(entry.key, index, "tab" in entry ? entry.project : entry.header))}
@@ -407,8 +406,12 @@
         {const name = $derived(project.name ? `${project.name} project` : "Unnamed project")}
         {const count = $derived(project.paths.length)}
         {const color = $derived(prefs.repositoryTabTagStyle(project.color).color)}
-        <div class="project" class:collapsed={project.collapsed} class:active-project={project.id === activeProjectId} class:project-dragging={offset !== undefined} role="presentation"
-          class:drop-into={groupDrag?.destination?.project === project.id && groupDrag.destination.before === null}
+        <div class={["project", {
+          collapsed: project.collapsed,
+          "active-project": project.id === activeProjectId,
+          "project-dragging": offset !== undefined,
+          "drop-into": groupDrag?.destination?.project === project.id && groupDrag.destination.before === null,
+        }]} role="presentation"
           data-strip-item={entry.key} data-strip-path={project.paths[0]} data-strip-project={project.id} data-strip-label
           style:--project-color={color}
           style:transform={offset === undefined ? undefined : `translateX(${Math.round(offset)}px)`}>
@@ -438,11 +441,15 @@
       {const tag = $derived(prefs.repositoryTabTag(tab.repo.canonicalPath))}
       {const number = $derived(shownTabs.indexOf(tab) + 1)}
       {const hasShortcut = $derived(shownTabs.length > 1 && number <= 9)}
-      <div class="item" class:selected class:in-active-project={!!project && project.id === activeProjectId} class:dragging={!!offsets && tab.id === tabGesture.current?.id} role="presentation"
-        class:project-dragging={!!groupDrag && offset !== undefined}
+      <div class={["item", {
+        selected,
+        "in-active-project": !!project && project.id === activeProjectId,
+        dragging: !!offsets && tab.id === tabGesture.current?.id,
+        "project-dragging": !!groupDrag && offset !== undefined,
+      }]} role="presentation"
         data-strip-item={tab.id} data-strip-path={tab.repo.canonicalPath} data-strip-project={project?.id}
         style:transform={offset === undefined ? undefined : `translateX(${Math.round(offset)}px)`}>
-        <button class="tab-button" class:tagged={!!tag} aria-current={selected} aria-busy={opening || undefined}
+        <button class="tab-button" data-tagged={tag ? "" : undefined} aria-current={selected} aria-busy={opening || undefined}
           style:--tag-color={tag ? prefs.repositoryTabTagStyle(tag).color : undefined}
           aria-controls={isPending(tab) ? undefined : `repo-panel-${tab.id}`}
           aria-keyshortcuts={hasShortcut ? `${mac ? "Meta" : "Control"}+${number}` : undefined}
@@ -489,7 +496,7 @@
       {/if}
     {/each}
     {#if home}
-      <div class="item home" class:selected={homeSelected} role="presentation">
+      <div class={["item home", { selected: homeSelected }]} role="presentation">
         <button class="tab-button" aria-current={homeSelected} aria-controls="repo-panel-home"
           tabindex={focusId === "home" ? 0 : -1} data-tab-id="home" data-tooltip="Oxbow Home"
           onclick={showHome} onfocus={() => focused = "home"} onkeydown={tabKey}>
@@ -741,8 +748,8 @@
   .selected .name { color: var(--active-tab-name); }
   .name:global(.clipped) { mask-image: linear-gradient(to right, black max(0%, 100% - 18px), transparent); }
   .selected .tab-button > :global(svg) { stroke-width: 2; color: var(--tag-color, var(--text)); }
-  :global(:root[data-theme="dark"]) .selected .tab-button:not(.tagged) > :global(svg) { filter: brightness(1.17); }
-  :global(:root[data-theme="light"]) .selected .tab-button:not(.tagged) > :global(svg) { filter: brightness(.8); }
+  :global(:root[data-theme="dark"]) .selected .tab-button:not([data-tagged]) > :global(svg) { filter: brightness(1.17); }
+  :global(:root[data-theme="light"]) .selected .tab-button:not([data-tagged]) > :global(svg) { filter: brightness(.8); }
   .drop-marker {
     position: absolute;
     z-index: 3;

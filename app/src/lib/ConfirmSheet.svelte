@@ -361,9 +361,9 @@
 
 {#if request && shown}
   <!-- Run without asking: out of sight unless it takes a while, so a quick stage never flashes. -->
-  <div class="dim" class:quiet={confirm.quiet && running}>
+  <div class={["dim", { quiet: confirm.quiet && running }]}>
     <div class="sheet" use:modal role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-busy={running}>
-      <div class="top" class:editor={!!request.filterPreview}>
+      <div class={["top", { editor: !!request.filterPreview }]}>
         <span
           class="tile"
           style:background={shown.tone === "err" ? "var(--danger-soft)" : shown.tone === "warn" ? "var(--orange-soft)" : tint(color, "label")}
@@ -377,7 +377,7 @@
             <span class="body">
               {#each shown.body as part, i (i)}
                 {#if typeof part === "string"}{part}{:else if "branch" in part}<span class="chip" style:background={tint(part.color, "label")} style:color={plate(part.color)}>{part.branch}</span
-                  >{:else if "code" in part}<span class="chip mono" class:lock-path={!!confirm.failure?.indexLock}>{part.code}</span>{:else}<span class="quote">“{part.quote}”</span>{/if}
+                  >{:else if "code" in part}<span class={["chip mono", { "lock-path": !!confirm.failure?.indexLock }]}>{part.code}</span>{:else}<span class="quote">“{part.quote}”</span>{/if}
               {/each}
             </span>
           {/if}
@@ -400,7 +400,7 @@
       {/if}
 
       {#if request.fields?.length && confirm.phase === "ask"}
-        <div class="fields" class:editor={!!request.filterPreview} bind:this={fieldsBox}>
+        <div class={["fields", { editor: !!request.filterPreview }]} bind:this={fieldsBox}>
           {#each request.fields as field, i (i)}
             <div class="field">
               <span class="label">
@@ -476,9 +476,7 @@
                   <span class="chips">
                     {#each field.chips as chip (chip.label)}
                       <button
-                        class="chip-button"
-                        class:on={chip.on}
-                        class:mono={chip.mono}
+                        class={["chip-button", { on: chip.on, mono: chip.mono }]}
                         aria-pressed={chip.on}
                         disabled={!!chip.off}
                         data-tooltip={chip.off}
@@ -514,7 +512,7 @@
           <div class="direction"><LucideIcon name="arrow-right" size={16} color="var(--green)"/></div>
           <div class="test-side">
             <label for={titleId+'-result'}><LucideIcon name="diff" size={14} color="var(--accent)"/>Result {#if test.status}<small>{test.status}</small>{/if}</label>
-            <output class="mono" class:initial={test.initial} id={titleId+'-result'} for={titleId+'-sample'}>{test.result}</output>
+            <output class={["mono", { initial: test.initial }]} id={titleId+'-result'} for={titleId+'-sample'}>{test.result}</output>
           </div>
         </section>
       {/if}
@@ -547,8 +545,8 @@
               <div class="part-group">{item.group}</div>
             {/if}
             <div class="part">
-              <span class="part-words"><span class="part-name" class:mono={!item.words} data-tooltip={item.name}>{item.name}</span></span>
-              <span class="part-state" class:code={item.code} class:wrap={item.wrap}>{item.meta}</span>
+              <span class="part-words"><span class={["part-name", { mono: !item.words }]} data-tooltip={item.name}>{item.name}</span></span>
+              <span class={["part-state", { code: item.code, wrap: item.wrap }]}>{item.meta}</span>
             </div>
           {/each}
         </div>
@@ -653,7 +651,7 @@
       {/if}
 
       {#if note && confirm.phase === "ask"}
-        <div class="back" class:tip={!!request.filterPreview}>
+        <div class={["back", { tip: !!request.filterPreview }]}>
           {#if /\bUndo\b|\bback\b/.test(note)}
             <LucideIcon name={icons.undo} size={14} />
           {:else}
@@ -722,7 +720,7 @@
 
       {#if running}
         <div class="run">
-          <span class="track"><span class="fill" class:busy={confirm.progress === null} style:width="{confirm.progress ?? 30}%"></span></span>
+          <span class="track"><span class={["fill", { busy: confirm.progress === null }]} style:width="{confirm.progress ?? 30}%"></span></span>
           <button class="button" onclick={() => confirm.stop()} data-tooltip={withKeys("Stop", "Escape")}>Stop</button>
         </div>
       {:else}
@@ -738,7 +736,7 @@
             >
           {/if}
           {#if recovery?.alt}
-            <button class="alt" class:danger={recovery.alt.danger} onclick={() => confirm.alternative()}>{recovery.alt.label}</button>
+            <button class={["alt", { danger: recovery.alt.danger }]} onclick={() => confirm.alternative()}>{recovery.alt.label}</button>
           {:else if !failed && request.alt}
             {const alt = $derived(request.alt)}
             <button class="alt" onclick={() => confirm.change(alt.request())}>{alt.label}</button>
@@ -751,16 +749,16 @@
           {#if failed}
             <button class="button" onclick={() => confirm.cancel()} data-tooltip={withKeys(recovery?.close ?? "Close", "Escape")}>{recovery?.close ?? "Close"}</button>
             {#if consoleTarget}
-              <button class="button" class:primary={!recoveryAction} bind:this={consoleButton} onclick={() => confirm.openConsole()}>Open in Console</button>
+              <button class={["button", { primary: !recoveryAction }]} bind:this={consoleButton} onclick={() => confirm.openConsole()}>Open in Console</button>
             {/if}
             {#if recovery?.button}
-              <button class="button primary" class:danger={recovery.button.danger} bind:this={goButton} onclick={() => confirm.recover()}>{recovery.button.label}</button>
+              <button class={["button primary", { danger: recovery.button.danger }]} bind:this={goButton} onclick={() => confirm.recover()}>{recovery.button.label}</button>
             {:else if recovery?.act}
               <button class="button primary" bind:this={goButton} onclick={() => confirm.act()}>{recovery.act.label}</button>
             {/if}
           {:else}
             <button class="button" bind:this={cancelButton} onclick={() => confirm.cancel()} data-tooltip={withKeys("Cancel", "Escape")}>Cancel</button>
-            <button class="button primary" class:danger={request.danger} bind:this={goButton} disabled={!confirm.canGo} data-tooltip={request.invalid ?? withKeys(request.button, multiline ? "Mod+Enter" : "Enter")} onclick={() => confirm.go()}>{request.button}</button>
+            <button class={["button primary", { danger: request.danger }]} bind:this={goButton} disabled={!confirm.canGo} data-tooltip={request.invalid ?? withKeys(request.button, multiline ? "Mod+Enter" : "Enter")} onclick={() => confirm.go()}>{request.button}</button>
           {/if}
         </div>
       {/if}

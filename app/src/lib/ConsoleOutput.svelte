@@ -20,11 +20,11 @@
   }
 </script>
 
-<div class="out mono selectable" class:numbered-output={numbers} class:nowrap={!wrap}>
+<div class={["out mono selectable", { "numbered-output": numbers, nowrap: !wrap }]}>
   {#each lines as line, i (i)}
     {const kind = $derived(lineKind(line.t, !!line.e))}
     {const ranges = $derived(marks?.get(command + ":" + i))}
-    <div class="line" data-number={i + 1} class:hint={kind === "hint"} class:cut={/^⋯ \d+ more lines ⋯$/.test(line.t)}>
+    <div class={["line", { hint: kind === "hint", cut: /^⋯ \d+ more lines ⋯$/.test(line.t) }]} data-number={i + 1}>
       {#if ranges}<ConsoleMatch text={line.t} marks={ranges} />{:else}{#each parts(line.t) as part, k (k)}<span class={part.kind}>{part.text}</span>{/each}{/if}
     </div>
   {/each}

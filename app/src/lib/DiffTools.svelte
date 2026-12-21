@@ -35,7 +35,7 @@
 </script>
 
 {#if !grouped}{@render foldButtons?.()}{/if}
-<span class="tools" class:grouped role="group" aria-label="Diff view">
+<span class={["tools", { grouped }]} role="group" aria-label="Diff view">
   {#if grouped}
     <TextFilterMenu />
     <span class="divider" aria-hidden="true"></span>
@@ -53,7 +53,7 @@
   <span class="divider" aria-hidden="true"></span>
   {#if !textFilters && !working}
     <button
-      class:on={ignoring}
+      class={{ on: ignoring }}
       onclick={() => tabFilters.toggle(ignoreSpaces)}
       aria-pressed={ignoring}
       aria-label="Ignore whitespace changes"
@@ -63,7 +63,7 @@
     </button>
   {/if}
   <button
-    class:on={!wrap}
+    class={{ on: !wrap }}
     onclick={() => prefs.set("oxbow.diff.wrap", !wrap)}
     aria-pressed={!wrap}
     aria-label="No wrap"
@@ -72,7 +72,7 @@
     <LucideIcon name={wrap ? "wrap-text" : "text"} size={15} />
   </button>
   <button
-    class:on={split}
+    class={{ on: split }}
     onclick={() => prefs.set("oxbow.diff.layout", split ? "unified" : "split")}
     aria-pressed={split}
     aria-label={split ? "Show unified" : "Show side by side"}
@@ -80,7 +80,7 @@
   >
     <LucideIcon name={split ? "columns-2" : "rows-2"} size={15} />
   </button>
-  <button class:on={whole} onclick={onToggleWhole} aria-pressed={whole} aria-label={whole ? "Show changes only" : "Show whole file"} data-tooltip={whole ? "Show changes only" : "Show whole file"}>
+  <button class={{ on: whole }} onclick={onToggleWhole} aria-pressed={whole} aria-label={whole ? "Show changes only" : "Show whole file"} data-tooltip={whole ? "Show changes only" : "Show whole file"}>
     <LucideIcon name={whole ? "fold-vertical" : "unfold-vertical"} size={15} />
   </button>
 </span>

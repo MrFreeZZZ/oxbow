@@ -157,7 +157,7 @@
         <button class="button" {disabled} onclick={()=>send("approve")}>Approve only</button>
         <button class="button primary" {disabled} onclick={()=>send("approveRun")}>Approve &amp; run</button>
       {:else}
-        <button class="button primary" class:danger={op==="cancelRun"} {disabled}
+        <button class={["button primary", { danger: op==="cancelRun" }]} {disabled}
           onclick={()=>send()}>{op==="new"&&lab?"Run pipeline":op==="variables"?"Run job":op==="playStage"?"Run stage":title}</button>
       {/if}
     </div>

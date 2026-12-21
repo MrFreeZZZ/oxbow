@@ -150,7 +150,7 @@ test("compact file headers separate expanded files and highlight sticky bars", (
   assert.match(diffView, /\.file\.compact\.next-file:not\(\.shut\)\s*\{\s*margin-bottom:\s*14px;\s*\}/);
   assert.match(diffView, /\.file\.shut\s*>\s*header\s*\{[^}]*position:\s*relative;/,
     "A collapsed header scrolls with the file list");
-  assert.match(diffView, /<header\s+class:background-sticky=\{!isShut\}/,
+  assert.match(diffView, /<header\s+class=\{\{ "background-sticky": !isShut,/,
     "Only expanded headers need a copy of the window background to cover scrolling code");
   assert.doesNotMatch(diffView, /:has\(\+ \.file\.compact\)/);
   assert.match(diffView, /\.bar\s*\{[\s\S]*--diff-bar-fill[\s\S]*border-radius:\s*9px;[\s\S]*inset 0 0 0 1px color-mix\(in srgb, var\(--lane\) var\(--diff-bar-border\), transparent\)/);
@@ -236,13 +236,13 @@ test("oxbow.diff.boldFileNames controls file name weight while keeping folder pa
 
   const diffView = read("DiffView.svelte");
   assert.match(diffView, /const boldFileNames = \$derived\(prefs\.get\("oxbow\.diff\.boldFileNames"\)\);/);
-  assert.match(diffView, /class="path" class:bold=\{boldFileNames\}/);
+  assert.ok(diffView.includes('class={["path", { bold: boldFileNames }]}'));
   assert.match(diffView, /\.path\s*\{[\s\S]*font-weight:\s*400;/);
   assert.match(diffView, /\.path\.bold\s*\{[\s\S]*font-weight:\s*600;/);
 
   const interDiff = read("InterDiff.svelte");
   assert.match(interDiff, /const boldFileNames = \$derived\(prefs\.get\("oxbow\.diff\.boldFileNames"\)\);/);
-  assert.match(interDiff, /class="file-name" class:bold=\{boldFileNames\}/);
+  assert.ok(interDiff.includes('class={["file-name", { bold: boldFileNames }]}'));
   assert.match(interDiff, /\.file-name\.bold\s*\{\s*font-weight:\s*600;\s*\}/);
 
   const pathName = read("PathName.svelte");

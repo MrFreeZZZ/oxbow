@@ -235,7 +235,7 @@
 
 {#snippet updateControls()}
   <div class="updates" role="group" aria-label={working ? "Working Copy updates" : "Comparison updates"}>
-    <button class="toolbar-control" class:paused aria-label={pauseLabel} data-tooltip={pauseLabel}
+    <button class={["toolbar-control", { paused }]} aria-label={pauseLabel} data-tooltip={pauseLabel}
       aria-disabled={busy || !result} onclick={() => { if (!busy && result) paused = !paused; }}>
       <LucideIcon name={paused ? "play" : "pause"} size={16} />
     </button>
@@ -249,7 +249,7 @@
 {/snippet}
 
 <div class="compare">
-  <div class="bar" class:live-controls={!!working} class:branches>
+  <div class={["bar", { "live-controls": !!working, branches }]}>
     {#if working}
       <div class="refs working">
         <RefPicker label="Base" value={a} subject={subject(a)} other="" {history} {colorOf} onPick={(id, text) => change(id, target, mode, text ? { id, text } : undefined)} />
@@ -306,7 +306,7 @@
     </div>
   </div>
   {#if error}
-    <p role="alert" class:stale={!!result}>{result ? "This comparison is out of date. " : ""}{error} <button class="button small" onclick={refreshOnce}>Retry</button></p>
+    <p role="alert" class={{ stale: !!result }}>{result ? "This comparison is out of date. " : ""}{error} <button class="button small" onclick={refreshOnce}>Retry</button></p>
   {/if}
   {#if result}
     {#if working}

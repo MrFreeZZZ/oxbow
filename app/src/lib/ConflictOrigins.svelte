@@ -70,7 +70,7 @@
     <div class="history">
       <div class="list">
         {#each entries.entries as [item], i}
-          <button class:chosen={selected === i} aria-pressed={selected === i} onclick={() => selected = i}>
+          <button class={{ chosen: selected === i }} aria-pressed={selected === i} onclick={() => selected = i}>
             <Icon name="git-commit-horizontal" size={16} />
             <div>
               <strong>{item.summary}</strong>
@@ -106,7 +106,7 @@
           <span>{shortTime(item.time)}</span>
         {/if}
       {/snippet}
-      <div class="entry" class:inside>
+      <div class={["entry", { inside }]}>
         {#if inside}
           <button tabindex={show ? 0 : -1} class="credit" data-tooltip={description} aria-label="Show history of this conflict" onclick={() => { selected = 0; history(); }}>
             {@render credit()}

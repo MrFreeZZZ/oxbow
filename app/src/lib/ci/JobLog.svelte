@@ -203,7 +203,7 @@
 </script>
 
 <svelte:window onkeydowncapture={key}/>
-<div class="logpane" class:full class:compact-empty={compact} class:auto={!height && !full && !compact}
+<div class={["logpane", { full, "compact-empty": compact, auto: !height && !full && !compact }]}
   bind:this={shell} style:--logsize={height ? height+"px" : "clamp(170px, 32%, 350px)"}>
   {#if !full}
     <button class="divider" aria-roledescription="separator" data-tooltip="Resize log" aria-label="Resize log"

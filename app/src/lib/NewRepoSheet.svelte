@@ -289,7 +289,7 @@
         <div class="row">
           <div class="segmented" role="radiogroup" aria-label="First branch">
             {#each branches as b (b)}
-              <button role="radio" aria-checked={branch === b} class:on={branch === b} onclick={() => (branch = b)}>{b}</button>
+              <button role="radio" aria-checked={branch === b} class={{ on: branch === b }} onclick={() => (branch = b)}>{b}</button>
             {/each}
           </div>
           {#if info?.defaultBranch}<span class="hint">From Settings → Git → Branches</span>{/if}
@@ -339,16 +339,16 @@
                 Publish to GitHub
               </button>
               {#if owners.orgs.length}
-                <label class="popup" class:off={!publishing}>
+                <label class={["popup", { off: !publishing }]}>
                   <span class="grey">Owner</span>
                   <select bind:value={owner} aria-label="Owner" disabled={!publishing}>
                     {#each [owners.login, ...owners.orgs] as o (o)}<option value={o}>{o}</option>{/each}
                   </select>
                 </label>
               {/if}
-              <div class="segmented" class:off={!publishing} role="radiogroup" aria-label="Visibility">
-                <button role="radio" aria-checked={isPrivate} class:on={isPrivate} disabled={!publishing} onclick={() => (isPrivate = true)}>Private</button>
-                <button role="radio" aria-checked={!isPrivate} class:on={!isPrivate} disabled={!publishing} onclick={() => (isPrivate = false)}>Public</button>
+              <div class={["segmented", { off: !publishing }]} role="radiogroup" aria-label="Visibility">
+                <button role="radio" aria-checked={isPrivate} class={{ on: isPrivate }} disabled={!publishing} onclick={() => (isPrivate = true)}>Private</button>
+                <button role="radio" aria-checked={!isPrivate} class={{ on: !isPrivate }} disabled={!publishing} onclick={() => (isPrivate = false)}>Public</button>
               </div>
             </div>
             {#if publishing && toPublish && toPublish.name !== name.trim()}
@@ -367,7 +367,7 @@
                 <CheckboxMark on={labPublishing} />
                 Publish to GitLab
               </button>
-              <label class="popup" class:off={!labPublishing}>
+              <label class={["popup", { off: !labPublishing }]}>
                 <span class="grey">Namespace</span>
                 <select bind:value={space} aria-label="Namespace" disabled={!labPublishing}>
                   {#each places as p (p.account.host)}
@@ -375,9 +375,9 @@
                   {/each}
                 </select>
               </label>
-              <div class="segmented" class:off={!labPublishing} role="radiogroup" aria-label="GitLab visibility">
+              <div class={["segmented", { off: !labPublishing }]} role="radiogroup" aria-label="GitLab visibility">
                 {#each [["private", "Private"], ["internal", "Internal"], ["public", "Public"]] as [id, label] (id)}
-                  <button role="radio" aria-checked={visibility === id} class:on={visibility === id} disabled={!labPublishing} onclick={() => (visibility = id as GitLabVisibility)}>{label}</button>
+                  <button role="radio" aria-checked={visibility === id} class={{ on: visibility === id }} disabled={!labPublishing} onclick={() => (visibility = id as GitLabVisibility)}>{label}</button>
                 {/each}
               </div>
             </div>

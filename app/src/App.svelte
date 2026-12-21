@@ -2895,7 +2895,7 @@
 
 {#if overviewShown || !repo || !history}
   {#if tabStrip || !mac}
-    <div class="welcome-host" class:mac>
+    <div class={["welcome-host", { mac }]}>
       {#if tabStrip}
         <div class="repo-tabs">
           {@render tabStrip(
@@ -2943,7 +2943,14 @@
   {/snippet}
 {:else if !cold || view !== "history" || onChanges || showConflicts || fixing || splitting || searching || !canSwitch() || activity.running}
   <!-- Release idle history DOM while keeping navigation, reads and the tab session alive. -->
-  <div class="window" inert={buildingComparison && !!comparisonAnchor} bind:this={repoWindow} class:narrow class:mac class:side-shown={sideShown} class:side-hidden={sideHidden && !narrow} class:sliding class:with-repo-tabs={!!tabStrip}
+  <div class={["window", {
+    narrow,
+    mac,
+    "side-shown": sideShown,
+    "side-hidden": sideHidden && !narrow,
+    sliding,
+    "with-repo-tabs": !!tabStrip,
+  }]} inert={buildingComparison && !!comparisonAnchor} bind:this={repoWindow}
     style:--sidebar-width={`${sidebarWidth}px`}>
     <button class="toolbar-control side-toggle" onclick={toggleSidebar} aria-label={sideOut ? "Hide sidebar" : "Show sidebar"} aria-expanded={sideOut} data-tooltip={withKeys(sideOut ? "Hide Sidebar" : "Show Sidebar", combo("sidebar"))}>
       <LucideIcon name="panel-left" size={16} />
@@ -3026,10 +3033,13 @@
       </div>
     {/if}
     <div class="main">
-      <header bind:this={toolbarEl} class:has-search={(view === "history" || view === "file" || logToolbar) && !showConflicts} class:log-toolbar={logToolbar}
-        class:history-search={view === "history" && !showConflicts} style:--search-balance={`${searchBalance}px`}
-        class:tight={contentWidth < (tabStrip ? TOOLBAR_MIN : NARROW)}
-        class:has-update={!tabStrip && !narrow && !!updates.actionLabel} data-tauri-drag-region>
+      <header bind:this={toolbarEl} class={{
+        "has-search": (view === "history" || view === "file" || logToolbar) && !showConflicts,
+        "log-toolbar": logToolbar,
+        "history-search": view === "history" && !showConflicts,
+        tight: contentWidth < (tabStrip ? TOOLBAR_MIN : NARROW),
+        "has-update": !tabStrip && !narrow && !!updates.actionLabel,
+      }} style:--search-balance={`${searchBalance}px`} data-tauri-drag-region>
         <div class="lead" bind:this={toolbarLeadEl} data-tauri-drag-region>
           {#if logToolbar}
             <div class="log-title" data-tauri-drag-region>
@@ -3086,8 +3096,8 @@
           {/if}
           {#if view === "file" && !showConflicts}
             <div class="segmented" role="radiogroup" aria-label="File history mode">
-              <button role="radio" aria-checked={nav.fileMode === "changes"} class:on={nav.fileMode === "changes"} onclick={() => (nav.fileMode = "changes")}>Changes</button>
-              <button role="radio" aria-checked={nav.fileMode === "blame"} class:on={nav.fileMode === "blame"} onclick={() => (nav.fileMode = "blame")}>Blame</button>
+              <button role="radio" aria-checked={nav.fileMode === "changes"} class={{ on: nav.fileMode === "changes" }} onclick={() => (nav.fileMode = "changes")}>Changes</button>
+              <button role="radio" aria-checked={nav.fileMode === "blame"} class={{ on: nav.fileMode === "blame" }} onclick={() => (nav.fileMode = "blame")}>Blame</button>
             </div>
           {/if}
           {#if showConflicts}
@@ -3214,9 +3224,8 @@
           <span class="divider"></span>
           {#if narrow && mac}
             <button
-              class="toolbar-control"
+              class={["toolbar-control", { "update-available": !!updateInMore }]}
               bind:this={moreButton}
-              class:update-available={!!updateInMore}
               onclick={(event) => {
                 const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
                 moreMenu = moreMenu ? null : { x: box.left, y: box.bottom + 6 };
@@ -3425,7 +3434,7 @@
         {/key}
       {:else}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="content" class:expanded bind:this={content} onkeydown={paneKeys}>
+      <div class={["content", { expanded }]} bind:this={content} onkeydown={paneKeys}>
         <section class="history" aria-label="Commit history" aria-hidden={expanded}>
           {#snippet graphContext()}
             {#if found?.only}
@@ -3449,8 +3458,7 @@
               <div class="graph-actions">
                 {#if !found?.only}
                   <button
-                    class="focus-toggle"
-                    class:on={focusOnly}
+                    class={["focus-toggle", { on: focusOnly }]}
                     aria-pressed={focusOnly}
                     onclick={() => setFocusOnly(!focusOnly)}
                     data-tooltip={focusOnly ? "Show All Branches" : `Show only ${history.head.branch ?? "HEAD"}, its upstream and ${history.trunk ?? "its base"}`}
@@ -3509,7 +3517,7 @@
           {/key}
         </section>
         {#if !detailsChrome.detailsHidden || showInlineFiles}
-        <aside class="panel" class:details-hidden={detailsChrome.detailsHidden}
+        <aside class={["panel", { "details-hidden": detailsChrome.detailsHidden }]}
           style:width={expanded ? null : `${shownPanelWidth}px`}
           style:max-width={expanded ? null : panelMaxWidth}
           aria-label="Commit details">

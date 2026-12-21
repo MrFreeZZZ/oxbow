@@ -138,7 +138,7 @@
       {#if rows.length}
         <div class="journal" aria-label="Steps" bind:this={journalBox}>
           {#each rows as row (row.key)}
-            <button class="step" class:range={!!row.note} onclick={() => onShow(row.commit)} data-tooltip="Show {shortId(row.commit)} in the graph">
+            <button class={["step", { range: !!row.note }]} onclick={() => onShow(row.commit)} data-tooltip="Show {shortId(row.commit)} in the graph">
               <span class="at">{row.at}</span>
               <span class="pill {row.kind}">{row.label}</span>
               <span class="mono sha">{shortId(row.commit)}</span>

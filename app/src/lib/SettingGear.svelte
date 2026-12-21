@@ -6,9 +6,7 @@
 
 <button
   type="button"
-  class="setting-gear"
-  class:on
-  class:changed
+  class={["setting-gear", { on, changed }]}
   data-tooltip={changed ? "Saved in settings.json" : undefined}
   aria-label="More actions for {label}{changed ? ', saved in settings.json' : ''}"
   aria-haspopup="menu"

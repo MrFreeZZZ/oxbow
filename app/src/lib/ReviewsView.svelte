@@ -184,13 +184,13 @@
     <span class="grow"></span>
     {#if gh && github.mrProject}
       <span class="segmented" role="radiogroup" aria-label="Where">
-        <button role="radio" aria-checked={!lab} class:on={!lab} onclick={() => (picked = "github")}>GitHub</button>
-        <button role="radio" aria-checked={lab} class:on={lab} onclick={() => (picked = "gitlab")}>GitLab</button>
+        <button role="radio" aria-checked={!lab} class={{ on: !lab }} onclick={() => (picked = "github")}>GitHub</button>
+        <button role="radio" aria-checked={lab} class={{ on: lab }} onclick={() => (picked = "gitlab")}>GitLab</button>
       </span>
     {/if}
     <span class="segmented" role="radiogroup" aria-label="Which {w.noun}s">
-      <button role="radio" aria-checked={!closed} class:on={!closed} onclick={() => (closed = false)}>Open</button>
-      <button role="radio" aria-checked={closed} class:on={closed} onclick={() => (closed = true)}>Closed</button>
+      <button role="radio" aria-checked={!closed} class={{ on: !closed }} onclick={() => (closed = false)}>Open</button>
+      <button role="radio" aria-checked={closed} class={{ on: closed }} onclick={() => (closed = true)}>Closed</button>
     </span>
   </div>
   <ReviewLoadNotice {issues} busy={lab ? github.mrLoading : github.loading} provider={w.name} retry={() => github.refresh()} open={openProvider} />

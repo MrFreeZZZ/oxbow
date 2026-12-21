@@ -20,7 +20,7 @@
 
 {#if tab.active.length || tab.defaults.length}
   <div class="notice-wrap" use:alignWithFiles>
-    <div class="notice" class:off={!tab.active.length} role="status">
+    <div class={["notice", { off: !tab.active.length }]} role="status">
       {#if tab.active.length}
         <LucideIcon name="info" size={15} color="var(--orange)" />
         <div class="summary">

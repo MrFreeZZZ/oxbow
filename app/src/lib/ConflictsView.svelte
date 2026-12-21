@@ -1140,7 +1140,7 @@
 <svelte:window onkeydowncapture={previewKeys}/>
 <div class="conflicts">
   {#if drawer}<button class="shade" aria-label="Close files" onclick={closeDrawer}></button>{/if}
-  <aside class="files" class:drawer class:hidden={!filesVisible} aria-label="Conflicted files">
+  <aside class={["files", { drawer, hidden: !filesVisible }]} aria-label="Conflicted files">
     <div class="ghead">
       <span>Conflicts</span>
       {#if step}<span class="count">{resolved.length} of {seen.length} {seen.length === 1 ? "file" : "files"} resolved</span>{/if}
@@ -1162,7 +1162,7 @@
           {const note = $derived(!conflicted.includes(path) ? (group.label === "Resolved" ? "Resolved · staged" : group.label) : conflictNote(path, left, strays))}
           {const text = $derived([note, !group.disabled && old.has(path) && "old draft", merged && `${merged} merged by Oxbow`].filter(Boolean).join(" · "))}
           {const ready = $derived(group.disabled || left === 0 && !strays)}
-          <span class="sub ellipsis" class:green={ready} class:orange={!ready} data-tooltip={text}>{text}</span>
+          <span class={["sub ellipsis", { green: ready, orange: !ready }]} data-tooltip={text}>{text}</span>
         {/snippet}
       </FileListPane>
     {/key}
@@ -1198,7 +1198,7 @@
     {:else if file}
       {#key syntaxKey}
         <!-- Keep the three editors and their selection, scroll and undo stack alive. -->
-        <div class="editing" class:hidden={reviewing} inert={reviewing || saving}>
+        <div class={["editing", { hidden: reviewing }]} inert={reviewing || saving}>
         {#if oldDraft}
           <div class="olddraft">
             Previous draft · {oldWhen}

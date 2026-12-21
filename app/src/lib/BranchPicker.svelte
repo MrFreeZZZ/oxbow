@@ -89,7 +89,7 @@
 </script>
 
 <div class="picker">
-  <button class="toolbar-control toolbar-picker" class:off={!!busy} onclick={toggle} aria-haspopup="menu" aria-expanded={open} data-tooltip={busy ?? (open ? undefined : "Check out a branch")}>
+  <button class={["toolbar-control toolbar-picker", { off: !!busy }]} onclick={toggle} aria-haspopup="menu" aria-expanded={open} data-tooltip={busy ?? (open ? undefined : "Check out a branch")}>
     <LucideIcon name="git-branch" color={head ? lane(colorOf(head)) : lane(NO_BRANCH_COLOR)} />
     <span>{bisecting ?? head ?? (detachedAt ? `Detached at ${detachedAt}` : "No commits")}</span>
     {#if !busy}<LucideIcon name="chevron-down" size={14} color="var(--text2)" />{/if}
@@ -120,7 +120,7 @@
             onpointerenter={() => (active = i)}
           >
             <span class="dot" style:background={lane(color)}></span>
-            <span class="name" class:bold={current}>{b.name}</span>
+            <span class={["name", { bold: current }]}>{b.name}</span>
             {#if worktree}<span class="note" data-tooltip="Checked out in {worktree.name}">in {worktree.name}</span>{/if}
             <BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} />
             {#if tracking.gone}<span class="note">gone</span>{/if}

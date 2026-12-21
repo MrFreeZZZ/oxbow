@@ -801,11 +801,11 @@
      it apart stays in sight; the whole name is in the row's tooltip. -->
 {#snippet namePart(name: string, start: number, end: number, lead: boolean)}
   {const { prefix, text } = $derived(refNamePart(name, start, end))}
-  <span class:lead class:rest={!lead} class:prefix={!text}>{#if prefix}<span class="prefix">{prefix}</span>{/if}{text}</span>
+  <span class={{ lead, rest: !lead, prefix: !text }}>{#if prefix}<span class="prefix">{prefix}</span>{/if}{text}</span>
 {/snippet}
 
 {#snippet refName(name: string, lead: number, bold = false)}
-  <span class="grow ref-name" class:bold>{#if lead}{@render namePart(name, 0, lead, true)}{/if}{@render namePart(name, lead, name.length, false)}</span>
+  <span class={["grow ref-name", { bold }]}>{#if lead}{@render namePart(name, 0, lead, true)}{/if}{@render namePart(name, lead, name.length, false)}</span>
 {/snippet}
 
 {#snippet more(key: string, items: { ref: RefInfo }[])}
@@ -834,14 +834,13 @@
 
   <div class="scroll thin-scroll" bind:this={list}>
     <SidebarSection label="Workspace" setting="oxbow.sidebar.workspaceCollapsed">
-      <button class="item" class:current={view === "history" && !showingChanges} onclick={() => onView("history")}>
+      <button class={["item", { current: view === "history" && !showingChanges }]} onclick={() => onView("history")}>
         <LucideIcon name="history" />
         <span class="grow">History</span>
       </button>
       <!-- Always here, as in the design: the same panel as the row of uncommitted changes above HEAD. -->
       <button
-        class="item"
-        class:current={showingChanges}
+        class={["item", { current: showingChanges }]}
         disabled={!changes && !showingChanges}
         onclick={onChanges}
         data-tooltip={!changes ? noChangesTitle : changes.unknown ? `Couldn’t read the uncommitted changes: ${errorLine(reads?.changes.error ?? null)}` : changes.conflicted ? `${changes.conflicted} conflicted` : `${changes.staged} staged · ${changes.unstaged} not staged`}
@@ -850,14 +849,14 @@
         <span class="grow">Changes</span>
         {#if changes?.unknown}<span class="sidebar-count warn">?</span>{:else if changes}<span class="sidebar-count">{changes.files}</span>{/if}
       </button>
-      <button class="item" class:current={view === "stashes"} onclick={() => onView("stashes")}>
+      <button class={["item", { current: view === "stashes" }]} onclick={() => onView("stashes")}>
         <LucideIcon name="archive" />
         <span class="grow">Stashes</span>
         {#if history.stashes.length}<span class="sidebar-count">{history.stashes.length}</span>{/if}
       </button>
       {#if github.repo && history.head.branch && history.head.branch !== history.trunk}
         {const branch = $derived(history.head.branch)}
-        <button class="item" class:current={view === "pull"} onclick={() => onPullRequest(branch)} data-tooltip={headPull ? `Pull request #${headPull.number} of ${branch}` : `Open a pull request for ${branch}`}>
+        <button class={["item", { current: view === "pull" }]} onclick={() => onPullRequest(branch)} data-tooltip={headPull ? `Pull request #${headPull.number} of ${branch}` : `Open a pull request for ${branch}`}>
           <LucideIcon name="git-pull-request" />
           <span class="grow">Pull Request</span>
           {#if headPull}<span class="meta">#{headPull.number}</span>{/if}
@@ -865,7 +864,7 @@
       {/if}
       {#if github.mrProject && history.head.branch && history.head.branch !== history.trunk}
         {const branch = $derived(history.head.branch)}
-        <button class="item" class:current={view === "pull"} onclick={() => onPullRequest(branch, null, "gitlab")} data-tooltip={headMr ? `Merge request !${headMr.number} of ${branch}` : `Open a merge request for ${branch}`}>
+        <button class={["item", { current: view === "pull" }]} onclick={() => onPullRequest(branch, null, "gitlab")} data-tooltip={headMr ? `Merge request !${headMr.number} of ${branch}` : `Open a merge request for ${branch}`}>
           <LucideIcon name="git-pull-request" />
           <span class="grow">Merge Request</span>
           {#if headMr}<span class="meta">!{headMr.number}</span>{/if}
@@ -874,7 +873,7 @@
       {#if github.repo || github.mrProject}
         {const waiting = $derived(github.waiting.length)}
         {const noun = $derived(github.repo ? "pull request" : "merge request")}
-        <button class="item" class:current={view === "reviews"} onclick={() => onView("reviews")} data-tooltip={waiting ? `${waiting} ${noun}${waiting === 1 ? " asks" : "s ask"} for your review` : `Open ${noun}s, yours and others’`}>
+        <button class={["item", { current: view === "reviews" }]} onclick={() => onView("reviews")} data-tooltip={waiting ? `${waiting} ${noun}${waiting === 1 ? " asks" : "s ask"} for your review` : `Open ${noun}s, yours and others’`}>
           <LucideIcon name="message-square-text" />
           <span class="grow">Reviews</span>
           {#if waiting}<span class="sidebar-count">{waiting}</span>{/if}
@@ -885,7 +884,7 @@
         {const stale = $derived(!!ci.error || ci.summary?.fresh === false)}
         {const updated = $derived(ci.updatedAt === null ? ci.error : (stale ? "Stale · " : "") + "Updated " + age({ at: ci.updatedAt, phase: "ready", error: null }, Date.now()))}
         {const failures = $derived([`${counts.failures} latest failures in loaded history`, runListHint(ci.failures), updated].join("\n"))}
-        <div class="item ci" class:current={view === "ci"} class:stale data-tooltip={updated}>
+        <div class={["item ci", { current: view === "ci", stale }]} data-tooltip={updated}>
           <button class="ci-name" onclick={() => onCi("")}>
             <LucideIcon name={ci.target?.provider === "gitlab" ? "git-graph" : "square-play"} />
             <span class="grow">{ci.label}</span>
@@ -906,12 +905,12 @@
           {/if}
         </div>
       {/if}
-      <button class="item" class:current={view === "oplog"} onclick={() => onView("oplog")} data-tooltip="Every step Oxbow ran here, to undo or restore">
+      <button class={["item", { current: view === "oplog" }]} onclick={() => onView("oplog")} data-tooltip="Every step Oxbow ran here, to undo or restore">
         <LucideIcon name="scroll-text" />
         <span class="grow">Operation Log</span>
         {#if oplog.entries.length}<span class="sidebar-count">{oplog.entries.length}</span>{/if}
       </button>
-      <button class="item" class:current={view === "local"} onclick={() => onView("local")} data-tooltip="Every version of a file saved lately, by any editor, to compare or restore">
+      <button class={["item", { current: view === "local" }]} onclick={() => onView("local")} data-tooltip="Every version of a file saved lately, by any editor, to compare or restore">
         <LucideIcon name="file-clock" />
         <span class="grow">Local History</span>
       </button>
@@ -928,11 +927,9 @@
         <!-- Gray, the color of what belongs to no branch. -->
         {const color = $derived(NO_BRANCH_COLOR)}
         <button
-          class="item"
+          class={["item", { "branch-selected": sameSidebarRef(detachedRef, focused), "menu-open": menu?.ref === "HEAD" }]}
           data-ref={detachedRef.name}
           data-ref-kind={detachedRef.kind}
-          class:branch-selected={sameSidebarRef(detachedRef, focused)}
-          class:menu-open={menu?.ref === "HEAD"}
           style:--ring={lane(color)}
           style:background={sameSidebarRef(detachedRef, focused) ? tint(color, "head") : undefined}
           onclick={() => onPick(detached.id)}
@@ -948,11 +945,12 @@
         {const tracking = $derived(branchTracking(history, b.ref))}
         {const selected = $derived(sameSidebarRef(b.ref, focused))}
         <button
-          class="item local-branch"
+          class={["item local-branch", {
+            "branch-selected": selected,
+            "menu-open": menu?.ref === b.ref.name || lens.pointedRef === b.ref.name,
+          }]}
           data-ref={b.ref.name}
           data-ref-kind={b.ref.kind}
-          class:branch-selected={selected}
-          class:menu-open={menu?.ref === b.ref.name || lens.pointedRef === b.ref.name}
           style:--ring={lane(b.color)}
           style:background={selected || lens.pointedRef === b.ref.name ? tint(b.color, "head") : undefined}
           data-tooltip={tracking.title}
@@ -1038,8 +1036,7 @@
           {const pointers = $derived(!lfs.ready && p.missing > 0)}
           {const files = $derived(pointers ? p.missing : p.files)}
           <button
-            class="item lfs"
-            class:menu-open={menu?.ref === `lfs:${p.pattern}`}
+            class={["item lfs", { "menu-open": menu?.ref === `lfs:${p.pattern}` }]}
             style:--ring="var(--sep)"
             onclick={(e) => patternMenu(e, p)}
             oncontextmenu={(e) => patternMenu(e, p)}
@@ -1087,8 +1084,7 @@
           {const tracking = $derived(worktreeTracking(wt))}
           {const pull = $derived(wt.branch && github.repo ? github.pullOf(wt.branch) : null)}
           <button
-            class="item two"
-            class:menu-open={menu?.ref === `worktree:${wt.path}`}
+            class={["item two", { "menu-open": menu?.ref === `worktree:${wt.path}` }]}
             style:--ring={lane(color)}
             onclick={() => (wt.missing ? undefined : showWorktree(wt))}
             ondblclick={() => !wt.current && !wt.missing && openWorktree(wt)}
@@ -1102,12 +1098,12 @@
             {/if}
             <span class="grow two-text">
               <span class="wt-line">
-                <span class="ellipsis" class:bold={wt.current}>{wt.name}</span>
+                <span class={["ellipsis", { bold: wt.current }]}>{wt.name}</span>
                 {#if wt.locked !== null}<LucideIcon name="lock" size={12} color="var(--text2)" label="Locked" />{/if}
               </span>
               <span class="wt-line sub">
                 <span class="ellipsis"><span class="mini-dot" style:background={lane(color)}></span>{wt.branch ?? (wt.head ? `detached at ${wt.head.slice(0, 7)}` : "no commits")}</span>
-                {#if pull}<span class="nowrap pr" class:closed={pull.state !== "open"}>#{pull.number}</span>{/if}
+                {#if pull}<span class={["nowrap pr", { closed: pull.state !== "open" }]}>#{pull.number}</span>{/if}
               </span>
             </span>
             {#if note || (tracking && (tracking.ahead || tracking.behind))}
@@ -1117,7 +1113,7 @@
                     <BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} label={tracking.label.join(", ")} />
                   </span>
                 {/if}
-                {#if note}<span class={note.count ? "sidebar-count" : "meta nowrap"} class:accent={note.tone === "accent"} class:warn={note.tone === "warn"}>{note.text}</span>{/if}
+                {#if note}<span class={[note.count ? "sidebar-count" : "meta nowrap", { accent: note.tone === "accent", warn: note.tone === "warn" }]}>{note.text}</span>{/if}
               </span>
             {/if}
           </button>
@@ -1139,8 +1135,7 @@
         {#each submodules as sub (sub.path)}
           {const note = $derived(submoduleNote(sub))}
           <button
-            class="item two"
-            class:menu-open={menu?.ref === `submodule:${sub.path}`}
+            class={["item two", { "menu-open": menu?.ref === `submodule:${sub.path}` }]}
             style:--ring="var(--accent)"
             style:background={submodule === sub.path ? "var(--side-sel)" : undefined}
             onclick={() => onSubmodule(sub.path)}
@@ -1153,7 +1148,7 @@
               <span class="ellipsis">{sub.title}</span>
               <span class="ellipsis sub">{submoduleWhere(sub)}</span>
             </span>
-            {#if note}<span class={note.count ? "sidebar-count" : "meta nowrap"} class:warn={note.warn}>{note.text}</span>{/if}
+            {#if note}<span class={[note.count ? "sidebar-count" : "meta nowrap", { warn: note.warn }]}>{note.text}</span>{/if}
           </button>
         {/each}
       </SidebarSection>
@@ -1176,10 +1171,9 @@
             {#each shown(`remote:${remote}`, lists.own) as rb (rb.ref.name)}
               {const short = $derived(rb.ref.name.slice(remote.length + 1))}
               <button
-                class="item nested"
+                class={["item nested", { "menu-open": menu?.ref === rb.ref.name || lens.pointedRef === rb.ref.name }]}
                 data-ref={rb.ref.name}
                 data-ref-kind={rb.ref.kind}
-                class:menu-open={menu?.ref === rb.ref.name || lens.pointedRef === rb.ref.name}
                 style:--ring={lane(rb.color)}
                 style:background={sameSidebarRef(rb.ref, focused) || lens.pointedRef === rb.ref.name ? tint(rb.color, "head") : undefined}
                 data-tooltip="{rb.ref.name}{rb.author ? ` · ${rb.author}` : ''}{rb.time ? ` · ${shortTime(rb.time)}` : ''}"
@@ -1215,10 +1209,9 @@
         {#each shown("tags", tags) as t (t.ref.name)}
           {const comparison = $derived(history.tagComparison)}
           <button
-            class="item"
+            class={["item", { "menu-open": menu?.ref === t.ref.name }]}
             data-ref={t.ref.name}
             data-ref-kind={t.ref.kind}
-            class:menu-open={menu?.ref === t.ref.name}
             style:--ring="var(--tag-border)"
             style:background={sameSidebarRef(t.ref, focused) ? "var(--side-sel)" : undefined}
             onclick={() => focus(t.ref)}

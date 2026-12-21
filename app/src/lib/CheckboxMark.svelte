@@ -7,7 +7,7 @@
   } = $props();
 </script>
 
-<span class="checkbox-mark" class:filled={on || some}>
+<span class={["checkbox-mark", { filled: on || some }]}>
   {@render children?.()}
   {#if on || some}<LucideIcon name={some ? "minus" : "check"} size={12} />{/if}
 </span>

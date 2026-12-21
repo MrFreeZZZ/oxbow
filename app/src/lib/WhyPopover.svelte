@@ -44,7 +44,7 @@
   {#if fixes.length}
     <span class="buttons">
       {#each fixes as fix, i (i)}
-        <button class="button small" class:primary={i === fixes.length - 1} onclick={() => onFix(i)}>{fix.label}</button>
+        <button class={["button small", { primary: i === fixes.length - 1 }]} onclick={() => onFix(i)}>{fix.label}</button>
       {/each}
     </span>
   {/if}

@@ -62,16 +62,16 @@
   {const open = $derived(matched(i) || auto !== flipped.has(id))}
   {const result = $derived(commandStatus(ran, entryState, own.length))}
   {const ranges = $derived(marks.get("cmd" + i))}
-  <section class:helper>
+  <section class={{ helper }}>
     <div class="label" data-tooltip={ran.role}>
       {#if ran.role}<span>{@render text(ran.role, "role" + i)}</span>{:else}<span>Command</span>{/if}
       {#if result}
-        <span class:warning={!helper && entry.failed && failed(ran)}>{@render text(result, "state" + i)}</span>
+        <span class={{ warning: !helper && entry.failed && failed(ran) }}>{@render text(result, "state" + i)}</span>
       {/if}
       {#if layout.duration && (helper || own.length > 1) && !ran.running}<small>{duration(ran.millis)}</small>{/if}
     </div>
     <div class="cmd" data-tooltip={ran.role}>
-      <div class="mono selectable" class:nowrap={!layout.wrap}>
+      <div class={["mono selectable", { nowrap: !layout.wrap }]}>
         {#snippet decorate(value: string, offset: number)}
           <ConsoleMatch text={value} marks={ranges} {offset} />
         {/snippet}
@@ -102,7 +102,7 @@
 <div class="details" bind:this={pane} role="region" aria-label="Operation details" tabindex="0">
   <div class="heading">
     <h2 class="selectable">{@render text(entry.title, "title")}</h2>
-    {#if entryState}<span class="badge" class:warning={entry.failed} class:running={entry.running}>{@render text(entryState, "status")}</span>{/if}
+    {#if entryState}<span class={["badge", { warning: entry.failed, running: entry.running }]}>{@render text(entryState, "status")}</span>{/if}
     <button class="toolbar-control toolbar-picker copy" aria-haspopup="menu" onmousedown={event => event.preventDefault()} onclick={openCopy}>
       <LucideIcon name="copy" size={16} /> Copy {@render chevron(true)}
     </button>
@@ -111,7 +111,7 @@
       <LucideIcon name={expanded ? "minimize-2" : "maximize-2"} size={16} />
     </button>
   </div>
-  <div class="meta selectable" class:gix={entry.gitoxide} class:matched={hit?.field === "repo"}>
+  <div class={["meta selectable", { gix: entry.gitoxide, matched: hit?.field === "repo" }]}>
     {@render text(name, "repo")}{layout.timestamps ? " · " + clock(entry.time) : ""}{layout.duration && !entry.running ? " · " + duration(entry.millis) : ""}
     {#if entry.gitoxide} · gitoxide{entry.commands.length ? "" : " · no git process"}{/if}
   </div>

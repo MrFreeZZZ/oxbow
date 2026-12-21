@@ -51,7 +51,7 @@
 </script>
 
 <div class="gone" aria-labelledby={titleId}>
-  <span class="gone-icon" class:disk={gone.why === "disk"}>
+  <span class={["gone-icon", { disk: gone.why === "disk" }]}>
     <LucideIcon name={gone.why === "disk" ? "hard-drive" : "folder-search"} size={26} />
   </span>
   <h2 class="title" id={titleId}>{screen.title}</h2>

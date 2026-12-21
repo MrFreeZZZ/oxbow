@@ -161,9 +161,9 @@
     <span class="repo">{repo}</span>
     <span class="grow"></span>
     <div class="segmented" role="tablist" aria-label="Source">
-      <button role="tab" aria-selected={view.tab === "steps"} class:on={view.tab === "steps"} onclick={() => setTab("steps")} data-tooltip="Every step Oxbow ran here, with Undo">Oxbow</button>
-      <button role="tab" aria-selected={view.tab === "reflog"} class:on={view.tab === "reflog"} onclick={() => setTab("reflog")} data-tooltip="Where HEAD and your branches have been, from git's reflog">Git Reflog</button>
-      <button role="tab" aria-selected={view.tab === "deep"} class:on={view.tab === "deep"} onclick={() => setTab("deep")}>Deep Recovery</button>
+      <button role="tab" aria-selected={view.tab === "steps"} class={{ on: view.tab === "steps" }} onclick={() => setTab("steps")} data-tooltip="Every step Oxbow ran here, with Undo">Oxbow</button>
+      <button role="tab" aria-selected={view.tab === "reflog"} class={{ on: view.tab === "reflog" }} onclick={() => setTab("reflog")} data-tooltip="Where HEAD and your branches have been, from git's reflog">Git Reflog</button>
+      <button role="tab" aria-selected={view.tab === "deep"} class={{ on: view.tab === "deep" }} onclick={() => setTab("deep")}>Deep Recovery</button>
     </div>
   </div>
   {#if view.tab === "deep"}
@@ -243,7 +243,7 @@
       {#snippet children(entry)}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div class="row move" onclick={() => show(entry)}>
-          <span class="tile" class:warn={entry.lost}>
+          <span class={["tile", { warn: entry.lost }]}>
             <LucideIcon name={moveIcon(entry)} size={15} />
           </span>
           <span class="words">
@@ -288,8 +288,8 @@
   <OperationList items={oplog.entries} keyOf={item => item.id} bind:viewport={stepList}>
     {#snippet children(entry, i)}
       {const blocked = $derived(unread ?? oplog.restoreReason(entry, i))}
-      <div class="row" class:top={i === 0}>
-        <span class="tile" class:warn={warn.has(entry.kind)}>
+      <div class={["row", { top: i === 0 }]}>
+        <span class={["tile", { warn: warn.has(entry.kind) }]}>
           <LucideIcon name={entryIcon(entry)} size={15} />
         </span>
         <span class="words">

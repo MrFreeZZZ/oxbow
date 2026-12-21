@@ -212,12 +212,10 @@
   });
 </script>
 
-<div class="prefixed" class:plain={!list.length} bind:this={box}>
+<div class={["prefixed", { plain: !list.length }]} bind:this={box}>
   {#if list.length}
     <button
-      class="type"
-      class:none={!parts.prefix}
-      class:open
+      class={["type", { none: !parts.prefix, open }]}
       aria-haspopup="menu"
       aria-expanded={open}
       data-tooltip="What the branch is for"
@@ -262,7 +260,7 @@
           tabindex="-1"
           id="{id}-branch-{i}"
           aria-selected={i === active}
-          class:hovered={i === hovered}
+          class={{ hovered: i === hovered }}
           data-tooltip={ref.name}
           onpointermove={(event) => { if (event.pointerType !== "touch") hovered = i; }}
           onpointerleave={() => { if (hovered === i) hovered = -1; }}

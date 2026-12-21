@@ -47,7 +47,7 @@
 
 {#snippet row(job: CiJob)}
   {const picked = $derived(ci.job?.key.id === job.key.id)}
-  <div class="job" class:picked>
+  <div class={["job", { picked }]}>
     <button class="job-main" data-id={job.key.id} aria-current={picked?"true":"false"} onclick={()=>ci.selectJob(job.key)} onkeydown={e=>focusJob(e,job)}>
       <Status status={job.status} raw={job.rawStatus} size={14}/>
       <span class="grow truncate" data-tooltip={job.name}>{job.name}</span>
@@ -66,7 +66,7 @@
     {#each availableActions(ci,busy,detail,job) as {action,reason}}
       {#if action==="playJob" || action==="cancelJob" || action==="rerunJob" || action==="approve"}
         {const label = $derived(action==="playJob"?"Run":action==="approve"?"Approve":action==="cancelJob"?"Cancel":lab?"Retry":"Re-run")}
-        <button class="button mini icon-only job-act" class:always={action==="playJob" || action==="approve"}
+        <button class={["button mini icon-only job-act", { always: action==="playJob" || action==="approve" }]}
           disabled={!!reason} data-tooltip={reason || (label+" job")} aria-label={label+" "+job.name} onclick={()=>request(action,detail.summary.key,[job])}>
           <Icon name={action==="playJob"?"square-play":action==="approve"?"lock-open":action==="cancelJob"?"circle-stop":"rotate-cw"} size={13}/>
         </button>

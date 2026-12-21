@@ -198,7 +198,7 @@
   <DiffTools textFilters foldButtons={path === null ? foldButtons : undefined} {whole} onToggleWhole={() => whole = !whole} />
 </div>
 <TextFilterNotice />
-<div class="scroll diff-paint-contained" class:grouped={groups.length > 1} use:diffScroll={color} role="region" aria-label="Diff" tabindex="-1" bind:this={scroller}>
+<div class="scroll diff-paint-contained" data-grouped={groups.length > 1 ? "" : undefined} use:diffScroll={color} role="region" aria-label="Diff" tabindex="-1" bind:this={scroller}>
   {#if error}
     <p role="alert">{error} <button class="button mini" onclick={() => retry++}>Retry</button></p>
   {:else if !visible.length && filtering}
@@ -254,7 +254,7 @@
   .diff-section:not(:last-child) { --diff-last-file-bottom: 1px; }
   .diff-section + .diff-section { margin-top: 5px; }
   .scroll { flex: 1; min-height: 0; overflow-y: auto; --diff-first-file-top: 0px; }
-  .scroll.grouped { --diff-first-file-top: 6px; }
+  .scroll[data-grouped] { --diff-first-file-top: 6px; }
   p { padding: var(--space-3); text-align: center; color: var(--text2); overflow-wrap: anywhere; }
   @container (max-width: 620px) {
     .diff-toolbar { gap: var(--space-1); }

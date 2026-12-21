@@ -226,7 +226,7 @@
 {#snippet hunkBar(d: FileDiff, hunk: Hunk, side: Side, ready: boolean)}
   {#if !whole && d.file.status !== "untracked" && d.file.status !== "conflicted"}
     {const progress = $derived(ready ? hunkFeedback(d.file.path, hunk, side) : null)}
-    <div class="hunk" class:hunk-pending={!!progress}>
+    <div class={["hunk", { "hunk-pending": !!progress }]}>
       {#if ready}{@render hunkActions(d, hunk, side, progress)}{/if}
     </div>
   {/if}
@@ -247,25 +247,25 @@
         {#if side === "unstaged"}
           <button class="button mini text" disabled={blocked} onclick={() => linesAction("discardHunk", d.file.path, hunk)}>Discard {n} {lineWord}</button>
           <button class="button mini text" disabled={blocked} onclick={() => stashLines(d.file.path, hunk)} data-tooltip="Put the picked lines aside in a new stash">Stash {n} {lineWord}</button>
-          <button class="button mini quiet" class:pending-label={!!progress} disabled={blocked} onclick={() => linesAction("stageHunk", d.file.path, hunk)}>{progress ?? `Stage ${n} ${lineWord}`}</button>
+          <button class={["button mini quiet", { "pending-label": !!progress }]} disabled={blocked} onclick={() => linesAction("stageHunk", d.file.path, hunk)}>{progress ?? `Stage ${n} ${lineWord}`}</button>
         {:else}
-          <button class="button mini text" class:pending-label={!!progress} disabled={blocked} onclick={() => linesAction("unstageHunk", d.file.path, hunk)}>{progress ?? `Unstage ${n} ${lineWord}`}</button>
+          <button class={["button mini text", { "pending-label": !!progress }]} disabled={blocked} onclick={() => linesAction("unstageHunk", d.file.path, hunk)}>{progress ?? `Unstage ${n} ${lineWord}`}</button>
         {/if}
       {:else}
         {#if side === "unstaged" && hunkChip}
           {const chip = $derived(hunkChip(d, hunk))}
-          <button class="state chip" class:listed={chip.listed} disabled={blocked} onclick={(e) => onHunkChip?.(e, d, hunk)} aria-haspopup="menu" data-tooltip="Move this change to another changelist">
+          <button class={["state chip", { listed: chip.listed }]} disabled={blocked} onclick={(e) => onHunkChip?.(e, d, hunk)} aria-haspopup="menu" data-tooltip="Move this change to another changelist">
             {chip.label}<LucideIcon name="chevron-down" size={10} />
           </button>
         {:else}
-          <span class="state" class:staged={side === "staged"}>{side === "staged" ? "Staged" : "Unstaged"}</span>
+          <span class={["state", { staged: side === "staged" }]}>{side === "staged" ? "Staged" : "Unstaged"}</span>
         {/if}
         {#if side === "unstaged"}
           <button class="button mini text" disabled={blocked} onclick={() => hunkAction("discardHunk", d.file.path, hunk)}>Discard</button>
           <button class="button mini text" disabled={blocked} onclick={() => stashLines(d.file.path, hunk)} data-tooltip="Put this hunk aside in a new stash">Stash</button>
-          <button class="button mini quiet" class:pending-label={!!progress} disabled={blocked} onclick={() => hunkAction("stageHunk", d.file.path, hunk)}>{progress ?? "Stage Hunk"}</button>
+          <button class={["button mini quiet", { "pending-label": !!progress }]} disabled={blocked} onclick={() => hunkAction("stageHunk", d.file.path, hunk)}>{progress ?? "Stage Hunk"}</button>
         {:else}
-          <button class="button mini text" class:pending-label={!!progress} disabled={blocked} onclick={() => hunkAction("unstageHunk", d.file.path, hunk)}>{progress ?? "Unstage Hunk"}</button>
+          <button class={["button mini text", { "pending-label": !!progress }]} disabled={blocked} onclick={() => hunkAction("unstageHunk", d.file.path, hunk)}>{progress ?? "Unstage Hunk"}</button>
         {/if}
       {/if}
 {/snippet}

@@ -57,7 +57,7 @@
     </div>
     <div class="fixes">
       {#each choices as choice (choice.id)}
-        <button class="fix" class:off={!!choice.off} disabled={!!choice.off} onclick={() => onPick(choice.id)}>
+        <button class={["fix", { off: !!choice.off }]} disabled={!!choice.off} onclick={() => onPick(choice.id)}>
           <span class="fix-tile"><LucideIcon name={icons[choice.icon]} size={16} /></span>
           <span class="fix-words">
             <span class="fix-title">{choice.title}</span>

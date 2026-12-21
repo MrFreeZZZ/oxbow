@@ -187,7 +187,7 @@
     {#if error}
       <span class="error" role="alert">{error}</span>
     {:else if described}
-      <button class="problem-link" class:warn={described.level === "warn"} onclick={() => goTo(described.from, described.to)} data-tooltip="Go to it">
+      <button class={["problem-link", { warn: described.level === "warn" }]} onclick={() => goTo(described.from, described.to)} data-tooltip="Go to it">
         Line {lineOf(text, described.from)}: {described.message}{#if checked.problems.length > 1}<span class="more">&nbsp;· {checked.problems.length - 1} more</span>{/if}
       </button>
     {:else}

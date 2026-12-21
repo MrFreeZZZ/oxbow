@@ -1212,10 +1212,10 @@
   {const old = $derived(renamedName(diff))}
   {#if old && !compactFileHeaders}
     {const path = $derived(splitPath(file.path))}
-    <span class="path" class:bold={boldFileNames}><span class="dir">{path.dir}</span>{old} <span class="dir">→</span> {path.name}</span>
+    <span class={["path", { bold: boldFileNames }]}><span class="dir">{path.dir}</span>{old} <span class="dir">→</span> {path.name}</span>
   {:else}
     {const fullPath = $derived(file.oldPath ? `${file.oldPath} → ${file.path}` : file.path)}
-    <span class="path" class:bold={boldFileNames} class:deleted={file.status === "deleted"} data-tooltip={compactFileHeaders ? fullPath : undefined}>
+    <span class={["path", { bold: boldFileNames, deleted: file.status === "deleted" }]} data-tooltip={compactFileHeaders ? fullPath : undefined}>
       <PathName path={file.path} grow={false} nameFirst={compactFileHeaders} oldName={old} />
     </span>
     {#if !old && file.oldPath}<span class="from">from {file.oldPath}</span>{/if}
@@ -1230,7 +1230,7 @@
 {/snippet}
 
 {#snippet codePieces(parts: SyntaxPiece[], counted: boolean, mark: boolean)}
-  {#each parts as piece, w (w)}{const color = $derived(syntaxClass(piece))}{#if color || piece.found}<span class:found={piece.found && counted} class:twin={piece.found && !counted} data-hit={counted ? piece.hit : undefined} class={color}>{@render inkText(piece.text, mark)}</span>{:else}{@render inkText(piece.text, mark)}{/if}{/each}
+  {#each parts as piece, w (w)}{const color = $derived(syntaxClass(piece))}{#if color || piece.found}<span data-hit={counted ? piece.hit : undefined} class={[color, { found: piece.found && counted, twin: piece.found && !counted }]}>{@render inkText(piece.text, mark)}</span>{:else}{@render inkText(piece.text, mark)}{/if}{/each}
 {/snippet}
 
 {#snippet code(rangesFor: CodeRanges, diff: FileDiff, line: DiffLine, tone: DiffTone, side: CodeSide, counted: boolean, text = line.text, partsForLine = line.words)}
@@ -1240,12 +1240,11 @@
   {const words = $derived(wordHighlight && !whole ? partsForLine : null)}
   {const ranges = $derived(rangesFor(line, side, text))}
   {const search = $derived(text ? find : null)}
-  <span class="text"><span class="ink"><span class="selection-text diff-ink" data-empty={text ? undefined : ""}>{#if ranges.length || words || search}{const parts = $derived(paintWithSyntax(shownText, words ?? null, ranges, search, matchCase))}{#if words}{#each wordRuns(parts) as run, w (w)}{#if run.word}<span class="diff-fragment">{@render codePieces(run.parts, counted, mark)}</span>{:else}{@render codePieces(run.parts, counted, mark)}{/if}{/each}{:else}{@render codePieces(parts, counted, mark)}{/if}{:else if text}{@render inkText(shownText, mark)}{:else}{shownText}{/if}</span>{#if invisible && !line.noEol}<span class="ending-mark" data-mark={line.cr ? "␍↵" : "↵"}></span>{/if}{#if line.cr && own(showEol, diff.file.path)}<span class="cr" class:word={!whole && line.kind !== "context"} data-tooltip="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" data-tooltip="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><LucideIcon name="lock" size={11} />{line.secret}</span>{/if}</span></span>{/snippet}
+  <span class="text"><span class="ink"><span class="selection-text diff-ink" data-empty={text ? undefined : ""}>{#if ranges.length || words || search}{const parts = $derived(paintWithSyntax(shownText, words ?? null, ranges, search, matchCase))}{#if words}{#each wordRuns(parts) as run, w (w)}{#if run.word}<span class="diff-fragment">{@render codePieces(run.parts, counted, mark)}</span>{:else}{@render codePieces(run.parts, counted, mark)}{/if}{/each}{:else}{@render codePieces(parts, counted, mark)}{/if}{:else if text}{@render inkText(shownText, mark)}{:else}{shownText}{/if}</span>{#if invisible && !line.noEol}<span class="ending-mark" data-mark={line.cr ? "␍↵" : "↵"}></span>{/if}{#if line.cr && own(showEol, diff.file.path)}<span class={["cr", { word: !whole && line.kind !== "context" }]} data-tooltip="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" data-tooltip="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><LucideIcon name="lock" size={11} />{line.secret}</span>{/if}</span></span>{/snippet}
 
 {#snippet pickBox(hunk: Hunk, line: DiffLine, i: number, on: boolean)}
   <button
-    class="pick"
-    class:on
+    class={["pick", { on }]}
     role="checkbox"
     aria-checked={on}
     aria-label="{on ? 'Unselect' : 'Select'} line {line.newLine ?? line.oldLine}"
@@ -1278,7 +1277,7 @@
     <button class="no code-line-number opens" tabindex="-1" onclick={() => openFile(diff, destination)} data-tooltip={`${openLabel} at line ${destination}`}>{no}</button>
   {:else}
     {const mark = $derived(no !== null ? lineMarker?.(no) : undefined)}
-    <span class="no code-line-number" class:marked={!!mark} data-origin={mark?.origin} style:--origin={mark?.color} data-tooltip={mark?.title}>{no ?? ""}</span>
+    <span class={["no code-line-number", { marked: !!mark }]} data-origin={mark?.origin} style:--origin={mark?.color} data-tooltip={mark?.title}>{no ?? ""}</span>
   {/if}
 {/snippet}
 
@@ -1292,13 +1291,14 @@
   {const faded = $derived(picked.size > 0 && !!line && line.kind !== "context" && !on)}
   {const lit = $derived(!!line && !!notes?.lit(diff, line))}
   <div
-    class="half diff-grid {line ? `${line.kind} ${diffInkRow(tone)}` : 'empty diff-empty-side'}"
+    class={["half diff-grid", line ? `${line.kind} ${diffInkRow(tone)}` : 'empty diff-empty-side', {
+      picking,
+      faded,
+      lit,
+      "run-top": kind !== "context" && sideKind(hunk.lines, rows[r - 1], side) !== kind,
+      "run-bottom": kind !== "context" && sideKind(hunk.lines, rows[r + 1], side) !== kind,
+    }]}
     data-side={side}
-    class:picking
-    class:faded
-    class:lit
-    class:run-top={kind !== "context" && sideKind(hunk.lines, rows[r - 1], side) !== kind}
-    class:run-bottom={kind !== "context" && sideKind(hunk.lines, rows[r + 1], side) !== kind}
     data-line={notes && at !== null ? `${h}:${at}` : undefined}
   >
     {#if line && at !== null && (side === "right" || line.kind === "removed")}{@render plus(diff, hunk, line, at)}{/if}
@@ -1333,7 +1333,7 @@
         {onDraw}
       >
         {#each { length: end - start } as _, j (j)}
-          <div class="row" class:compared={comparison && start + j >= comparison.first && start + j <= comparison.last}>
+          <div class={["row", { compared: comparison && start + j >= comparison.first && start + j <= comparison.last }]}>
             {@render half(rangesFor, diff, hunk, h, rows, start + j, "left", picking, pickedLines, whole, openLabel)}
             {@render half(rangesFor, diff, hunk, h, rows, start + j, "right", picking, pickedLines, whole, openLabel)}
           </div>
@@ -1360,13 +1360,14 @@
           {const lit = $derived(!!notes?.lit(diff, line))}
           {const tone = $derived(wholeDiffTone(line.kind, whole?.has(line) ?? false))}
           <div
-            class="line diff-grid {line.kind} {diffInkRow(tone)}"
-            class:picking
-            class:faded
-            class:lit
-            class:run-top={runTop}
-            class:run-bottom={line.kind !== "context" && hunk.lines[i + 1]?.kind !== line.kind}
-            class:run-gap={i > 0 && runTop}
+            class={["line diff-grid", line.kind, diffInkRow(tone), {
+              picking,
+              faded,
+              lit,
+              "run-top": runTop,
+              "run-bottom": line.kind !== "context" && hunk.lines[i + 1]?.kind !== line.kind,
+              "run-gap": i > 0 && runTop,
+            }]}
             data-line={notes ? `${h}:${i}` : undefined}
           >
             {@render plus(diff, hunk, line, i)}
@@ -1387,7 +1388,7 @@
 {#snippet foldStep(diff: FileDiff, piece: FoldedPiece, step: "up" | "down" | "all", ready: boolean)}
   {const more = $derived(step !== "all")}
   {const caption = $derived(more ? `${STEP} More Lines` : "Show All")}
-  <span class="open" class:step-space={more}>
+  <span class={["open", { "step-space": more }]}>
     <span aria-hidden="true">{caption}</span>
     {#if ready}
       {const title = $derived(step === "all" ? "Show every unchanged line here"
@@ -1406,7 +1407,7 @@
   {const count = $derived(piece.to - piece.from + 1)}
   {const label = $derived(`${count.toLocaleString()} unchanged ${count === 1 ? "line" : "lines"}`)}
   {const single = $derived(!diff.old || count <= STEP)}
-  <div class="fold" class:fold-single={single} data-context-fold data-context-gap={piece.gap} data-context-from={piece.from} data-context-to={piece.to}>
+  <div class={["fold", { "fold-single": single }]} data-context-fold data-context-gap={piece.gap} data-context-from={piece.from} data-context-to={piece.to}>
     {#if single}
       {const caption = $derived(diff.old ? `Show ${count.toLocaleString()} ${count === 1 ? "Line" : "Lines"}` : label)}
       <span class="fold-caption" aria-hidden="true">{caption}</span>
@@ -1467,7 +1468,7 @@
   {const badge = $derived(changeBadge[stashContext === "untracked" ? "untracked" : diff.file.status])}
   {const ending = $derived(diffLineEndingLabel(diff))}
   {#if foldable}
-    <svg class="icon chevron" class:shut={isShut} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M4.5 5.75h7L8 10.25Z" /></svg>
+    <svg class={["icon chevron", { shut: isShut }]} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M4.5 5.75h7L8 10.25Z" /></svg>
   {/if}
   <span class="diff-list-badge {badge.tone}" role="img" aria-label={badge.title} data-tooltip={badge.title}>{badge.text}</span>
   <HistoryIcon path={diff.file.path} />
@@ -1510,10 +1511,10 @@
   {const fileContext = $derived(!whole && !isShut && !kind && !diff.submodule && diff.hunks.length ? contextFor(diff) : null)}
   {const cut = $derived(shownCut?.diff === diff ? shownCut : null)}
   {const filePieces = $derived(isShut || kind || diff.submodule || !diff.hunks.length ? [] : piecesOf(diff, drawnHunks(diff, cut), !!cut, fileContext, filter?.total))}
-  <section class="file" use:watchFilter={ready} class:shut={isShut} class:compact={compactFileHeaders} class:next-file={index + 1 < shown.files.length} data-path={diff.file.path} data-diff-expanded={isShut ? undefined : ""}>
+  <section class={["file", { shut: isShut, compact: compactFileHeaders, "next-file": index + 1 < shown.files.length }]} use:watchFilter={ready} data-path={diff.file.path} data-diff-expanded={isShut ? undefined : ""}>
     <!-- Only pinned headers cover code. A fixed background on each scrolling bar jitters in WebKit. -->
     {#if comparison === undefined}
-    <header class:background-sticky={!isShut} class:conflicted={diff.file.status === "conflicted"}>
+    <header class={{ "background-sticky": !isShut, conflicted: diff.file.status === "conflicted" }}>
       <!-- Outlined in the branch color, as the Summary tab is. -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
@@ -1586,8 +1587,7 @@
         {#if tools}
         {#if !working && !textFilters}
           <button
-            class="toggle"
-            class:on={ignoring}
+            class={["toggle", { on: ignoring }]}
             onclick={toggleWhitespace}
             aria-pressed={ignoring}
             aria-label="Ignore whitespace changes"
@@ -1598,8 +1598,7 @@
           </button>
         {/if}
         <button
-          class="toggle"
-          class:on={!wrap}
+          class={["toggle", { on: !wrap }]}
           onclick={toggleWrap}
           aria-pressed={!wrap}
           aria-label="No wrap"
@@ -1608,8 +1607,7 @@
           <LucideIcon name={wrap ? "wrap-text" : "text"} size={16} />
         </button>
         <button
-          class="toggle"
-          class:on={split}
+          class={["toggle", { on: split }]}
           onclick={toggleLayout}
           aria-pressed={split}
           aria-label={split ? "Show unified" : "Show side by side"}
@@ -1618,8 +1616,7 @@
           <LucideIcon name={split ? "columns-2" : "rows-2"} size={16} />
         </button>
         <button
-          class="toggle"
-          class:on={whole}
+          class={["toggle", { on: whole }]}
           onclick={onToggleWhole}
           aria-pressed={whole}
           aria-label={whole ? "Show changes only" : "Show whole file"}
@@ -1631,8 +1628,7 @@
         {#if onFileMenu}
           {const menuOpen = $derived(menuPath === diff.file.path)}
           <button
-            class="toggle"
-            class:on={menuOpen}
+            class={["toggle", { on: menuOpen }]}
             onclick={(e) => onFileMenu(e, diff)}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
@@ -1670,8 +1666,7 @@
           <LucideIcon name="corner-down-left" size={13} color="var(--text2)" />
           <span class="grow">Only line endings changed: {diff.file.eol.from} → {diff.file.eol.to} in {diff.file.eol.lines} {diff.file.eol.lines === 1 ? "line" : "lines"}.</span>
           <button
-            class="chip"
-            class:on={own(showEol, diff.file.path)}
+            class={["chip", { on: own(showEol, diff.file.path) }]}
             aria-pressed={!!own(showEol, diff.file.path)}
             onclick={() => (showEol = { ...showEol, [diff.file.path]: !own(showEol, diff.file.path) })}>{own(showEol, diff.file.path) ? "Hide Line Endings" : "Show Line Endings"}</button
           >
@@ -1723,7 +1718,7 @@
       {const near = $derived(reactiveSlot<boolean>())}
       {const focused = $derived(reactiveSlot(false))}
       {const onNear = $derived((value: boolean) => { near.value = value; })}
-      <div class="code mono selectable numbered-code" class:diff-indicators={indicators} class:solid use:syntax.watch={{ diff, split: fileSplit, onNear }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digs} style:--cols={cols} use:sideways={wrap ? null : `${textLayout}:${fileSplit}:${cols}:${digs}`}
+      <div class={["code mono selectable numbered-code", { "diff-indicators": indicators, solid, nowrap: !wrap }]} use:syntax.watch={{ diff, split: fileSplit, onNear }} use:copyRoot={[diff, cut]} style:--digits={digs} style:--cols={cols} use:sideways={wrap ? null : `${textLayout}:${fileSplit}:${cols}:${digs}`}
         onfocusin={() => { focused.value = true; }}
         onfocusout={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) focused.value = false;

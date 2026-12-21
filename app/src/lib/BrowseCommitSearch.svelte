@@ -218,7 +218,7 @@
                 query = "";
               }
             }} />
-          <button class="case" class:on={matchCase} aria-label="Match case" aria-pressed={matchCase}
+          <button class={["case", { on: matchCase }]} aria-label="Match case" aria-pressed={matchCase}
             data-tooltip={matchCase ? "Matching letter case" : "Ignoring letter case"} onclick={() => (matchCase = !matchCase)}>Aa</button>
           {#if query}<button type="button" class="clear" onclick={() => { query = ""; input?.focus(); }} aria-label="Clear the search"><LucideIcon name="x" size={13} /></button>{/if}
         </div>

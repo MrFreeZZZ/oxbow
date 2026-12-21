@@ -373,7 +373,7 @@
     <div class="fold" bind:offsetHeight={foldHeight}>
       {#if isReflog}
         <button role="switch" aria-checked={!log.filters.allMoves} onclick={() => view.updateReflog({ allMoves: !log.filters.allMoves })}>
-          <span class="switch" class:on={!log.filters.allMoves}></span> Lost only
+          <span class={["switch", { on: !log.filters.allMoves }]}></span> Lost only
         </button>
         <span class="lost-count" role="status">
           <LucideIcon name="git-branch" size={16} color="var(--orange)" />
@@ -382,11 +382,11 @@
       {:else}
         <button role="switch" aria-checked={filters.risky} onclick={() => steps.filters = { ...filters, risky: !filters.risky }}>
           <LucideIcon name="triangle-alert" size={16} color="var(--orange)" />
-          Only risky <span class="switch" class:on={filters.risky}></span>
+          Only risky <span class={["switch", { on: filters.risky }]}></span>
         </button>
         <button role="switch" aria-checked={filters.failed} onclick={() => steps.filters = { ...filters, failed: !filters.failed }}>
           <LucideIcon name="circle-x" size={16} />
-          Failed <span class="switch" class:on={filters.failed}></span>
+          Failed <span class={["switch", { on: filters.failed }]}></span>
         </button>
         {#if filtered}
           <button class="link" onclick={() => { view.clearStepFilters(); void tick().then(focusRow); }}>Clear Filters</button>
@@ -417,7 +417,7 @@
         {#if !isDeep}
         <hr />
         <button class="group" role="switch" aria-checked={layout.days} disabled={!writable} onclick={() => save({ days: !layout.days })}>
-          Group by date <span class="switch" class:on={layout.days}></span>
+          Group by date <span class={["switch", { on: layout.days }]}></span>
         </button>
         <hr />
         <strong>Columns</strong>
@@ -474,7 +474,7 @@
         {:else if column === "head"}
           <span class="mono" data-tooltip={entry.headAfter.commit ?? "No commit yet"}>{entry.headAfter.commit?.slice(0, 7) ?? "Unborn"}</span>
         {:else if column === "snapshot"}
-          <span class="snapshot" class:warn={entry.expires - now < 86400} data-tooltip={"Expires " + date(entry.expires)}>
+          <span class={["snapshot", { warn: entry.expires - now < 86400 }]} data-tooltip={"Expires " + date(entry.expires)}>
             <LucideIcon name="layers" size={16} />
             {snapshotLabel(entry.expires, now)}
           </span>
@@ -498,7 +498,7 @@
           {const changes = $derived(steps.details === "changes")}
           {const live = $derived(steps.details === "now" && !!entry.before.worktree)}
           <div style:height={zoom ? zoom.height + "px" : undefined}>
-            <div class="detail-panel" class:zoomed={!!zoom} bind:this={panel}>
+            <div class={["detail-panel", { zoomed: !!zoom }]} bind:this={panel}>
               <div class="tabs">
                 <button aria-current={steps.details === "overview" ? "page" : undefined} onclick={() => { zoom = null; steps.details = "overview"; }}>Overview</button>
                 <button aria-current={changes ? "page" : undefined} onclick={() => steps.details = "changes"}>Changes</button>

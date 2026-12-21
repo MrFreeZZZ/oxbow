@@ -35,7 +35,7 @@
 {/snippet}
 
 {#if recording}
-  <span class="recorder" class:bad={!!shortcutEdit.problem} class:warn={shortcutEdit.lost.length > 0} tabindex="0" role="textbox" aria-label="Press the new keys" bind:this={recorder} onkeydown={onKey}>
+  <span class={["recorder", { bad: !!shortcutEdit.problem, warn: shortcutEdit.lost.length > 0 }]} tabindex="0" role="textbox" aria-label="Press the new keys" bind:this={recorder} onkeydown={onKey}>
     {#if shortcutEdit.combo}{@render capsule(shortcutEdit.combo)}{:else}<span class="hint">Press keys…</span>{/if}
   </span>
   <button class="button small" onclick={() => shortcutEdit.cancel()}>Cancel</button>

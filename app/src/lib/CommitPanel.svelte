@@ -534,7 +534,7 @@
 <div class="panel">
   {@render banner?.()}
   <div class="header-container">
-    <div class="head" class:history-actions={!!panelActions}>
+    <div class={["head", { "history-actions": !!panelActions }]}>
       <div class="head-meta">
         <h1 class="selectable">
           <span class="head-title" data-tooltip={detail?.summary ?? row.summary}>{detail?.summary ?? row.summary}</span>
@@ -567,7 +567,7 @@
           {#if tags.length}
             <div class="tags">
               {#each tags as name (name)}
-                <span class="branch tag" class:local={localTags.includes(name)} data-tooltip={localTags.includes(name) ? `${name} · Not pushed yet` : name}>
+                <span class={["branch tag", { local: localTags.includes(name) }]} data-tooltip={localTags.includes(name) ? `${name} · Not pushed yet` : name}>
                   <LucideIcon name="tag" size={12} />
                   <span class="tag-name">{name}</span>
                 </span>
@@ -618,7 +618,7 @@
     {#if !inHistory}{@render filesPane()}{/if}
     <div class="diff" aria-label="Diff">
       <div class="header-container">
-        <div class="dhead diff-toolbar" class:all-changes={shownTab === null} class:with-totals={inHistory} class:with-text={variant === "commit"}>
+        <div class={["dhead diff-toolbar", { "all-changes": shownTab === null, "with-totals": inHistory, "with-text": variant === "commit" }]}>
           {#if shownTab === null}
             <div class="heading-slot" style:--file-deletion-width={fileDeletionWidth([], totals?.del)}>
               <DiffSectionHeading
@@ -712,9 +712,8 @@
 {#snippet filesPane(view?: HistoryFilesViewport, title?: HistoryFileTitle)}
     {const viewport = $derived(view ?? standalone.view)}
     <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
-    <div class="files history-file-list" class:standalone-files={!view} use:registerHistoryFiles={viewport} bind:this={filesBox}
-      data-comparison-files={view ? undefined : ""} aria-label="Changed files"
-      class:expanded-capsule={!view} class:active={!view} style:--cap-lane={view ? undefined : lane(color)}
+    <div class={["files history-file-list", { "standalone-files": !view, "expanded-capsule": !view, active: !view }]} use:registerHistoryFiles={viewport} bind:this={filesBox}
+      data-comparison-files={view ? undefined : ""} aria-label="Changed files" style:--cap-lane={view ? undefined : lane(color)}
       style:--file-deletion-width={fileDeletionWidth(files, totals?.del)}
       data-steps use:tabStepper={{ step: stepFile, canStep: canStepFiles, available: scope.fileSteppers }} onkeydown={(event) => moveHistoryFileFocus(event, viewport)}>
       {#if view && detail && !detail.shallowEnd}

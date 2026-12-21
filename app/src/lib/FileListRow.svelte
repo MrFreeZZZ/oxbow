@@ -54,7 +54,7 @@
 {/snippet}
 
 {#if grouped}
-  <div {...row} class={["diff-list-row diff-list-file", row?.class]} class:open={selected} data-file-row>
+  <div {...row} class={["diff-list-row diff-list-file", row?.class, { open: selected }]} data-file-row>
     {@render checkbox?.()}
     {@render main()}
     {@render actions?.()}

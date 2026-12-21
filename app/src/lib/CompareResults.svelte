@@ -347,13 +347,13 @@
   {const data = $derived(details.get(c.id))}
   {const size = $derived(sizes.get(c.id))}
   {const matches = $derived(open && data ? (c.id === id ? visible : compareFiles(data.files, filterOf(c.id))) : [])}
-  <div class="cap item" class:expanded-capsule={open} class:active={id === c.id} style:--cap-lane={lane(tint)}>
+  <div class={["cap item", { "expanded-capsule": open, active: id === c.id }]} style:--cap-lane={lane(tint)}>
     <div class="card">
       <button class="commit" data-compare-row={c.id} data-file-focus={historyFileKey(c.id, "")}
         aria-current={id === c.id && !path ? "true" : undefined} aria-expanded={open} data-tooltip={c.summary}
         onclick={() => activate(c.id)} onkeydown={e => cardKey(e, c.id)}>
         {#if renderCard}
-          <span class="dot" class:ring={ancestor}></span>
+          <span class={["dot", { ring: ancestor }]}></span>
           <span class="words">
             {#if ancestor}<span class="meta">Common ancestor</span>{/if}
             <span class="subject">{#if ancestor}<span class="mono">{shortId(c.id)}</span>{" "}{/if}{c.summary}</span>
@@ -385,7 +385,7 @@
   {:else}This commit has no file changes.{/if}
 {/snippet}
 
-<div class="body" class:listOnly={layout === "list"} class:diffOnly={layout === "diff"}
+<div class={["body", { listOnly: layout === "list", diffOnly: layout === "diff" }]}
   data-comparison-files={working ? undefined : ""} style:--cap-lane={lane(colorOf(targetLabel))}
   use:tabStepper={{ step: fileTabs(visible.map(f => f.path), path, stepTo), canStep: !working && visible.length > 0 && scope.isActive(), available: scope.fileSteppers }}>
   <div class="list" role="navigation" aria-label="Comparison" use:attach>
@@ -410,7 +410,7 @@
     {/if}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div role="group" bind:this={rows} bind:offsetHeight={listHeight} use:registerHistoryFiles={view} onkeydown={e => moveHistoryFileFocus(e, view)}>
-      <div class="cap" class:expanded-capsule={expanded.has("") && hasSummaryList} class:active={!id}>
+      <div class={["cap", { "expanded-capsule": expanded.has("") && hasSummaryList, active: !id }]}>
         <div class="card">
           <button class="label" data-compare-row="" data-file-focus={historyFileKey("", "")} aria-current={!id && !path ? "true" : undefined}
             style:--file-deletion-width={fileDeletionWidth([], totals?.del)}
@@ -474,7 +474,7 @@
 </div>
 
 {#snippet triangle(open: boolean)}
-  <svg class="triangle" class:open viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M5.75 4.5v7L10.25 8Z" /></svg>
+  <svg class={["triangle", { open }]} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M5.75 4.5v7L10.25 8Z" /></svg>
 {/snippet}
 
 {#if menu}

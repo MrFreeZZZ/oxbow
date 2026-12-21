@@ -167,7 +167,7 @@
   </FileListRow>
 {/snippet}
 
-<div class="summary-window" class:mac>
+<div class={["summary-window", { mac }]}>
   <header data-tauri-drag-region>
     <div class="title" data-tauri-drag-region>Commit Summary</div>
     {#if summary}

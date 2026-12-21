@@ -502,8 +502,8 @@
         <div class="pushed-text">
           <span><b>{pushedText(pr, reviewed)}</b> Your comments stay on {shortId(reviewed)}, the version you read.</span>
           <div class="segmented" role="radiogroup" aria-label="Changes shown">
-            <button role="radio" aria-checked={!since} class:on={!since} onclick={() => (choice = { since: false })}>All Changes</button>
-            <button role="radio" aria-checked={since} class:on={since} onclick={() => (choice = { since: true })}>Since Your Review</button>
+            <button role="radio" aria-checked={!since} class={{ on: !since }} onclick={() => (choice = { since: false })}>All Changes</button>
+            <button role="radio" aria-checked={since} class={{ on: since }} onclick={() => (choice = { since: true })}>Since Your Review</button>
           </div>
         </div>
       </div>

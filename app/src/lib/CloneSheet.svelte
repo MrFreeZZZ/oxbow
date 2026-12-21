@@ -395,7 +395,7 @@
         {#if isSubmodule}<div class="submodule">Submodule {tilde(cloningInto, home)}</div>{/if}
         {#each phases as p, i (p.label)}
           {const done = $derived(p.pct >= 100 || active > i)}
-          <div class="phase" class:current={i === active} class:done>
+          <div class={["phase", { current: i === active, done }]}>
             <span class="mark">
               {#if done}<LucideIcon name="check" size={9} />{/if}
             </span>
@@ -413,11 +413,11 @@
     {:else}
       <div class="options">
         <button class="option" role="switch" aria-checked={submodules} onclick={() => (submodules = !submodules)}>
-          <span class="switch" class:on={submodules}><span class="knob"></span></span>
+          <span class={["switch", { on: submodules }]}><span class="knob"></span></span>
           <span class="words"><span>Include submodules</span><span class="note">Clones and checks out its submodules too</span></span>
         </button>
         <button class="option" role="switch" aria-checked={shallow} onclick={() => (shallow = !shallow)}>
-          <span class="switch" class:on={shallow}><span class="knob"></span></span>
+          <span class={["switch", { on: shallow }]}><span class="knob"></span></span>
           <span class="words"><span>Shallow clone</span><span class="note">Latest commit only. Faster, but History shows just that commit</span></span>
         </button>
       </div>

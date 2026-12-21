@@ -8,8 +8,8 @@
   const available = $derived(!!updates.available && updates.status?.state === "available");
 </script>
 
-<section class="status" class:idle={updates.notice.idle && !updates.switchLabel && !updates.busy} class:problem={updates.notice.error} aria-label="Update status" aria-live="polite" aria-busy={updates.busy || updates.loading}>
-  <header class:available>
+<section class={["status", { idle: updates.notice.idle && !updates.switchLabel && !updates.busy, problem: updates.notice.error }]} aria-label="Update status" aria-live="polite" aria-busy={updates.busy || updates.loading}>
+  <header class={{ available }}>
     <h3>{updates.notice.title}</h3>
     {#if available && updates.canDownload}
       <button class="button small primary update-cta" disabled={updates.loading} onclick={() => updates.download()}>Download Update</button>
@@ -28,11 +28,11 @@
       }}></progress>
     <!-- Preserve the themed fill and its reduced-motion behavior across WebViews. -->
     <div class="track" aria-hidden="true">
-      <span class="fill" class:busy={progress.percent === null} style:width="{progress.percent ?? 30}%"></span>
+      <span class={["fill", { busy: progress.percent === null }]} style:width="{progress.percent ?? 30}%"></span>
     </div>
   {/if}
   {#if updates.available || updates.notice.error || updates.switchLabel}
-    <div class="footer" class:compact={available && !updates.switchLabel}>
+    <div class={["footer", { compact: available && !updates.switchLabel }]}>
       {#if updates.available?.notes?.trim()}
         {const release = $derived(updates.available)}
         <details open={expanded}>

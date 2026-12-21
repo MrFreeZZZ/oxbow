@@ -98,7 +98,7 @@
     {#if prevLayerUrl && fading}
       <img class="bg-layer prev" src={prevLayerUrl} alt="" style:object-position={background.position} />
     {/if}
-    <img class="bg-layer current" class:animate={fading} src={layerUrl} alt="" style:object-position={background.position} />
+    <img class={["bg-layer current", { animate: fading }]} src={layerUrl} alt="" style:object-position={background.position} />
   </div>
 {/if}
 

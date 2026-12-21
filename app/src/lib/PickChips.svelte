@@ -94,7 +94,7 @@
 
 <span class="chips">
   {#each chosen as c (c.key)}
-    <span class="chip" class:person={people}>
+    <span class={["chip", { person: people }]}>
       {#if people}
         <span class="avatar" style:background={person(c.key)}>{(c.label[0] ?? "?").toUpperCase()}</span>
       {:else if c.color}
@@ -124,7 +124,7 @@
       {#if open && found.length}
         <span class="list" id={listId} role="listbox" aria-label={label}>
           {#each found as f, i (f.key)}
-            <button class="option" class:on={i === at} role="option" aria-selected={i === at} onmousedown={(e) => e.preventDefault()} onclick={() => pick(f)} onmouseenter={() => (at = i)}>
+            <button class={["option", { on: i === at }]} role="option" aria-selected={i === at} onmousedown={(e) => e.preventDefault()} onclick={() => pick(f)} onmouseenter={() => (at = i)}>
               {#if people}
                 <span class="avatar" style:background={person(f.key)}>{(f.label[0] ?? "?").toUpperCase()}</span>
               {:else if f.color}

@@ -91,7 +91,7 @@
     {#if entry.kind === "file"}
       {@render row(entry.file)}
     {:else}
-      <div class="folder-row diff-list-row diff-list-file" class:checkable={!!onSelect}>
+      <div class={["folder-row diff-list-row diff-list-file", { checkable: !!onSelect }]}>
         {@render controls?.(entry)}
         <button type="button" class="folder-name tree-folder-label diff-list-row-control"
           data-file-focus={entry.key}

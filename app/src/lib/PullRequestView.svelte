@@ -763,7 +763,7 @@
 {#snippet restackList(lines: RestackLine[])}
   {#each lines as line, i (line.step)}
     {const look = $derived(line.state === "done" ? ["ok", ...toneOf("ok")] : line.state === "now" ? ["next", tint(0, "label"), plate(0)] : line.state === "next" ? ["dot", ...toneOf("grey")] : ["warn", ...toneOf("warn")])}
-    <span class="step" class:waiting={line.state === "next"}>
+    <span class={["step", { waiting: line.state === "next" }]}>
       {@render dot(look[0], look[1], look[2])}
       <span class="step-text">
         <span>{i + 1}. {line.text}</span>
@@ -780,7 +780,7 @@
 {#snippet toggle(on: boolean, label: string, sub: string, disabled: boolean, flip: () => void)}
   <button class="switch-row" role="switch" aria-checked={on} {disabled} onclick={flip}>
     <span class="switch-text"><span>{label}</span><span class="sub">{sub}</span></span>
-    <span class="switch" class:on><span class="knob"></span></span>
+    <span class={["switch", { on }]}><span class="knob"></span></span>
   </button>
 {/snippet}
 
@@ -793,7 +793,7 @@
         <span>{stackNames.indexOf(branch) + 1} of {stackNames.length}</span>
       </div>
     {/if}
-    <div class="strip" class:hidden={!stackNames.length} bind:clientWidth={stripWidth}>
+    <div class={["strip", { hidden: !stackNames.length }]} bind:clientWidth={stripWidth}>
       {#each arrows as a (a.name)}
         {const on = $derived(a.name === branch)}
         {const c = $derived(colorOf(a.name))}
@@ -857,11 +857,11 @@
         </div>
       </div>
       <div class="tabs" role="tablist" aria-label="Pull request">
-        <button role="tab" class="tab" class:on={tab === "conversation"} aria-selected={tab === "conversation"} onclick={() => (tab = "conversation")}
+        <button role="tab" class={["tab", { on: tab === "conversation" }]} aria-selected={tab === "conversation"} onclick={() => (tab = "conversation")}
           style:--on-bg={tint(colorOf(pr.head))} style:--on-fg={plate(colorOf(pr.head))}>Conversation</button>
-        <button role="tab" class="tab" class:on={tab === "commits"} aria-selected={tab === "commits"} onclick={() => (tab = "commits")}
+        <button role="tab" class={["tab", { on: tab === "commits" }]} aria-selected={tab === "commits"} onclick={() => (tab = "commits")}
           style:--on-bg={tint(colorOf(pr.head))} style:--on-fg={plate(colorOf(pr.head))}>Commits {pr.commits.length}</button>
-        <button role="tab" class="tab" class:on={tab === "files"} aria-selected={tab === "files"} onclick={() => (tab = "files")}
+        <button role="tab" class={["tab", { on: tab === "files" }]} aria-selected={tab === "files"} onclick={() => (tab = "files")}
           style:--on-bg={tint(colorOf(pr.head))} style:--on-fg={plate(colorOf(pr.head))}>Files {pr.changedFiles}</button>
         {#if error}<span class="load-error">{error}</span>{/if}
         {#if rewrite || worktreeLabel || (tab === "files" && review)}<span class="grow"></span>{/if}
@@ -910,7 +910,7 @@
                     <span class="stack-title">Stack · kept up to date by Oxbow</span>
                     {#each body.stack as row}
                       {const mine = $derived(row.includes("← this one"))}
-                      <span class="stack-line" class:mine>{row}</span>
+                      <span class={["stack-line", { mine }]}>{row}</span>
                     {/each}
                   </div>
                 {/if}
@@ -961,7 +961,7 @@
                       <div class="code numbered-window">
                         <div class="code-head"><span class="muted">{file.dir}</span><b>{file.name}</b></div>
                         {#each e.hunk as line, j (j)}
-                          <div class="code-line" class:mark={line.mark}><span class="ln code-line-number">{line.number ?? ""}</span><span class="src">{line.text}</span></div>
+                          <div class={["code-line", { mark: line.mark }]}><span class="ln code-line-number">{line.number ?? ""}</span><span class="src">{line.text}</span></div>
                         {/each}
                       </div>
                     {/if}
@@ -1001,7 +1001,7 @@
           <span class="form-label">{lab ? "Target" : "Base"}</span>
           <span class="chips">
             {#each draft.bases as b (b)}
-              <button class="chip" class:on={form.base === b} style:box-shadow={form.base === b ? "inset 0 0 0 1px var(--target-border)" : undefined} style:background={form.base === b ? tint(colorOf(b), "label") : undefined} style:color={form.base === b ? plate(colorOf(b)) : undefined} onclick={() => draft.pickBase(b)}>{b}</button>
+              <button class={["chip", { on: form.base === b }]} style:box-shadow={form.base === b ? "inset 0 0 0 1px var(--target-border)" : undefined} style:background={form.base === b ? tint(colorOf(b), "label") : undefined} style:color={form.base === b ? plate(colorOf(b)) : undefined} onclick={() => draft.pickBase(b)}>{b}</button>
             {/each}
             {#if below && form.base === below}<span class="note">Picked from the stack: {branch} is built on {below}</span>{/if}
           </span>
@@ -1011,9 +1011,9 @@
             <span class="form-label">Template</span>
             <span class="chips">
               {#each labFacts.templates as t (t.name)}
-                <button class="chip" class:on={form.template === t.name} onclick={() => draft.pickTemplate(t.name)}>{t.name}</button>
+                <button class={["chip", { on: form.template === t.name }]} onclick={() => draft.pickTemplate(t.name)}>{t.name}</button>
               {/each}
-              <button class="chip" class:on={!form.template} onclick={() => draft.pickTemplate(null)}>None</button>
+              <button class={["chip", { on: !form.template }]} onclick={() => draft.pickTemplate(null)}>None</button>
               <span class="note">From .gitlab/merge_request_templates on {trunk}</span>
             </span>
           </div>
@@ -1103,7 +1103,7 @@
     {/if}
   </section>
 
-  <aside class="box" aria-label="Merge" class:hidden={!!pr && tab === "files"}>
+  <aside class={["box", { hidden: !!pr && tab === "files" }]} aria-label="Merge">
     {#if pr && pr.state === "open" && tab !== "files" && review && reviewable && !mine && (review.count > 0 || (!!signedIn && pr.requested.includes(signedIn)))}
       {const what = $derived(countWords(review.draft?.comments.length ?? 0, review.draft?.replies.length ?? 0))}
       <div class="next yours">
@@ -1125,7 +1125,7 @@
     {#if pr && pr.state === "open"}
       {#if next}
         {const ready = $derived(next.kind === "merge")}
-        <div class="next" class:ready>
+        <div class={["next", { ready }]}>
           <span class="next-label">{ready ? "Ready to merge" : "Next step"}</span>
           <span class="next-title">{next.title}</span>
           <span class="next-text">{next.text}{pr.autoMerge && !ready ? ` ${w.name} merges it on its own once it is ready.` : ""}</span>
@@ -1202,7 +1202,7 @@
         <span class="grow muted">Merge method</span>
         <span class="segmented" role="radiogroup" aria-label="Merge method">
           {#each methods as m (m.id)}
-            <button role="radio" aria-checked={chosen === m.id} class:on={chosen === m.id} data-tooltip={m.tip} onclick={() => (method = m.id)}>{m.label}</button>
+            <button role="radio" aria-checked={chosen === m.id} class={{ on: chosen === m.id }} data-tooltip={m.tip} onclick={() => (method = m.id)}>{m.label}</button>
           {/each}
         </span>
       </div>

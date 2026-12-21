@@ -193,7 +193,7 @@
   </FileListRow>
 {/snippet}
 
-<div class="body" class:stacked bind:clientWidth={width}>
+<div class={["body", { stacked }]} bind:clientWidth={width}>
   <div class="files" style:width={stacked ? undefined : `${filesWidth(width)}px`}>
     <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
     <div class="standalone-files expanded-capsule active" aria-label="Changed files" data-comparison-files data-steps

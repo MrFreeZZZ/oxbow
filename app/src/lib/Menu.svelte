@@ -324,7 +324,7 @@
     }}
   ></div>
 {/if}
-<div class="menu" class:keyed class:submenu={onBack} class:anchored={anchored && !onBack} role="menu" aria-label={label} bind:this={box}
+<div class={["menu", { keyed, submenu: onBack, anchored: anchored && !onBack }]} role="menu" aria-label={label} bind:this={box}
   style:left={onBack ? `${x}px` : undefined} style:top={onBack ? `${y}px` : undefined}
   style:max-height={belowAnchor ? `calc(100vh - ${y + 8}px)` : undefined} onscroll={() => (sub = null)}>
   {#each entries as entry, i (entry.kind === "sub" ? entry.id ?? i : i)}
@@ -341,7 +341,7 @@
       <div class="swatches" role="group" aria-label={entry.label}>
         {#each entry.choices as choice (choice)}
           <button type="button" role="menuitemradio" aria-checked={choice.checked} aria-label={choice.label}
-            data-tooltip={choice.label} tabindex={choice.checked ? 0 : -1} class="swatch" class:clear={"clear" in choice}
+            data-tooltip={choice.label} tabindex={choice.checked ? 0 : -1} class={["swatch", { clear: "clear" in choice }]}
             style:--swatch={"color" in choice ? choice.color : undefined}
             onmouseenter={() => (sub = null)} onclick={() => entry.keepOpen ? choice.run() : choose(choice.run)}>
             {#if "clear" in choice}
@@ -368,7 +368,7 @@
         role="menuitem"
         aria-haspopup="menu"
         aria-expanded={sub?.key === (entry.id ?? i)}
-        class:open={sub?.key === (entry.id ?? i)}
+        class={{ open: sub?.key === (entry.id ?? i) }}
         data-sub={i}
         onmouseenter={(e) => openSub(i, e.currentTarget)}
         onclick={(e) => openSub(i, e.currentTarget, true)}
@@ -380,16 +380,14 @@
     {:else if !entry.hidden}
       {const run = $derived(entry.run)}
       {const drop = $derived(entry.remove)}
-      <div class="row" class:removable={drop}>
+      <div class={["row", { removable: drop }]}>
         <button
           data-tooltip={entry.tooltip ?? entry.detail}
           role={entry.checked === undefined ? "menuitem" : entry.keepOpen ? "menuitemcheckbox" : "menuitemradio"}
           aria-checked={entry.checked}
           tabindex={anchored ? -1 : undefined}
           data-index={i}
-          class:danger={entry.danger}
-          class:two={entry.detail}
-          class:off={entry.off}
+          class={{ danger: entry.danger, two: entry.detail, off: entry.off }}
           aria-disabled={entry.off}
           onmouseenter={() => {
             sub = null;
@@ -413,12 +411,12 @@
           {#if entry.detail}
             <span class="lines">
               <span>{entry.label}</span>
-              <span class="detail" class:warn={entry.warn}>{entry.detail}</span>
+              <span class={["detail", { warn: entry.warn }]}>{entry.detail}</span>
             </span>
           {:else}
             <span>{entry.label}</span>
           {/if}
-          {#if entry.keys}<span class="keys" class:accent={entry.accentKeys}>{entry.keys}</span>{/if}
+          {#if entry.keys}<span class={["keys", { accent: entry.accentKeys }]}>{entry.keys}</span>{/if}
           {#if entry.checked}
             <span class="icon"><LucideIcon name="check" size={15} color={entry.iconTone ? "var(--" + entry.iconTone + ")" : undefined} /></span>
           {/if}
@@ -441,7 +439,7 @@
     <div class="menu submenu plain" role="menu" aria-label={subEntry.label} bind:this={subBox} style:left="{subLeft}px" style:top="{subTop}px">
       {#each subEntry.entries as entry (entry.id ?? entry.label)}
         {#if entry.separatorBefore}<div class="sep"></div>{/if}
-        <button role="menuitem" class:danger={entry.danger} class:two={entry.detail} class:off={entry.off} aria-disabled={entry.off} onclick={() => !entry.off && choose(entry.run)}>
+        <button role="menuitem" class={{ danger: entry.danger, two: entry.detail, off: entry.off }} aria-disabled={entry.off} onclick={() => !entry.off && choose(entry.run)}>
           {#if entry.icon}<span class="icon"><LucideIcon name={entry.icon} size={15} /></span>{/if}
           {#if entry.detail}
             <span class="lines">

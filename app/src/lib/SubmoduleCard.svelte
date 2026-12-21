@@ -85,7 +85,7 @@
 
   {#if move.commits.length}
     {#if listLabel}<p class="label">{listLabel}</p>{/if}
-    <div class="commits" class:dropped={move.moved === "back"}>
+    <div class={["commits", { dropped: move.moved === "back" }]}>
       {#each move.commits as c (c.id)}
         <div class="commit">
           <span class="dot"></span>

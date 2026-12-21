@@ -18,10 +18,10 @@
   const lightIcon = $derived(folderOpen === undefined ? theme?.materialFileIcon(path, true) : theme?.materialFolderIcon(path, folderOpen, true));
 </script>
 
-<span class="history-icon" class:history-file-icon={!folder} class:history-folder-icon={folder} data-folder-icon={folder ? icon : undefined} aria-hidden="true">
+<span class={["history-icon", { "history-file-icon": !folder, "history-folder-icon": folder }]} data-folder-icon={folder ? icon : undefined} aria-hidden="true">
   {#if icons && theme && icon && lightIcon}
     {const assets = $derived(icons[1])}
-    <img src={assets.default[theme.materialIconSource(icon)]} class:dark={icon !== lightIcon} alt="" draggable="false" />
+    <img src={assets.default[theme.materialIconSource(icon)]} class={{ dark: icon !== lightIcon }} alt="" draggable="false" />
     {#if icon !== lightIcon}
       <img src={assets.default[theme.materialIconSource(lightIcon)]} class="light" alt="" draggable="false" />
     {/if}

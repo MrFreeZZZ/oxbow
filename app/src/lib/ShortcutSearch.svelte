@@ -18,7 +18,7 @@
 </script>
 
 <div class="key-tools">
-  <label class="key-search search-control" class:recording={keySearch.record}>
+  <label class={["key-search search-control", { recording: keySearch.record }]}>
     <LucideIcon name="search" size={13} />
     {#if keySearch.record}
       <input bind:this={keyField} aria-label="Press keys to find their command" placeholder="Press keys to find their command" value={keySearch.stroke ? keys(keySearch.stroke) : ""} onkeydown={searchKey} readonly />
@@ -28,8 +28,7 @@
     {#if keySearch.query || keySearch.stroke}<button type="button" class="clear" onclick={() => { keySearch.query = ""; keySearch.stroke = null; }} aria-label="Clear the filter" data-tooltip="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
   </label>
   <button
-    class="button pill"
-    class:on={keySearch.record}
+    class={["button pill", { on: keySearch.record }]}
     aria-pressed={keySearch.record}
     data-tooltip="Find a command by pressing its keys"
     onclick={() => {
@@ -41,7 +40,7 @@
   >
     <LucideIcon name="keyboard" size={14} color="var(--icon)" />Record Keys
   </button>
-  <button class="button pill" class:on={keySearch.changedOnly} aria-pressed={keySearch.changedOnly} onclick={() => (keySearch.changedOnly = !keySearch.changedOnly)} data-tooltip="Only the commands you gave your own keys">Changed</button>
+  <button class={["button pill", { on: keySearch.changedOnly }]} aria-pressed={keySearch.changedOnly} onclick={() => (keySearch.changedOnly = !keySearch.changedOnly)} data-tooltip="Only the commands you gave your own keys">Changed</button>
   <span class="spacer"></span>
   <button class="button pill" disabled={!anyChanged()} onclick={() => void confirm.run(resetAllRequest())} data-tooltip={anyChanged() ? "Every command back to the keys it came with, as in VS Code" : "Every command has the keys it came with"}>
     <LucideIcon name="rotate-ccw" size={14} color="var(--icon)" />Reset All

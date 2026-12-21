@@ -160,17 +160,17 @@
     <span class="hint">narrow it with Author, Branches or Date</span>
   {/if}
   {#if mode !== "author" && mode !== "sha"}
-    <button class="pill" class:set={!!search.author} onclick={authorMenu} aria-haspopup="menu">
+    <button class={["pill", { set: !!search.author }]} onclick={authorMenu} aria-haspopup="menu">
       Author: <b>{search.author ?? "Anyone"}</b>
       <LucideIcon name="chevron-down" size={11} />
     </button>
   {/if}
   {#if mode !== "sha"}
-    <button class="pill" class:set={!!search.branch} onclick={branchMenu} aria-haspopup="menu">
+    <button class={["pill", { set: !!search.branch }]} onclick={branchMenu} aria-haspopup="menu">
       Branches: <b>{search.branch ?? "All"}</b>
       <LucideIcon name="chevron-down" size={11} />
     </button>
-    <button class="pill" class:set={search.since !== "any"} onclick={dateMenu} aria-haspopup="menu">
+    <button class={["pill", { set: search.since !== "any" }]} onclick={dateMenu} aria-haspopup="menu">
       Date: <b>{SINCE.find((s) => s.since === search.since)?.label}</b>
       <LucideIcon name="chevron-down" size={11} />
     </button>
@@ -180,7 +180,7 @@
     <button class="term" onclick={copyCommand} data-tooltip="Copy the command" aria-label="Copy {result.command}">
       <span class="prompt">$</span>
       <span class="words">
-        {#each words as w, i (i)}<span class:bold={w.bold} style:color={w.color}>{w.text}</span>{" "}{/each}
+        {#each words as w, i (i)}<span class={{ bold: w.bold }} style:color={w.color}>{w.text}</span>{" "}{/each}
       </span>
       {#if copied}
         <LucideIcon name="check" size={13} color="var(--term-dim)" />
@@ -190,8 +190,8 @@
     </button>
   {/if}
   <div class="segmented" role="radiogroup" aria-label="Show matches">
-    <button role="radio" aria-checked={!search.only} class:on={!search.only} onclick={() => (search.only = false)}>In Graph</button>
-    <button role="radio" aria-checked={search.only} class:on={search.only} onclick={() => (search.only = true)}>Only Matches</button>
+    <button role="radio" aria-checked={!search.only} class={{ on: !search.only }} onclick={() => (search.only = false)}>In Graph</button>
+    <button role="radio" aria-checked={search.only} class={{ on: search.only }} onclick={() => (search.only = true)}>Only Matches</button>
   </div>
 </div>
 

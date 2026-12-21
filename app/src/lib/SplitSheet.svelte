@@ -130,7 +130,7 @@
     {const all = $derived(hunk.lines.filter((l) => l.kind !== "context").length)}
     <div class="hunk">
       <span class="header">{hunk.header}</span>
-      <span class="state" class:on={n > 0}>{n === 0 ? "Stays in the commit" : n === all ? "Goes into the new commit" : `${n} of ${all} lines go`}</span>
+      <span class={["state", { on: n > 0 }]}>{n === 0 ? "Stays in the commit" : n === all ? "Goes into the new commit" : `${n} of ${all} lines go`}</span>
       <button class="button mini text" onclick={() => (picks = toggleHunk(picks, d, hunk))}>{n === all ? "Leave Hunk" : "Pick Hunk"}</button>
     </div>
   {/if}

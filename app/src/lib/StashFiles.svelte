@@ -157,7 +157,7 @@
     </FileListRow>
   {:else}
     <div class="pickrow diff-list-row diff-list-file">
-      <button class="name diff-list-row-control tree-folder-label" class:heading={entry.kind === "untracked"}
+      <button class={["name diff-list-row-control tree-folder-label", { heading: entry.kind === "untracked" }]}
         data-file-focus={entry.key} data-tooltip={entry.kind === "folder" ? entry.path : entry.name} aria-expanded={entry.open}
         onclick={(event) => { event.currentTarget.focus({ preventScroll: true }); activate(entry, false); }}
         onkeydown={(event) => rowKey(event, entry)}
@@ -166,9 +166,9 @@
         {#if entry.kind === "folder"}
           <FileTreeFolderIcon path={entry.path} open={entry.open} />
         {:else}
-          <svg class="triangle" class:open={entry.open} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M5.75 4.5v7L10.25 8Z" /></svg>
+          <svg class={["triangle", { open: entry.open }]} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M5.75 4.5v7L10.25 8Z" /></svg>
         {/if}
-        <strong class:group={entry.kind === "untracked"} style:color={entry.kind === "untracked" ? plate(item.color) : undefined}>{entry.name}</strong>
+        <strong class={{ group: entry.kind === "untracked" }} style:color={entry.kind === "untracked" ? plate(item.color) : undefined}>{entry.name}</strong>
         <span class="count">{entry.files.length}</span>
       </button>
       {@render checkbox(entry.files, entry.kind === "folder" ? entry.path : entry.name)}
@@ -190,7 +190,7 @@
       noMatches={!all.length} total={data.tracked.length + data.untracked.length} filter={query}
       color={item.color} onFilterCleared={revealSelection} onFilter={(next) => { filteredFolders = new Set(); onFilter(id, next); }}>
       {#snippet tools()}{@render checkbox(all, filtering ? "all matching files" : "all files")}{/snippet}
-      <div class="rows" class:file-tree={listView.tree} style:--file-deletion-width={fileDeletionWidth(all)}>
+      <div class={["rows", { "file-tree": listView.tree }]} style:--file-deletion-width={fileDeletionWidth(all)}>
         {#if rows.length}
           <HistoryFileRows {rows} {view}>
             {#snippet row(entry)}

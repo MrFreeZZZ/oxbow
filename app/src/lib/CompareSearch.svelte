@@ -213,11 +213,11 @@
 
 <svelte:window onblur={onClose} />
 
-{#snippet mark(text: string)}{#each parts(text, words) as part, i (i)}<span class:hit={part.hit}>{part.text}</span>{/each}{/snippet}
+{#snippet mark(text: string)}{#each parts(text, words) as part, i (i)}<span class={{ hit: part.hit }}>{part.text}</span>{/each}{/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="catcher" onclick={onClose} oncontextmenu={event => { event.preventDefault(); onClose(); }}></div>
-<div class="pop" class:above bind:this={popup} use:popoverEscape={onClose}
+<div class={["pop", { above }]} bind:this={popup} use:popoverEscape={onClose}
   role="dialog" aria-modal="true" aria-label={field?.label ?? "Compare with"}>
   {#if !field}
     <div class="context"><LucideIcon name="git-compare-arrows" size={16} /><strong>Compare with</strong><span class="sha">{shortId(otherId)}</span><span class="clip">{summary}</span></div>
@@ -240,12 +240,11 @@
           {#if before}<div aria-hidden="true" style:height={before + "px"}></div>{/if}
           {const row = $derived(item.row)}
           {const i = $derived(indices.get(item.value) ?? -1)}
-          <button role="option" aria-selected={current === item} aria-current={field?.value === item.value ? "true" : undefined}
-            class:on={current === item} disabled={item.disabled}
-            id={i >= 0 ? listId + "-" + i : undefined} tabindex="-1" class="item" class:commit={!!row}
+          <button role="option" aria-selected={current === item} aria-current={field?.value === item.value ? "true" : undefined} disabled={item.disabled}
+            id={i >= 0 ? listId + "-" + i : undefined} tabindex="-1" class={["item", { on: current === item, commit: !!row }]}
             data-tooltip={row ? row.summary + " · " + row.authorEmail + " · " + new Date(row.time * 1000).toLocaleString() : item.title}
             onmousemove={() => { if (i >= 0) { active = item.value; submitSha = false; } }} onmousedown={e => e.preventDefault()} onclick={() => onPick(item.value, item.row?.summary)}>
-            <span class="icon" class:tag={item.icon === "tag"} style:color={item.icon === "git-branch" ? lane(0) : undefined}><LucideIcon name={item.icon} size={16} /></span>
+            <span class={["icon", { tag: item.icon === "tag" }]} style:color={item.icon === "git-branch" ? lane(0) : undefined}><LucideIcon name={item.icon} size={16} /></span>
             <span class="text">
               <span class="clip">{@render mark(item.title)}</span>
               {#if row}
