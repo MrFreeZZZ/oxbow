@@ -225,7 +225,7 @@
 
 {#snippet hunkBar(d: FileDiff, hunk: Hunk, side: Side, ready: boolean)}
   {#if !whole && d.file.status !== "untracked" && d.file.status !== "conflicted"}
-    {@const progress = ready ? hunkFeedback(d.file.path, hunk, side) : null}
+    {const progress = $derived(ready ? hunkFeedback(d.file.path, hunk, side) : null)}
     <div class="hunk" class:hunk-pending={!!progress}>
       {#if ready}{@render hunkActions(d, hunk, side, progress)}{/if}
     </div>
@@ -233,8 +233,8 @@
 {/snippet}
 
 {#snippet hunkActions(d: FileDiff, hunk: Hunk, side: Side, progress: string | null)}
-    {@const n = sel?.hunk === hunk ? sel.lines.length : 0}
-    {@const lineWord = n === 1 ? "Line" : "Lines"}
+    {const n = $derived(sel?.hunk === hunk ? sel.lines.length : 0)}
+    {const lineWord = $derived(n === 1 ? "Line" : "Lines")}
       <span class="header">{hunk.header}</span>
       <span class="announcement" role="status">{progress ?? ""}</span>
       {#if n}
@@ -253,7 +253,7 @@
         {/if}
       {:else}
         {#if side === "unstaged" && hunkChip}
-          {@const chip = hunkChip(d, hunk)}
+          {const chip = $derived(hunkChip(d, hunk))}
           <button class="state chip" class:listed={chip.listed} disabled={blocked} onclick={(e) => onHunkChip?.(e, d, hunk)} aria-haspopup="menu" data-tooltip="Move this change to another changelist">
             {chip.label}<LucideIcon name="chevron-down" size={10} />
           </button>
@@ -274,11 +274,11 @@
 
 <!-- The whole file's actions on its header bar. -->
 {#snippet unstagedFile(d: FileDiff)}
-  {@const progress = fileFeedback(d.file.path, "unstaged")}
+  {const progress = $derived(fileFeedback(d.file.path, "unstaged"))}
   {#if d.submodule}
     <!-- A submodule's own files are committed in it; here only the commit it is at can be staged. -->
     {#if d.file.submodule?.moved}
-      {@const move = d.submodule}
+      {const move = $derived(d.submodule)}
       {#if move.old}<button class="button mini text" disabled={blocked} onclick={() => act(updateFolderRequest(move))} data-tooltip="Check out the commit recorded here again">Update to {move.old.slice(0, 7)}</button>{/if}
       <button class="button mini quiet" disabled={blocked} onclick={() => stage([d.file])} data-tooltip="Record the commit it is at in the next commit">{progress ?? "Stage"}</button>
     {:else}
@@ -287,9 +287,9 @@
   {:else if d.file.status === "conflicted"}
     {#if onResolve}<button class="button mini resolve-conflicts" onclick={onResolve}>Resolve Conflicts…</button>{/if}
   {:else}
-    {@const rest = stagedByPath.has(d.file.path)}
-    {@const label = rest ? "Stage the Rest" : "Stage"}
-    {@const keys = shortcut("stageFile")}
+    {const rest = $derived(stagedByPath.has(d.file.path))}
+    {const label = $derived(rest ? "Stage the Rest" : "Stage")}
+    {const keys = $derived(shortcut("stageFile"))}
     <!-- A file staged in part has Discard the Rest in the Stage menu: Discard beside Stage the Rest would read as the whole file. -->
     {#if !rest || diffsOf?.kind !== "file"}
       <button class="button mini text" disabled={blocked} onclick={() => discard([d.file])} data-tooltip={d.file.status === "untracked" ? "Delete this new file" : rest ? "Throw away the edits not staged; the staged part stays" : "Throw away the edits in this file"}>Discard</button>
@@ -319,9 +319,9 @@
     <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
   </div>
 {:else if !embedded && shown && shown.kind !== "file"}
-  {@const label = shown.kind === "files" ? "Selected files" : listTitle ? listTitle : shown.side === "staged" ? "Staged" : shown.untracked ? "Untracked files" : "Unstaged changes"}
-  {@const help = shown.side === "staged" ? "Only staged changes go into the commit" : listTitle ? "A changelist: its changes stay out of the commit until staged, or committed on their own with Commit…" : shown.untracked ? "New files git does not track yet stay out of the commit until staged" : "They stay out of the commit until staged"}
-  {@const groupExpanded = diffView?.hasExpanded() ?? false}
+  {const label = $derived(shown.kind === "files" ? "Selected files" : listTitle ? listTitle : shown.side === "staged" ? "Staged" : shown.untracked ? "Untracked files" : "Unstaged changes")}
+  {const help = $derived(shown.side === "staged" ? "Only staged changes go into the commit" : listTitle ? "A changelist: its changes stay out of the commit until staged, or committed on their own with Commit…" : shown.untracked ? "New files git does not track yet stay out of the commit until staged" : "They stay out of the commit until staged")}
+  {const groupExpanded = $derived(diffView?.hasExpanded() ?? false)}
   <div class="dhead group-head diff-toolbar">
     <div class="group-title">
       <DiffSectionHeading
@@ -388,7 +388,7 @@
       {/if}
     </div>
   {:else if diffsOf}
-    {@const side = diffsOf.side}
+    {const side = $derived(diffsOf.side)}
     <DiffView
       {fullWidthOneSided}
       bind:this={diffView}

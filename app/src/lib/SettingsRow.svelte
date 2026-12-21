@@ -82,7 +82,7 @@
     />
   {/if}
   {#if row.file}
-    {@const file = row.file()}
+    {const file = $derived(row.file())}
     <span class="file" class:missing={file.missing} aria-hidden="true">
       <LucideIcon name={file.missing ? "plus" : "file-text"} size={14} />
     </span>
@@ -120,7 +120,7 @@
       {/each}
     </span>
   {:else if control?.type === "popup"}
-    {@const options = withCurrent(control.options(), control.get())}
+    {const options = $derived(withCurrent(control.options(), control.get()))}
     <span class="popup" class:off>
       <select
         aria-label={text(row.label)}
@@ -147,7 +147,7 @@
       <LucideIcon name="chevrons-up-down" size={12} color="var(--text2)" />
     </span>
   {:else if control?.type === "menu"}
-    {@const value = control.value()}
+    {const value = $derived(control.value())}
     <span class="popup menu-popup" class:off>
       <button type="button" aria-label={`${text(row.label)}: ${value}`} aria-haspopup={control.dialog ? "dialog" : "menu"} aria-expanded={control.dialog ? undefined : popupOpen} disabled={off}
         onclick={(event) => {

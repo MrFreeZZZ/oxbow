@@ -111,8 +111,8 @@
         {#if problem}<button class="button small icon-only" aria-label="Copy error" onclick={()=>copy(problem!.text)}><Icon name="copy" size={14}/></button>{/if}
       </div>
       {#if problem?.path && problem.line}
-        {@const path = problem.path}
-        {@const line = problem.line}
+        {const path = $derived(problem.path)}
+        {const line = $derived(problem.line)}
         <button class="error-path" onclick={()=>openSource(path,line,run.sha)}><code>{path}:{line}</code></button>
       {/if}
       {#if problem}<span>{problem.text.split("\n").slice(-1)[0]}</span>{/if}

@@ -45,7 +45,7 @@
       {@render metadata?.()}
       {#if change}
         {#if counts}<FileBadge file={change} showRename={false} trimZero={fileListDefaults.trimZero} />{/if}
-        {@const badge = changeBadge[change.status]}
+        {const badge = $derived(changeBadge[change.status])}
         <span class="diff-list-badge {badge.tone}" data-tooltip={badge.title}>{badge.text}</span>
       {/if}
     </span>

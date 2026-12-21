@@ -130,10 +130,10 @@
 </script>
 
 {#snippet checkbox(files: FileChange[], name: string)}
-  {@const eligible = selectablePaths(files)}
-  {@const n = eligible.reduce((total, path) => total + Number(item.checked.has(path)), 0)}
-  {@const on = n > 0 && n === eligible.length}
-  {@const label = `${on ? "Deselect" : "Select"} ${name} for Apply, Export or Remove`}
+  {const eligible = $derived(selectablePaths(files))}
+  {const n = $derived(eligible.reduce((total, path) => total + Number(item.checked.has(path)), 0))}
+  {const on = $derived(n > 0 && n === eligible.length)}
+  {const label = $derived(`${on ? "Deselect" : "Select"} ${name} for Apply, Export or Remove`)}
   <ChangesCheckbox {on} some={n > 0 && !on} {label} disabled={!eligible.length} placement="heading"
     title={!eligible.length && files.length ? "Submodules can’t be selected for stash file actions." : withKeys(label, combo("tickFile"))}
     onclick={(event) => { keysTo(event, "[data-file-focus], input"); pick(files); }} />
@@ -141,7 +141,7 @@
 
 {#snippet entryRow(entry: StashFileRow)}
   {#if entry.kind === "file"}
-    {@const file = entry.file}
+    {const file = $derived(entry.file)}
     {#snippet warningName()}
       <span class="warning" role="img" aria-label={warning} data-tooltip={warning}><LucideIcon name="triangle-alert" size={fileListDefaults.icon} /></span>
       <PathName path={file.path} nameFirst folders={!listView.tree && fileListDefaults.folders} />

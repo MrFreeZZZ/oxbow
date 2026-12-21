@@ -208,7 +208,7 @@
   {/if}
   {#key selectionKey}
     {#each groups as group (group.status)}
-      {@const title = changeBadge[group.status].title}
+      {const title = $derived(changeBadge[group.status].title)}
       <div class="diff-section">
         {#if groups.length > 1}
           <div class="section-head" role="group" aria-label={title + " changes"} tabindex="-1" bind:this={heads[group.status]}>

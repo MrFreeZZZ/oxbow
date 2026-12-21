@@ -82,9 +82,9 @@
 <div class="runs" aria-label="Run history">
   <div class="scroll thin-scroll" bind:this={list} onscroll={() => ci.scrollTop = list.scrollTop}>
     {#each ci.visible as run, i (run.key.id)}
-      {@const selected = run.key.id === ci.selected?.key.id}
-      {@const duration = ciDuration(run, now)}
-      {@const groups = lab ? stages(ci.stagesFor(run)?.jobs ?? []) : []}
+      {const selected = $derived(run.key.id === ci.selected?.key.id)}
+      {const duration = $derived(ciDuration(run, now))}
+      {const groups = $derived(lab ? stages(ci.stagesFor(run)?.jobs ?? []) : [])}
       <div class="run" class:picked={!compact && selected} use:watch={run}>
         <button class="run-hit" aria-label={run.title + " · " + statusPresentation(run.status).ariaLabel} aria-current={selected ? "true" : "false"}
           data-tooltip={run.title + " · " + duration} onclick={() => ci.selectRun(run.key)} onkeydown={e => navigate(e,i)}></button>
@@ -93,7 +93,7 @@
             <Status status={run.status} raw={run.rawStatus}/>
             <strong class="truncate">{run.title}</strong>
             {#if !["passed","canceled","skipped"].includes(run.status)}
-              {@const state = statusPresentation(run.status, run.rawStatus)}
+              {const state = $derived(statusPresentation(run.status, run.rawStatus))}
               <span class="state" style:color={"var(--"+state.token+")"}>{state.label}</span>
             {/if}
             {#if duration !== "—"}<span class="duration">{duration}</span>{/if}

@@ -127,7 +127,7 @@
 {/snippet}
 
 {#snippet head(p: SeriesPair)}
-  {@const [bg, fg] = tone[p.kind]()}
+  {const [bg, fg] = $derived(tone[p.kind]())}
   <div class="pair-head">
     <div class="versions">
       {@render version_("Before", p.old)}
@@ -177,7 +177,7 @@
     {#if series}
       <div class="tally">
         {#each tally(series) as t (t.kind)}
-          {@const [bg, fg] = tone[t.kind]()}
+          {const [bg, fg] = $derived(tone[t.kind]())}
           <span class="capsule-label" style:background={bg} style:color={fg}>{t.text}</span>
         {/each}
       </div>
@@ -201,8 +201,8 @@
       <section class="list" aria-label="Commits, before and after" tabindex="0" onkeydown={onKey} bind:this={list}>
         <div class="list-head"><span>Newest first</span><span>{series.oldCount} before · {series.newCount} after</span></div>
         {#each series.pairs as p, i (i)}
-          {@const [bg, fg] = tone[p.kind]()}
-          {@const c = p.new ?? p.old!}
+          {const [bg, fg] = $derived(tone[p.kind]())}
+          {const c = $derived(p.new ?? p.old!)}
           <button class="pair" class:on={picked === i} class:gone={p.kind === "dropped"} style:background={picked === i ? tint(color) : undefined} onclick={() => pick(i)}>
             <span class="tile" style:background={bg} style:color={fg}><LucideIcon name={ICONS[p.kind]} size={13} /></span>
             <span class="lines">
@@ -233,7 +233,7 @@
       </section>
       <aside class="panel" aria-label="The pair">
         {#if pair}
-          {@const commit = pair.kind === "changed" ? (side === "old" ? pair.old : side === "new" ? pair.new : null) : (pair.new ?? pair.old)}
+          {const commit = $derived(pair.kind === "changed" ? (side === "old" ? pair.old : side === "new" ? pair.new : null) : (pair.new ?? pair.old))}
           {#if commit}
             {#snippet banner()}{@render head(pair!)}{/snippet}
             <div class="holder">

@@ -49,7 +49,7 @@
   {#snippet children(close)}
     <div class="heading">{text ? `Search “${text}” in` : "Search in"}</div>
     {#each modes as m (m.id)}
-      {@const n = matches[m.id].length}
+      {const n = $derived(matches[m.id].length)}
       <button class="mode" class:on={area === m.id} role="menuitemradio" aria-checked={area === m.id}
         onclick={() => { area = m.id; changed(); close(); }}>
         <Icon name={m.icon} size={15} color="var(--icon)" />

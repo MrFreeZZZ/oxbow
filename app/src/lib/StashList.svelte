@@ -298,14 +298,14 @@
 <div class="stash-list" role="tree" tabindex="-1" aria-label="Stashes, newest first" bind:this={viewport}
   bind:clientHeight={height} bind:clientWidth={width} onscroll={() => schedule(false)} onkeydown={navigation}>
   {#each rows as item, index (item.key)}
-    {@const s = item.stash}
-    {@const key = item.key}
-    {@const open = expanded.has(key)}
-    {@const metadata = item.files}
-    {@const summary = stashSummary(metadata, words)}
-    {@const filesId = `${listId}-stash-files-${index}`}
-    {@const branch = s.branch ? (item.gone ? `${s.branch} was deleted` : `Stashed on ${s.branch}`) : "Stashed on a detached HEAD"}
-    {@const time = relativeTime(s.time)}
+    {const s = $derived(item.stash)}
+    {const key = $derived(item.key)}
+    {const open = $derived(expanded.has(key))}
+    {const metadata = $derived(item.files)}
+    {const summary = $derived(stashSummary(metadata, words))}
+    {const filesId = $derived(`${listId}-stash-files-${index}`)}
+    {const branch = $derived(s.branch ? (item.gone ? `${s.branch} was deleted` : `Stashed on ${s.branch}`) : "Stashed on a detached HEAD")}
+    {const time = $derived(relativeTime(s.time))}
     <div data-stash={key} class:expanded-capsule={open} class:active={open && picked === key}
       style:--cap-lane={lane(item.color)} style:--stash-selection={tint(item.color, "head")}
       data-sha={s.id} use:observe>

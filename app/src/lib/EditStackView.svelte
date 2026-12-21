@@ -761,7 +761,7 @@
     <button class="button" onclick={onClose}>Back to History</button>
   </div>
 {:else if stack}
-  {@const trunkColor = colorOf(stack.trunk)}
+  {const trunkColor = $derived(colorOf(stack.trunk))}
   <div class="editor">
     <div class="strip">
       <LucideIcon name="layers" size={16} color={lane(colorOf(stack.top))} />
@@ -795,8 +795,8 @@
         </div>
         <div class="list" role="list" aria-label="Rebase plan" onpointermove={moveDrag} onpointerup={endDrag} onpointercancel={endDrag}>
           {#each draft.items as item, index (itemKey(item))}
-            {@const color = colorOf(owners[index])}
-            {@const first = index === 0}
+            {const color = $derived(colorOf(owners[index]))}
+            {const first = $derived(index === 0)}
             <div
               class="item"
               class:branch-item={item.kind === "branch"}
@@ -809,7 +809,7 @@
             >
               <span class="line" style:top={first ? "50%" : "0"} style:background={lane(color)}></span>
               {#if item.kind === "branch"}
-                {@const movable = item.name !== stack.top}
+                {const movable = $derived(item.name !== stack.top)}
                 <span class="branch-dot" style:border-color={lane(colorOf(item.name))}></span>
                 <button class="grip" class:hidden={!movable} aria-label="Drag {item.name}" data-tooltip={movable ? "Drag to move the branch line" : undefined} onpointerdown={(e) => startDrag(e, index)}>
                   <LucideIcon name="grip-vertical" size={14} />
@@ -819,13 +819,13 @@
                   <span class="dim small-text">{branchSub(item.name, index)}</span>
                 </span>
               {:else}
-                {@const c = byId.get(item.id)!}
-                {@const a = actOf(item.id)}
-                {@const folded = isFold(item.id)}
-                {@const on = selected === item.id}
-                {@const note = noteOf(item.id)}
-                {@const fix = fixing && fixable(item.id)}
-                {@const hint = fix ? messageNote(subjectOf(item.id)) : null}
+                {const c = $derived(byId.get(item.id)!)}
+                {const a = $derived(actOf(item.id))}
+                {const folded = $derived(isFold(item.id))}
+                {const on = $derived(selected === item.id)}
+                {const note = $derived(noteOf(item.id))}
+                {const fix = $derived(fixing && fixable(item.id))}
+                {const hint = $derived(fix ? messageNote(subjectOf(item.id)) : null)}
                 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
                 <div class="row" class:on style:background={on ? tint(color) : undefined} class:tall={!!note || !!hint} onclick={() => (selected = item.id)}>
                   <button class="grip" aria-label="Drag {c.summary}" data-tooltip="Drag to move, or ⌥↑ ⌥↓" onpointerdown={(e) => startDrag(e, index)}>
@@ -924,7 +924,7 @@
         <div class="arrows" bind:clientWidth={stripWidth}>
           {#if stripWidth > 0}
             {#each strip as s (s.name)}
-              {@const color = colorOf(s.name)}
+              {const color = $derived(colorOf(s.name))}
               <svg class="shape" aria-hidden="true" width={stripWidth} height={STRIP_HEIGHT} viewBox="0 0 {stripWidth} {STRIP_HEIGHT}">
                 <path d={s.path} style:fill={s.moves ? tint(color, "bar") : "var(--field)"} style:stroke={s.moves ? `color-mix(in srgb, ${lane(color)} 40%, transparent)` : "transparent"} />
               </svg>
@@ -939,7 +939,7 @@
           <div class="branches" role="list" aria-label="Branches afterwards">
             <div class="section-title"><span>Branches</span><span class="dim">{branchSummary}</span></div>
             {#each branchRows as r (r.name)}
-              {@const color = colorOf(r.name)}
+              {const color = $derived(colorOf(r.name))}
               <div class="branch-row" role="listitem">
                 <span class="branch-line">
                   <span class="cap" style:background={tint(color, "label")} style:color={plate(color)}>{r.name}</span>
@@ -1012,9 +1012,9 @@
 {/if}
 
 {#if splitting && stack}
-  {@const id = splitting}
-  {@const made = draft.splits?.[id]}
-  {@const c = stack.commits.find((x) => x.id === id)}
+  {const id = $derived(splitting)}
+  {const made = $derived(draft.splits?.[id])}
+  {const c = $derived(stack.commits.find((x) => x.id === id))}
   {#if c}
     <SplitSheet
       commit={{ id, summary: c.summary }}

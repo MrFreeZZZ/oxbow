@@ -378,8 +378,8 @@
         <LucideIcon name="chevron-right" size={12} color="var(--menu-text2)" />
       </button>
     {:else if !entry.hidden}
-      {@const run = entry.run}
-      {@const drop = entry.remove}
+      {const run = $derived(entry.run)}
+      {const drop = $derived(entry.remove)}
       <div class="row" class:removable={drop}>
         <button
           data-tooltip={entry.tooltip ?? entry.detail}

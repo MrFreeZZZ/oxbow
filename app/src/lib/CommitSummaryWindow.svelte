@@ -151,7 +151,7 @@
 }} />
 
 {#snippet leaf(file: SummaryFile, label: string)}
-  {@const pick = () => selected = { label, path: file.path }}
+  {const pick = $derived(() => selected = { label, path: file.path })}
   <FileListRow fileKey={historyFileKey(label, file.path)} target={file} data-path={file.path}
     selected={selected?.label === label && selected.path === file.path}
     onclick={event => { event.currentTarget.focus({ preventScroll: true }); pick(); }}
@@ -161,7 +161,7 @@
       {#if file.counts}
         <FileLineCounts add={file.counts.additions} del={file.counts.deletions} trimZero={fileListDefaults.trimZero} />
       {/if}
-      {@const badge = changeBadge[file.status]}
+      {const badge = $derived(changeBadge[file.status])}
       <span class="diff-list-badge {badge.tone}" data-tooltip={badge.title}>{badge.text}</span>
     {/snippet}
   </FileListRow>

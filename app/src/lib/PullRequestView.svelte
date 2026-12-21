@@ -762,7 +762,7 @@
 
 {#snippet restackList(lines: RestackLine[])}
   {#each lines as line, i (line.step)}
-    {@const look = line.state === "done" ? ["ok", ...toneOf("ok")] : line.state === "now" ? ["next", tint(0, "label"), plate(0)] : line.state === "next" ? ["dot", ...toneOf("grey")] : ["warn", ...toneOf("warn")]}
+    {const look = $derived(line.state === "done" ? ["ok", ...toneOf("ok")] : line.state === "now" ? ["next", tint(0, "label"), plate(0)] : line.state === "next" ? ["dot", ...toneOf("grey")] : ["warn", ...toneOf("warn")])}
     <span class="step" class:waiting={line.state === "next"}>
       {@render dot(look[0], look[1], look[2])}
       <span class="step-text">
@@ -795,8 +795,8 @@
     {/if}
     <div class="strip" class:hidden={!stackNames.length} bind:clientWidth={stripWidth}>
       {#each arrows as a (a.name)}
-        {@const on = a.name === branch}
-        {@const c = colorOf(a.name)}
+        {const on = $derived(a.name === branch)}
+        {const c = $derived(colorOf(a.name))}
         <svg class="shape" aria-hidden="true" width={stripWidth} height={HEIGHT} viewBox="0 0 {stripWidth} {HEIGHT}">
           <path d={a.path} style:fill={on ? tint(c) : "var(--field)"} style:stroke={on ? `color-mix(in srgb, ${lane(c)} 40%, transparent)` : "transparent"} />
         </svg>
@@ -840,7 +840,7 @@
           <span class="number">{w.mark}{pr.number}</span>
           {@render ciLink?.(pr.number, pr.headSha)}
           {#if status.label}
-            {@const [bg, fg] = toneOf(status.tone)}
+            {const [bg, fg] = $derived(toneOf(status.tone))}
             <span class="status" style:background={bg} style:color={fg}>{status.label}</span>
           {/if}
           {#if pr.state !== "merged" && (pr.settings.canPush || mine)}
@@ -909,7 +909,7 @@
                   <div class="stack-box">
                     <span class="stack-title">Stack · kept up to date by Oxbow</span>
                     {#each body.stack as row}
-                      {@const mine = row.includes("← this one")}
+                      {const mine = $derived(row.includes("← this one"))}
                       <span class="stack-line" class:mine>{row}</span>
                     {/each}
                   </div>
@@ -918,14 +918,14 @@
             </div>
             {#each pr.timeline as e, i (entryKey(e, i))}
               {#if e.kind === "event"}
-                {@const [bg, fg] = e.tone ? toneOf(e.tone === "bad" ? "bad" : "ok") : ["var(--field)", "var(--text2)"]}
+                {const [bg, fg] = $derived(e.tone ? toneOf(e.tone === "bad" ? "bad" : "ok") : ["var(--field)", "var(--text2)"])}
                 <div class="event">
                   {@render dot(e.icon, bg, fg)}
                   <span class="ellipsis"><span class="who">{e.actor}</span> {e.text}</span>
                   <span class="when">· {relativeTime(e.time)}</span>
                 </div>
               {:else if e.kind === "comment" || e.kind === "review"}
-                {@const words = e.kind === "review" ? REVIEW_WORDS[e.state] : { action: "commented", badge: null, tone: "grey" }}
+                {const words = $derived(e.kind === "review" ? REVIEW_WORDS[e.state] : { action: "commented", badge: null, tone: "grey" })}
                 <div class="card-row">
                   {@render avatar(e.author.login, e.author.avatarUrl, 30)}
                   <div class="card">
@@ -933,7 +933,7 @@
                       <span class="who">{e.author.login}</span><span class="ellipsis">{words.action}</span><span class="when">· {relativeTime(e.time)}</span>
                       <span class="grow"></span>
                       {#if words.badge}
-                        {@const [bg, fg] = toneOf(words.tone)}
+                        {const [bg, fg] = $derived(toneOf(words.tone))}
                         <span class="badge" style:background={bg} style:color={fg}>{words.badge}</span>
                       {/if}
                     </div>
@@ -941,8 +941,8 @@
                   </div>
                 </div>
               {:else if e.kind === "thread"}
-                {@const first = e.comments[0]}
-                {@const file = splitPath(e.path)}
+                {const first = $derived(e.comments[0])}
+                {const file = $derived(splitPath(e.path))}
                 <div class="card-row">
                   {@render avatar(first.author.login, first.author.avatarUrl, 30)}
                   <div class="card">
@@ -953,7 +953,7 @@
                         <button class="button mini text" onclick={() => review?.resolve(e)} data-tooltip={e.resolved ? "Open the thread again" : `Fold the thread away on ${w.name}`}>{e.resolved ? "Unresolve" : "Resolve"}</button>
                       {/if}
                       {#if e.resolved !== null || e.outdated}
-                        {@const [bg, fg] = toneOf(e.resolved ? "grey" : e.outdated ? "grey" : "warn")}
+                        {const [bg, fg] = $derived(toneOf(e.resolved ? "grey" : e.outdated ? "grey" : "warn"))}
                         <span class="badge" style:background={bg} style:color={fg}>{e.resolved ? "Resolved" : e.outdated ? "Outdated" : "Open"}</span>
                       {/if}
                     </div>
@@ -1078,7 +1078,7 @@
               onRemove={() => form && (form.assignee = null)}
             />
             {#if !form.assignee && labFacts?.me}
-              {@const self = labFacts.me}
+              {const self = $derived(labFacts.me)}
               <button class="button review-action side" onclick={() => form && ((form.known = { ...form.known, [self.username]: self.id }), (form.assignee = self.username))}>Assign to Me</button>
             {/if}
           </div>
@@ -1105,7 +1105,7 @@
 
   <aside class="box" aria-label="Merge" class:hidden={!!pr && tab === "files"}>
     {#if pr && pr.state === "open" && tab !== "files" && review && reviewable && !mine && (review.count > 0 || (!!signedIn && pr.requested.includes(signedIn)))}
-      {@const what = countWords(review.draft?.comments.length ?? 0, review.draft?.replies.length ?? 0)}
+      {const what = $derived(countWords(review.draft?.comments.length ?? 0, review.draft?.replies.length ?? 0))}
       <div class="next yours">
         <span class="next-label">Your review</span>
         <span class="next-title">{what ? "Finish it" : "Review it"}</span>
@@ -1124,7 +1124,7 @@
     {/if}
     {#if pr && pr.state === "open"}
       {#if next}
-        {@const ready = next.kind === "merge"}
+        {const ready = $derived(next.kind === "merge")}
         <div class="next" class:ready>
           <span class="next-label">{ready ? "Ready to merge" : "Next step"}</span>
           <span class="next-title">{next.title}</span>
@@ -1149,7 +1149,7 @@
         <div class="group">
           <div class="group-head"><span class="grow">{lab ? "Pipeline" : "Checks"}</span><span class="tone-{checksSummary.tone}">{checksSummary.text}</span></div>
           {#each pr.checks as ck, i (`${ck.name}\0${i}`)}
-            {@const [bg, fg] = toneOf(ck.state === "ok" ? "ok" : ck.state === "fail" ? "bad" : ck.state === "run" || ck.state === "warn" ? "warn" : "grey")}
+            {const [bg, fg] = $derived(toneOf(ck.state === "ok" ? "ok" : ck.state === "fail" ? "bad" : ck.state === "run" || ck.state === "warn" ? "warn" : "grey"))}
             <button class="check" onclick={() => openCheck(ck)} disabled={!opens(ck)} data-tooltip={opens(ck) ? `Open on ${w.name}` : ck.name}>
               {@render dot(ck.state, bg, fg)}
               <span class="ellipsis grow">{ck.name}{#if ck.detail}<span class="muted">{` · ${ck.detail}`}</span>{/if}</span>
@@ -1161,7 +1161,7 @@
       <div class="group">
         <div class="group-head"><span class="grow">Reviews</span><span>{reviewSummary}</span></div>
         {#each reviewers as r (r.login)}
-          {@const [bg, fg] = toneOf(r.tone)}
+          {const [bg, fg] = $derived(toneOf(r.tone))}
           <div class="reviewer">
             {@render avatar(r.login, r.avatar, 20)}
             <span class="ellipsis grow">{r.login}</span>
@@ -1191,7 +1191,7 @@
         {/if}
       </div>
       {#if baseLine}
-        {@const [bg, fg] = baseLine.tone === "stack" ? [tint(colorOf(pr.head)), plate(colorOf(pr.head))] : toneOf(baseLine.tone)}
+        {const [bg, fg] = $derived(baseLine.tone === "stack" ? [tint(colorOf(pr.head)), plate(colorOf(pr.head))] : toneOf(baseLine.tone))}
         <div class="base-line" style:background={bg}>
           <LucideIcon name={baseLine.tone === "ok" ? "check" : baseLine.tone === "stack" ? "layers" : "triangle-alert"} size={14} color={fg} />
           <span class="grow">{baseLine.text}</span>
@@ -1228,7 +1228,7 @@
         {#if canMerge}Merges on {w.name}, then updates your local {pr.base}.{:else if pr.autoMerge}{w.name} merges it once it is ready.{:else if checking}{w.name} is still checking it.{:else}Merging waits for the steps above.{/if}
       </span>
     {:else if pr && pr.state === "merged"}
-      {@const kept = history.refs.some((r) => r.kind === "local" && r.name === pr!.head)}
+      {const kept = $derived(history.refs.some((r) => r.kind === "local" && r.name === pr!.head))}
       <div class="merged">
         <span class="merged-icon"><LucideIcon name="check" size={14} /></span>
         <span class="merged-text">
@@ -1237,7 +1237,7 @@
         </span>
       </div>
       {#if saved && saved.restack.merged === pr.number && savedLines}
-        {@const top = saved.restack.branches[0] ?? pr.head}
+        {const top = $derived(saved.restack.branches[0] ?? pr.head)}
         <div class="restack" style:border-color="color-mix(in srgb, {lane(colorOf(top))} 40%, transparent)" style:background={tint(colorOf(top))}>
           <span class="restack-title">Finish the restack</span>
           <span class="muted small-text">
@@ -1250,19 +1250,19 @@
           </div>
         </div>
       {:else if restack && !restackSkipped}
-        {@const built = restack.stack.branches.filter((b) => b.name !== pr!.head).map((b) => b.name)}
+        {const built = $derived(restack.stack.branches.filter((b) => b.name !== pr!.head).map((b) => b.name))}
         <div class="restack" style:border-color="color-mix(in srgb, {lane(colorOf(restack.stack.top))} 40%, transparent)" style:background={tint(colorOf(restack.stack.top))}>
           <span class="restack-title">Restack the rest of the stack?</span>
           <span class="muted small-text">
             {built.join(" and ")} {built.length > 1 ? "were" : "was"} built on {pr.head}, which is in {pr.base} now{restack.drop.length && pr.commits.length > 1 && pr.mergeCommit ? " as new commits" : ""}.
           </span>
           {#if restack.problem}
-            {@const [bg, fg] = toneOf("warn")}
+            {const [bg, fg] = $derived(toneOf("warn"))}
             <span class="step">{@render dot("dot", bg, fg)}<span>{restack.problem}</span></span>
           {/if}
           {#each restackSteps as step, i (i)}
-            {@const warn = i === restackSteps.length - 1 && !!restack.preview.conflict}
-            {@const [bg, fg] = toneOf(warn ? "warn" : "ok")}
+            {const warn = $derived(i === restackSteps.length - 1 && !!restack.preview.conflict)}
+            {const [bg, fg] = $derived(toneOf(warn ? "warn" : "ok"))}
             <span class="step">{@render dot(warn ? "dot" : "ok", bg, fg)}<span>{step}</span></span>
           {/each}
           <div class="buttons">

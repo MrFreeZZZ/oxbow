@@ -941,7 +941,7 @@
   <!-- The native scrollbar clips the sticky rows. Continue their backgrounds under its transparent track. -->
   <div class="day-gutter" style:left="{width}px" aria-hidden="true">
     {#each visibleDays as { key, start, end } (key)}
-      {@const top = Math.min(Math.max(start, scrollTop), end - HISTORY_DAY_HEIGHT)}
+      {const top = $derived(Math.min(Math.max(start, scrollTop), end - HISTORY_DAY_HEIGHT))}
       <div style:top="{top - scrollTop}px"></div>
     {/each}
   </div>
@@ -973,8 +973,8 @@
         </div>
       {/each}
       {#each openRows as { row, index } (row.id)}
-        {@const capTop = rowTop(index) + 1}
-        {@const capHeight = Math.max(ROW - 2, ROW / 2 + blockHeight(row.id) - 1)}
+        {const capTop = $derived(rowTop(index) + 1)}
+        {const capHeight = $derived(Math.max(ROW - 2, ROW / 2 + blockHeight(row.id) - 1))}
         <div
           class="expanded-capsule"
           class:active={row.id === pickedCommit}
@@ -991,13 +991,13 @@
         <LucideIcon name="file" symbolId={fileIcon} />
         <LucideIcon name="file-diff" symbolId={openChangesIcon} />
         {#each visible as { row, index } (row.id)}
-          {@const count = compact || row.worktree?.unknown ? undefined : row.worktree?.files ?? fileCounts.get(row.id)}
-          {@const description = count === undefined ? undefined : count === 1 ? "1 changed file" : `${count} changed files`}
-          {@const picked = row.id === pickedCommit}
-          {@const expanded = isExpanded(row.id)}
-          {@const pill = pills.get(row.id)}
-          {@const note = row.worktree ? null : foundNote(row)}
-          {@const fit = fitLabels(row, pill, note)}
+          {const count = $derived(compact || row.worktree?.unknown ? undefined : row.worktree?.files ?? fileCounts.get(row.id))}
+          {const description = $derived(count === undefined ? undefined : count === 1 ? "1 changed file" : `${count} changed files`)}
+          {const picked = $derived(row.id === pickedCommit)}
+          {const expanded = $derived(isExpanded(row.id))}
+          {const pill = $derived(pills.get(row.id))}
+          {const note = $derived(row.worktree ? null : foundNote(row))}
+          {const fit = $derived(fitLabels(row, pill, note))}
           <div
             class="row"
             class:compact
@@ -1056,7 +1056,7 @@
               {/if}
               {#each fit.shown as label (label.kind + label.name)}
                 {#if label.kind === "tag"}
-                  {@const iconOnly = fit.icons?.has(label)}
+                  {const iconOnly = $derived(fit.icons?.has(label))}
                   <span class="pill tag" class:icon-only={iconOnly} class:auto-tag={isAutoTag(label.name)}
                     aria-label={iconOnly ? label.name : undefined} style:flex-shrink={!iconOnly && label === fit.last ? 1 : 0}
                     class:local={history.localTags.includes(label.name)} data-tooltip={history.localTags.includes(label.name) ? `${label.name} — Not on ${history.defaultRemote} yet` : label.name}>
@@ -1073,8 +1073,8 @@
                 {:else if label.kind === "head"}
                   <span class="pill head" style:color={plate(label.color)} style:--pill-lane={lane(label.color)}><span class="pill-text">HEAD</span></span>
                 {:else}
-                  {@const remote = label.kind === "remote" ? label.name : label.pairedRemote}
-                  {@const foldRemote = label === fit.foldedPair}
+                  {const remote = $derived(label.kind === "remote" ? label.name : label.pairedRemote)}
+                  {const foldRemote = $derived(label === fit.foldedPair)}
                   <span class="branch-group" class:paired={!!label.pairedRemote} style:flex-shrink={remote && !foldRemote ? 0 : label === fit.last ? 1 : 0}
                     style:color={plate(label.color)} style:--pill-lane={lane(label.color)}>
                     {#if label.kind === "local"}
@@ -1162,9 +1162,9 @@
 
       {#if files}
         {#each openRows as { row, index } (row.id)}
-          {@const top = rowTop(index) + ROW}
-          {@const gap = ROW / 2}
-          {@const inset = dayInset(index)}
+          {const top = $derived(rowTop(index) + ROW)}
+          {const gap = $derived(ROW / 2)}
+          {const inset = $derived(dayInset(index))}
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions (handles keys bubbling from file row buttons) -->
           <div
             id={`${rowId}-files-${row.id}`}
@@ -1217,9 +1217,9 @@
 
       {#each visible as { row, index } (row.id)}
         {#if isExpanded(row.id)}
-          {@const activeTop = selected === row.id && selectedFileBand?.id === row.id ? ROW / 2 + selectedFileBand.top : null}
-          {@const activeEnd = activeTop === null ? null : activeTop + (selectedFileBand?.height ?? HISTORY_FILE_ROW)}
-          {@const geometry = fileGeometry(index, row)}
+          {const activeTop = $derived(selected === row.id && selectedFileBand?.id === row.id ? ROW / 2 + selectedFileBand.top : null)}
+          {const activeEnd = $derived(activeTop === null ? null : activeTop + (selectedFileBand?.height ?? HISTORY_FILE_ROW))}
+          {const geometry = $derived(fileGeometry(index, row))}
           <span class="file-graph-ticks" hidden={!fileListDefaults.rail} class:faded={!!found && !only} aria-hidden="true"
             style:left={`${geometry.guideLeft + geometry.guideWidth / 2}px`}
             style:top={`${y(index)}px`} style:width={`${geometry.guideWidth * diameter / 8}px`} style:height={`${blockHeight(row.id)}px`}
@@ -1243,7 +1243,7 @@
           <mask id={maskId} maskUnits="userSpaceOnUse" y={graphTop} height={graphHeight}>
             <rect y={graphTop} width="100%" height={graphHeight} fill="white" />
             {#each visible as { row, index } (row.id)}
-              {@const d = dotSpec(row, index)}
+              {const d = $derived(dotSpec(row, index))}
               {#if d.maskR > 0}
                 <circle cx={d.cx} cy={d.cy} r={d.maskR} fill="black" />
               {/if}
@@ -1254,8 +1254,8 @@
           </mask>
           {#each visible as { row, index } (row.id)}
             {#if isExpanded(row.id)}
-              {@const d = dotSpec(row, index)}
-              {@const lowerY = outgoingY(index)}
+              {const d = $derived(dotSpec(row, index))}
+              {const lowerY = $derived(outgoingY(index))}
               <clipPath id={`${rowId}-up-${index}`}>
                 <rect x={d.cx - 20} y={d.cy - 20} width="40" height="20" />
               </clipPath>
@@ -1302,10 +1302,10 @@
 
         <!-- Commit nodes in SVG (split upper/lower halves when expanded; zero opaque patches on Photo BG). -->
         {#each visible as { row, index } (row.id)}
-          {@const d = dotSpec(row, index)}
-          {@const nodeOpacity = faded(row) ? 0.35 : 1}
+          {const d = $derived(dotSpec(row, index))}
+          {const nodeOpacity = $derived(faded(row) ? 0.35 : 1)}
           {#if isExpanded(row.id)}
-            {@const lowerY = outgoingY(index)}
+            {const lowerY = $derived(outgoingY(index))}
             <g clip-path={`url(#${rowId}-up-${index})`} opacity={nodeOpacity}>
               {#if d.ring}
                 <circle cx={d.cx} cy={d.cy} r={d.ringR} fill="none" stroke={d.color} stroke-width="1.5" />

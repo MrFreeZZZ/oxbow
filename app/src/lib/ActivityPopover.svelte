@@ -90,7 +90,7 @@
     </div>
     <div class="list">
       {#if activity.running}
-        {@const item = activity.running}
+        {const item = $derived(activity.running)}
         <div class="row live">
           <span class="tile"><span class="spin"><LucideIcon name={actionIconNames.fetch} size={15} /></span></span>
           <span class="words">
@@ -123,9 +123,9 @@
       {/each}
       {#if activity.recent.length}<div class="section">Done</div>{/if}
       {#each activity.recent as item (item.id)}
-        {@const open = item.state === "failed" && !item.fixed && !item.pauseInactive && (item.pausedRemote || activity.problem?.id === item.id)}
-        {@const commands = item.commands ?? []}
-        {@const shown = unfolded.has(item.id) ? commands : commands.slice(0, FEW)}
+        {const open = $derived(item.state === "failed" && !item.fixed && !item.pauseInactive && (item.pausedRemote || activity.problem?.id === item.id))}
+        {const commands = $derived(item.commands ?? [])}
+        {const shown = $derived(unfolded.has(item.id) ? commands : commands.slice(0, FEW))}
         <div class="row" class:live={open}>
           <span class="tile" class:warn={open}><LucideIcon name={iconOf(item)} size={15} /></span>
           <span class="words">

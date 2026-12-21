@@ -126,8 +126,8 @@
 
 {#snippet hunkBar(d: FileDiff, hunk: Hunk)}
   {#if byLine(d)}
-    {@const n = pickedInHunk(picks, d, hunk).length}
-    {@const all = hunk.lines.filter((l) => l.kind !== "context").length}
+    {const n = $derived(pickedInHunk(picks, d, hunk).length)}
+    {const all = $derived(hunk.lines.filter((l) => l.kind !== "context").length)}
     <div class="hunk">
       <span class="header">{hunk.header}</span>
       <span class="state" class:on={n > 0}>{n === 0 ? "Stays in the commit" : n === all ? "Goes into the new commit" : `${n} of ${all} lines go`}</span>

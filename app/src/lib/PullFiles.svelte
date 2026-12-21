@@ -410,7 +410,7 @@
 </script>
 
 {#snippet lineNotes(diff: FileDiff, line: DiffLine)}
-  {@const key = keyOf(diff.file.path, line)}
+  {const key = $derived(keyOf(diff.file.path, line))}
   {#each threads.get(key) ?? [] as t (t.id)}
     <ReviewThread thread={t} {session} {me} />
   {/each}
@@ -434,7 +434,7 @@
 {/snippet}
 
 {#snippet movedNotes(diff: FileDiff)}
-  {@const list = since ? [] : moved(diff.file.path)}
+  {const list = $derived(since ? [] : moved(diff.file.path))}
   {#if list.length}
     <div class="moved">
       <span class="moved-head">On {shortId(draftCommit ?? "")}, the version you read: the file changed since</span>
@@ -446,8 +446,8 @@
 {/snippet}
 
 {#snippet fileActions(diff: FileDiff)}
-  {@const path = diff.file.path}
-  {@const on = session.viewed.has(path)}
+  {const path = $derived(diff.file.path)}
+  {const on = $derived(session.viewed.has(path))}
   <button
     class="viewed"
     role="checkbox"

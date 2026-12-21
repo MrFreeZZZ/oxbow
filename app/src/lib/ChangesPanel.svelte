@@ -1577,8 +1577,8 @@
 </script>
 
 {#snippet fileRow(file: FileChange, group: List | "conflicted")}
-  {@const other = group === "staged" ? unstagedByPath.get(file.path) : unstagedList(group) ? stagedByPath.get(file.path) : undefined}
-  {@const share = unstagedList(group) ? shareOf(lists, file.path, idOf(group)) : null}
+  {const other = $derived(group === "staged" ? unstagedByPath.get(file.path) : unstagedList(group) ? stagedByPath.get(file.path) : undefined)}
+  {const share = $derived(unstagedList(group) ? shareOf(lists, file.path, idOf(group)) : null)}
   <ChangesFileRow {file} {group}
     strong={(!formOpen || !emptyCommit) && (formOpen && draft.changelist ? group === keyOf(draft.changelist) : group === "staged")} on={group !== "conflicted" && ticksOf(group).has(file.path)}
     open={isOpen(file, group)} moving={dragging?.group === group && dragging.files.includes(file)}
@@ -1597,11 +1597,11 @@
 {/snippet}
 
 {#snippet fileList(files: FileChange[], group: List | "conflicted", view: HistoryFilesViewport)}
-  {@const rows = groupTreeRows.get(group)}
+  {const rows = $derived(groupTreeRows.get(group))}
   {#snippet controls(folder: FileTreeFolder<FileChange>)}
     {#if group !== "conflicted"}
-      {@const paths = folder.files.map((file) => file.path)}
-      {@const count = paths.filter((path) => ticksOf(group).has(path)).length}
+      {const paths = $derived(folder.files.map((file) => file.path))}
+      {const count = $derived(paths.filter((path) => ticksOf(group).has(path)).length)}
       <ChangesCheckbox on={count === paths.length} some={count > 0 && count < paths.length}
         label={`Select files in ${folder.path}`} title={`Select files in ${folder.path}`}
         onclick={(event) => {
@@ -1640,7 +1640,7 @@
         {/if}
       </h1>
       {#if headId}
-        {@const id = headId}
+        {const id = $derived(headId)}
         <button type="button" class="head-link" disabled={!head} onclick={() => onSelect(id)}
           data-tooltip={head ? `${shortId(id)} ${head.summary}` : `${id} is not loaded`}>
           HEAD <span class="mono">{shortId(id)}</span>
@@ -1732,9 +1732,9 @@
             <p class="empty">{fileCount ? "No files match the filter." : "No uncommitted changes."}</p>
           {/if}
           {#each visibleSections as { key, title, group, files, read }, index (key)}
-            {@const list = idOf(group)}
-            {@const progress = groupFeedback(group)}
-            {@const sectionExpanded = sectionDiffs[key]?.hasExpanded() ?? false}
+            {const list = $derived(idOf(group))}
+            {const progress = $derived(groupFeedback(group))}
+            {const sectionExpanded = $derived(sectionDiffs[key]?.hasExpanded() ?? false)}
             <div class="diff-section" bind:this={sectionEls[key]}>
               <div class="section-head" role="group" aria-label={`${title} changes`} tabindex="-1" bind:this={sectionHeadEls[key]}>
                 <DiffSectionHeading
@@ -1857,10 +1857,10 @@
 {/if}
 
 {#if dragging}
-  {@const one = dragging.files.length === 1 ? splitPath(dragging.files[0].path) : null}
+  {const one = $derived(dragging.files.length === 1 ? splitPath(dragging.files[0].path) : null)}
   <div class="ghost" aria-hidden="true" style:left="{dragging.x + 12}px" style:top="{dragging.y - 14}px">
     {#if one}
-      {@const b = badge[dragging.files[0].status]}
+      {const b = $derived(badge[dragging.files[0].status])}
       <span class="badge {b.tone}">{b.text}</span><span class="path"><span class="dir">{one.dir}</span>{one.name}</span>
     {:else}
       <span class="path">{dragging.files.length} files</span>
@@ -1918,10 +1918,10 @@
         </div>
         {#each shownLists as g (g.list.id)}
           <!-- A changelist: some of the unstaged changes, under the name it was given. -->
-          {@const key = keyOf(g.list.id)}
-          {@const all = isAll("unstaged", false, g.list.id)}
-          {@const open = !shut[key]}
-          {@const picked = pickedFiles(key)}
+          {const key = $derived(keyOf(g.list.id))}
+          {const all = $derived(isAll("unstaged", false, g.list.id))}
+          {const open = $derived(!shut[key])}
+          {const picked = $derived(pickedFiles(key))}
           <div class="group" class:drop={canDrop(key)} class:over={dropOn === key} data-drop={key}>
             <ChangesGroupHeading group={key} files={g.shown} total={g.files.length} {color} {filtering}
             blocked={indexBlocked} feedback={groupFeedback(key)}

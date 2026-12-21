@@ -129,7 +129,7 @@
       <p class="note">{empty(query)}</p>
     {:else}
       {#each shown as row, i (row.item.id)}
-        {@const first = row.item.keys ? combo(row.item.keys) : null}
+        {const first = $derived(row.item.keys ? combo(row.item.keys) : null)}
         {#if commands && !query.trim() && recent.length && (i === 0 || row.recent !== shown[i - 1].recent)}
           <div class="heading">{row.recent ? "Recently used" : "Other commands"}</div>
         {/if}

@@ -681,8 +681,8 @@
   {/if}
 
   {#if clearing}
-    {@const onlyCount = clearing.only?.count ?? 0}
-    {@const count = clearing.repos.reduce((n, repo) => n + repo.count, 0)}
+    {const onlyCount = $derived(clearing.only?.count ?? 0)}
+    {const count = $derived(clearing.repos.reduce((n, repo) => n + repo.count, 0))}
     <div class="dim" role="presentation" onclick={dismissClear}></div>
     <div class="sheet" bind:this={sheet} role="dialog" aria-modal="true" aria-labelledby="clear-title">
       <h2 id="clear-title">Do you really want to clear the console history?</h2>

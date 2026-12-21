@@ -300,8 +300,8 @@
       </div>
       <div class="stage" bind:clientWidth={width}>
         {#each sides as side}
-          {@const old = side === before}
-          {@const label = old ? (both ? "Before" : "Deleted") : (both ? "After" : "Added")}
+          {const old = $derived(side === before)}
+          {const label = $derived(old ? (both ? "Before" : "Deleted") : (both ? "After" : "Added"))}
           <div class="pane" style:width="{labelWidth}px">
             <div class="labels" class:overlay class:tiny={frame.visibleWidth < 120}>
               {@render caption(label, side, old ? "before" : "after")}

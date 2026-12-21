@@ -150,7 +150,7 @@
       {#if mode === "blocks"}
         {#if deleted}
           {#each ["ours", "theirs"] as side}
-            {@const remove = side === deleted}
+            {const remove = $derived(side === deleted)}
             <button
               class="toolbar-control"
               aria-label={remove ? "Delete File" : "Keep File"} data-tooltip={remove ? "Delete File" : "Keep File"}

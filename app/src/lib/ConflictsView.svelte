@@ -1155,13 +1155,13 @@
       <FileListPane variant="conflicts" title="Files" {groups} color={rightColor} selected={current}
         loading={!step ? "Reading files…" : undefined} onOpen={entry => selectFile(entry.path)}>
         {#snippet metadata(entry, group)}
-          {@const path = entry.path}
-          {@const merged = mergedIn(path)}
-          {@const left = !conflicted.includes(path) ? 0 : conflictsIn(path)}
-          {@const strays = texts.get(path)?.stray ?? 0}
-          {@const note = !conflicted.includes(path) ? (group.label === "Resolved" ? "Resolved · staged" : group.label) : conflictNote(path, left, strays)}
-          {@const text = [note, !group.disabled && old.has(path) && "old draft", merged && `${merged} merged by Oxbow`].filter(Boolean).join(" · ")}
-          {@const ready = group.disabled || left === 0 && !strays}
+          {const path = $derived(entry.path)}
+          {const merged = $derived(mergedIn(path))}
+          {const left = $derived(!conflicted.includes(path) ? 0 : conflictsIn(path))}
+          {const strays = $derived(texts.get(path)?.stray ?? 0)}
+          {const note = $derived(!conflicted.includes(path) ? (group.label === "Resolved" ? "Resolved · staged" : group.label) : conflictNote(path, left, strays))}
+          {const text = $derived([note, !group.disabled && old.has(path) && "old draft", merged && `${merged} merged by Oxbow`].filter(Boolean).join(" · "))}
+          {const ready = $derived(group.disabled || left === 0 && !strays)}
           <span class="sub ellipsis" class:green={ready} class:orange={!ready} data-tooltip={text}>{text}</span>
         {/snippet}
       </FileListPane>

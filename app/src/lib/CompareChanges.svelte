@@ -234,11 +234,11 @@
   {/if}
 
   {#snippet metadata(path: string)}
-    {@const file = metadataByPath.get(path)}
+    {const file = $derived(metadataByPath.get(path))}
     {#if file?.onlyBase}
       <span class="meta mono" data-tooltip="Only {base}'s newer commits changed it">only on {base}</span>
     {:else if file?.last}
-      {@const id = file.last}
+      {const id = $derived(file.last)}
       <button class="sha mono" onclick={() => onPickCommit(id)} data-tooltip="The latest commit on {target} that changed it">{shortId(id)}</button>
     {/if}
   {/snippet}
@@ -249,7 +249,7 @@
       <LucideIcon name="copy" size={16} />
     </button>
     {#each [-1, 1] as by}
-      {@const label = by === -1 ? "Previous File" : "Next File"}
+      {const label = $derived(by === -1 ? "Previous File" : "Next File")}
       <button class="toolbar-control" data-tooltip={label} aria-label={label} disabled={!pane?.canStep(by)}
         onclick={() => pane?.stepFile(by === -1 ? -1 : 1, false)}>
         <LucideIcon name={by === -1 ? "chevron-up" : "chevron-down"} size={16} />

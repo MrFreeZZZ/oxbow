@@ -482,7 +482,7 @@
       {/snippet}
       {#snippet actions(entry)}
         {#if entry === oplog.entries[0] && steps.expanded !== entry.id}
-          {@const action = actionsFor(oplog.entries, entry, false)}
+          {const action = $derived(actionsFor(oplog.entries, entry, false))}
           <button class="button mini undo" disabled={!!action.reason} data-tooltip={action.reason ?? action.label}
             onclick={action.write}>{action.label}</button>
         {:else}
@@ -494,9 +494,9 @@
       {/snippet}
       {#snippet details(entry)}
         {#if target && target.id === entry.id}
-          {@const actions = actionsFor(oplog.entries, entry, target.after)}
-          {@const changes = steps.details === "changes"}
-          {@const live = steps.details === "now" && !!entry.before.worktree}
+          {const actions = $derived(actionsFor(oplog.entries, entry, target.after))}
+          {const changes = $derived(steps.details === "changes")}
+          {const live = $derived(steps.details === "now" && !!entry.before.worktree)}
           <div style:height={zoom ? zoom.height + "px" : undefined}>
             <div class="detail-panel" class:zoomed={!!zoom} bind:this={panel}>
               <div class="tabs">
@@ -515,7 +515,7 @@
                       </button>
                     {/each}
                   </div>
-                  {@const label = zoom ? "Exit expanded view" : "Expand changes"}
+                  {const label = $derived(zoom ? "Exit expanded view" : "Expand changes")}
                   <button class="toolbar-control" data-tooltip={label} aria-label={label} onclick={toggleZoom}>
                     <LucideIcon name={zoom ? "minimize-2" : "maximize-2"} size={16} />
                   </button>
@@ -566,7 +566,7 @@
       ]} onClose={() => { jump?.focus(); jump = undefined; }} />
     {/if}
     {#if hidden}
-      {@const point = hidden}
+      {const point = $derived(hidden)}
       <Menu anchor={point.anchor} label="Hidden Operation" entries={[
         { kind: "note", label: "Filters hide this operation." },
         { kind: "item", label: "Clear Filters and Show Operation", icon: menuIcons.history, run: () => { view.clearStepFilters(); void reveal(point.id); } },

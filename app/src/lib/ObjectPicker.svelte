@@ -134,7 +134,7 @@
   </div>
   <div class="tabs" role="tablist" aria-label="Types">
     {#each KINDS as k (k.kind)}
-      {@const n = found[k.kind].length}
+      {const n = $derived(found[k.kind].length)}
       <button role="tab" class="tab" class:on={kind === k.kind} class:none={!n} aria-selected={kind === k.kind} data-tooltip={query.trim() ? `${countOf(k.kind, n)} match` : countOf(k.kind, n)} onclick={() => ((kind = k.kind), input?.focus())}>
         <LucideIcon name={objectIconNames[k.kind]} size={16} />
         {k.title}
@@ -150,7 +150,7 @@
       </p>
     {:else}
       {#each shown as row, i (row.item.key)}
-        {@const item = row.item}
+        {const item = $derived(row.item)}
         <button class="item" class:on={i === active} data-index={i} role="option" aria-selected={i === active} onmousemove={() => (active = i)} onclick={() => go(item, actionsOf(item, history)[0])}>
           {#if item.kind === "branches"}
             <span class="dot" style:background={lane(colorOf(item.branch!))}></span>

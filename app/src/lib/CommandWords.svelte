@@ -46,7 +46,7 @@
 
 {#each parts as part, k (k)}{#if decorate && part.offset > part.gap}
   {@render decorate(text.slice(part.gap, part.offset), part.gap)}
-{/if}{#if part.look}{@const look = part.look}<button
+{/if}{#if part.look}{const look = $derived(part.look)}<button
       class="word"
       class:ref={look.kind !== "word"}
       style:color={part.color}
@@ -54,8 +54,8 @@
       aria-haspopup="dialog"
       onclick={(e) => open(e, look)}>{@render word(part.text, part.offset)}</button
     >{:else}<span style:color={part.color} class:bold={part.bold}>{@render word(part.text, part.offset)}</span>{/if}{#if !decorate}{" "}{/if}{/each}{#if decorate && parts.length}
-  {@const last = parts[parts.length - 1]}
-  {@const end = last.offset + last.text.length}
+  {const last = $derived(parts[parts.length - 1])}
+  {const end = $derived(last.offset + last.text.length)}
   {#if end < text.length}{@render decorate(text.slice(end), end)}{/if}
 {/if}
 

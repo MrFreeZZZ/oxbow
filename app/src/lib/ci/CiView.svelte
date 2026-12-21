@@ -248,7 +248,7 @@
     {/if}
   </div>
   {#if dialog}
-    {@const plan = dialog}
+    {const plan = $derived(dialog)}
     <RunActionSheet {ci} {plan} {branch} {popup} {close} openProvider={()=>openProvider(plan.run)}
       submit={(intent,decision)=>execute(plan,intent,decision)}/>
   {/if}

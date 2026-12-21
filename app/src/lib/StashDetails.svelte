@@ -271,7 +271,7 @@
     {#if status === "blocked"}Commit or stash changes to {problems.length} {problems.length === 1 ? "file" : "files"} on {here} first
     {:else}{problems.length} {problems.length === 1 ? "conflict" : "conflicts"} if applied to {here}{/if}
     {#if problems.length === 1}
-      {@const file = resolvePath(problems[0])}
+      {const file = $derived(resolvePath(problems[0]))}
       {#if file}<button class="button mini text" onclick={() => onConflict(row.key, file)}>Show file</button>
       {:else}<span>{problems[0]}</span>{/if}
     {:else}

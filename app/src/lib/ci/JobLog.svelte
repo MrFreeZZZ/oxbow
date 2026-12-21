@@ -213,7 +213,7 @@
     {#if full}<Status status={job.status} raw={job.rawStatus}/>{:else}<Icon name="square-terminal" size={15}/>{/if}
     <strong class="truncate" data-tooltip={job.name}>{full ? "#"+run.number+" · " : ""}{job.name}</strong>
     {#if full}
-      {@const state = statusPresentation(job.status,job.rawStatus)}
+      {const state = $derived(statusPresentation(job.status,job.rawStatus))}
       <span class="state" style:color={"var(--"+state.token+")"}>{state.label}</span>
     {/if}
     <div class="grow"></div>

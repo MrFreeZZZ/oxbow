@@ -177,8 +177,8 @@
 </script>
 
 {#snippet result(hit: Match)}
-  {@const selected = picked?.path === hit.path && picked.line === hit.line}
-  {@const parts = previewParts(hit.preview)}
+  {const selected = $derived(picked?.path === hit.path && picked.line === hit.line)}
+  {const parts = $derived(previewParts(hit.preview))}
   <FileListRow fileKey={hit.key} target={hit} {selected} class="result" strong
     data-result-path={hit.path} data-result-line={hit.line} data-tooltip={`${hit.path} · Line ${hit.line}`}
     onclick={event => { event.currentTarget.focus({ preventScroll: true }); onPick(hit, query, matchCase); }}

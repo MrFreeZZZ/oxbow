@@ -800,7 +800,7 @@
 <!-- A branch's name: a start it shares with others in the list gives way first, so what tells
      it apart stays in sight; the whole name is in the row's tooltip. -->
 {#snippet namePart(name: string, start: number, end: number, lead: boolean)}
-  {@const { prefix, text } = refNamePart(name, start, end)}
+  {const { prefix, text } = $derived(refNamePart(name, start, end))}
   <span class:lead class:rest={!lead} class:prefix={!text}>{#if prefix}<span class="prefix">{prefix}</span>{/if}{text}</span>
 {/snippet}
 
@@ -810,8 +810,8 @@
 
 {#snippet more(key: string, items: { ref: RefInfo }[])}
   {#if items.length > SIDEBAR_INITIAL_LIMIT}
-    {@const limit = limits[key] ?? SIDEBAR_INITIAL_LIMIT}
-    {@const next = nextSidebarLimit(limit, items.length)}
+    {const limit = $derived(limits[key] ?? SIDEBAR_INITIAL_LIMIT)}
+    {const next = $derived(nextSidebarLimit(limit, items.length))}
     <div class="more-actions">
       {#if limit < items.length}
         <button class="more" onclick={(e) => changeLimit(e, key, next, items[limit].ref.name)}>
@@ -856,7 +856,7 @@
         {#if history.stashes.length}<span class="sidebar-count">{history.stashes.length}</span>{/if}
       </button>
       {#if github.repo && history.head.branch && history.head.branch !== history.trunk}
-        {@const branch = history.head.branch}
+        {const branch = $derived(history.head.branch)}
         <button class="item" class:current={view === "pull"} onclick={() => onPullRequest(branch)} data-tooltip={headPull ? `Pull request #${headPull.number} of ${branch}` : `Open a pull request for ${branch}`}>
           <LucideIcon name="git-pull-request" />
           <span class="grow">Pull Request</span>
@@ -864,7 +864,7 @@
         </button>
       {/if}
       {#if github.mrProject && history.head.branch && history.head.branch !== history.trunk}
-        {@const branch = history.head.branch}
+        {const branch = $derived(history.head.branch)}
         <button class="item" class:current={view === "pull"} onclick={() => onPullRequest(branch, null, "gitlab")} data-tooltip={headMr ? `Merge request !${headMr.number} of ${branch}` : `Open a merge request for ${branch}`}>
           <LucideIcon name="git-pull-request" />
           <span class="grow">Merge Request</span>
@@ -872,8 +872,8 @@
         </button>
       {/if}
       {#if github.repo || github.mrProject}
-        {@const waiting = github.waiting.length}
-        {@const noun = github.repo ? "pull request" : "merge request"}
+        {const waiting = $derived(github.waiting.length)}
+        {const noun = $derived(github.repo ? "pull request" : "merge request")}
         <button class="item" class:current={view === "reviews"} onclick={() => onView("reviews")} data-tooltip={waiting ? `${waiting} ${noun}${waiting === 1 ? " asks" : "s ask"} for your review` : `Open ${noun}s, yours and others’`}>
           <LucideIcon name="message-square-text" />
           <span class="grow">Reviews</span>
@@ -881,10 +881,10 @@
         </button>
       {/if}
       {#if ci.targets.length}
-        {@const counts = badge(ci.summary, ci.failures.length)}
-        {@const stale = !!ci.error || ci.summary?.fresh === false}
-        {@const updated = ci.updatedAt === null ? ci.error : (stale ? "Stale · " : "") + "Updated " + age({ at: ci.updatedAt, phase: "ready", error: null }, Date.now())}
-        {@const failures = [`${counts.failures} latest failures in loaded history`, runListHint(ci.failures), updated].join("\n")}
+        {const counts = $derived(badge(ci.summary, ci.failures.length))}
+        {const stale = $derived(!!ci.error || ci.summary?.fresh === false)}
+        {const updated = $derived(ci.updatedAt === null ? ci.error : (stale ? "Stale · " : "") + "Updated " + age({ at: ci.updatedAt, phase: "ready", error: null }, Date.now()))}
+        {const failures = $derived([`${counts.failures} latest failures in loaded history`, runListHint(ci.failures), updated].join("\n"))}
         <div class="item ci" class:current={view === "ci"} class:stale data-tooltip={updated}>
           <button class="ci-name" onclick={() => onCi("")}>
             <LucideIcon name={ci.target?.provider === "gitlab" ? "git-graph" : "square-play"} />
@@ -926,7 +926,7 @@
       {/snippet}
       {#if detached}
         <!-- Gray, the color of what belongs to no branch. -->
-        {@const color = NO_BRANCH_COLOR}
+        {const color = $derived(NO_BRANCH_COLOR)}
         <button
           class="item"
           data-ref={detachedRef.name}
@@ -944,9 +944,9 @@
         </button>
       {/if}
       {#each shown("branches", branches) as b (b.ref.name)}
-        {@const head = b.ref.name === history.head.branch || busy?.branch === b.ref.name}
-        {@const tracking = branchTracking(history, b.ref)}
-        {@const selected = sameSidebarRef(b.ref, focused)}
+        {const head = $derived(b.ref.name === history.head.branch || busy?.branch === b.ref.name)}
+        {const tracking = $derived(branchTracking(history, b.ref))}
+        {const selected = $derived(sameSidebarRef(b.ref, focused))}
         <button
           class="item local-branch"
           data-ref={b.ref.name}
@@ -976,7 +976,7 @@
           </span>
           {#if tracking.gone}<span class="badge">gone</span>{/if}
           {#if worktreeOf(history, b.ref.name)}
-            {@const wt = worktreeOf(history, b.ref.name)!}
+            {const wt = $derived(worktreeOf(history, b.ref.name)!)}
             <LucideIcon name="folder" size={12} color={wt.missing ? "var(--orange)" : "var(--text2)"} />
           {/if}
           {#if github.openPullOf(b.ref.name) && !head}<span class="meta" data-tooltip="Pull request #{github.openPullOf(b.ref.name)?.number}">#{github.openPullOf(b.ref.name)?.number}</span>{/if}
@@ -1035,8 +1035,8 @@
           </button>
         {/if}
         {#each lfs.patterns as p (p.pattern)}
-          {@const pointers = !lfs.ready && p.missing > 0}
-          {@const files = pointers ? p.missing : p.files}
+          {const pointers = $derived(!lfs.ready && p.missing > 0)}
+          {const files = $derived(pointers ? p.missing : p.files)}
           <button
             class="item lfs"
             class:menu-open={menu?.ref === `lfs:${p.pattern}`}
@@ -1062,7 +1062,7 @@
     {/if}
 
     {#snippet readNote(part: ReadPart)}
-      {@const state = reads?.[part]}
+      {const state = $derived(reads?.[part])}
       {#if state && (state.phase === "failed" || state.phase === "stale" || (state.phase === "loading" && state.error))}
         <div class="read-note" data-tooltip={state.at === null ? errorLine(state.error) : `Couldn’t read the ${PART_NAMES[part]} again, so this is the list from ${age(state, Date.now())}: ${errorLine(state.error)}`}>
           <LucideIcon name="triangle-alert" size={13} />
@@ -1082,10 +1082,10 @@
         {/snippet}
         {@render readNote("worktrees")}
         {#each worktrees as wt (wt.path)}
-          {@const color = wt.branch ? ctx.colorOf(wt.branch) : NO_BRANCH_COLOR}
-          {@const note = worktreeNote(wt)}
-          {@const tracking = worktreeTracking(wt)}
-          {@const pull = wt.branch && github.repo ? github.pullOf(wt.branch) : null}
+          {const color = $derived(wt.branch ? ctx.colorOf(wt.branch) : NO_BRANCH_COLOR)}
+          {const note = $derived(worktreeNote(wt))}
+          {const tracking = $derived(worktreeTracking(wt))}
+          {const pull = $derived(wt.branch && github.repo ? github.pullOf(wt.branch) : null)}
           <button
             class="item two"
             class:menu-open={menu?.ref === `worktree:${wt.path}`}
@@ -1137,7 +1137,7 @@
         {/snippet}
         {@render readNote("submodules")}
         {#each submodules as sub (sub.path)}
-          {@const note = submoduleNote(sub)}
+          {const note = $derived(submoduleNote(sub))}
           <button
             class="item two"
             class:menu-open={menu?.ref === `submodule:${sub.path}`}
@@ -1162,10 +1162,10 @@
     {#if history.remotes.length}
       <SidebarSection label="Remotes" setting="oxbow.sidebar.remotesCollapsed">
         {#each history.remotes as remote (remote)}
-          {@const lists = remoteBranches.get(remote)!}
-          {@const leads = sharedLeads(lists.own.map((rb) => rb.ref.name.slice(remote.length + 1)))}
-          {@const count = lists.own.length + lists.tracked.length}
-          {@const expandedRemote = !collapsedRemotes[remote]}
+          {const lists = $derived(remoteBranches.get(remote)!)}
+          {const leads = $derived(sharedLeads(lists.own.map((rb) => rb.ref.name.slice(remote.length + 1))))}
+          {const count = $derived(lists.own.length + lists.tracked.length)}
+          {const expandedRemote = $derived(!collapsedRemotes[remote])}
           <button class="item" oncontextmenu={(e) => serverMenu(e, remote)} onclick={() => (collapsedRemotes[remote] = expandedRemote)} aria-expanded={expandedRemote} data-tooltip="{expandedRemote ? 'Hide' : 'Show'} the branches on {remote}">
             <LucideIcon name="globe" />
             <span class="grow">{remote}</span>
@@ -1174,7 +1174,7 @@
           </button>
           {#if expandedRemote}
             {#each shown(`remote:${remote}`, lists.own) as rb (rb.ref.name)}
-              {@const short = rb.ref.name.slice(remote.length + 1)}
+              {const short = $derived(rb.ref.name.slice(remote.length + 1))}
               <button
                 class="item nested"
                 data-ref={rb.ref.name}
@@ -1213,7 +1213,7 @@
           </button>
         {/snippet}
         {#each shown("tags", tags) as t (t.ref.name)}
-          {@const comparison = history.tagComparison}
+          {const comparison = $derived(history.tagComparison)}
           <button
             class="item"
             data-ref={t.ref.name}

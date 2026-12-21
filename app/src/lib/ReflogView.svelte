@@ -138,7 +138,7 @@
     {/if}
   {/snippet}
   {#snippet details(entry)}
-    {@const changes = log.details === "changes"}
+    {const changes = $derived(log.details === "changes")}
     <div class="detail-panel">
       <div class="tabs">
         <button aria-current={!changes ? "page" : undefined} onclick={() => log.details = "overview"}>Overview</button>

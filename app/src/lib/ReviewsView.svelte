@@ -135,11 +135,11 @@
 {/snippet}
 
 {#snippet row(p: PullSummary, asked: boolean)}
-  {@const v = verdict(p)}
-  {@const [bg, fg] = toneOf(v.tone)}
-  {@const ck = checks(p)}
-  {@const note = draftNote(p.number)}
-  {@const wt = worktreeLabel(p)}
+  {const v = $derived(verdict(p))}
+  {const [bg, fg] = $derived(toneOf(v.tone))}
+  {const ck = $derived(checks(p))}
+  {const note = $derived(draftNote(p.number))}
+  {const wt = $derived(worktreeLabel(p))}
   <div class="row">
     <button class="pull" onclick={() => onOpen(p, forge)} data-tooltip="Open {w.noun} {w.mark}{p.number}">
       {@render avatar(p.author.login, p.author.avatarUrl)}

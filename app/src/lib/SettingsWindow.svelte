@@ -653,7 +653,7 @@
   {#if group.title}
     <div class="group-heading">
       {#if group.setting}
-        {@const target = { id: group.key, label: group.resetLabel ?? group.title, setting: group.setting }}
+        {const target = $derived({ id: group.key, label: group.resetLabel ?? group.title, setting: group.setting })}
         <SettingGear
           label={target.label}
           changed={storedSetting(group.setting, stored)}

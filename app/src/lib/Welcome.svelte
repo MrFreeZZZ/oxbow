@@ -268,9 +268,9 @@
       <!-- svelte-ignore a11y_interactive_supports_focus -->
       <div class="list" role="listbox" aria-label="Recent repositories" aria-busy={busy} bind:this={list} onkeydown={listKey}>
         {#each shown as row (row.repository.path)}
-          {@const r = row.repository}
-          {@const s = row.summary}
-          {@const state = status(row)}
+          {const r = $derived(row.repository)}
+          {const s = $derived(row.summary)}
+          {const state = $derived(status(row))}
           <button class="row" class:on={selected?.repository.path === r.path} class:missing={r.missing}
             role="option" aria-selected={selected?.repository.path === r.path} data-path={r.path} disabled={loading}
             tabindex={selected?.repository.path === r.path ? 0 : -1} onclick={() => (selectedPath = r.path)}
@@ -314,8 +314,8 @@
   </section>
 {#if !gone}    <aside aria-label="Selected repository">
       {#if selected}
-        {@const r = selected.repository}
-        {@const s = selected.summary}
+        {const r = $derived(selected.repository)}
+        {const s = $derived(selected.summary)}
         <div class="inspector">
           <div class="repo-identity">
             <div><h2>{r.name}</h2><p class="full-path">{tilde(r.path, home)}</p></div>

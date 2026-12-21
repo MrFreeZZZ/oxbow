@@ -95,11 +95,11 @@
 {:else}
   <div class="blame" bind:this={annotation}>
     {#each lines as line, i}
-      {@const n = from + i + 1}
-      {@const inside = n >= range.start && n <= range.end}
-      {@const item = blame.commits[line.commit]}
-      {@const show = !i || line.commit !== lines[i - 1].commit || n === range.start || n === range.end + 1}
-      {@const description = item.summary + " · " + item.authorName + " · " + commitTimeTooltip(item.time)}
+      {const n = $derived(from + i + 1)}
+      {const inside = $derived(n >= range.start && n <= range.end)}
+      {const item = $derived(blame.commits[line.commit])}
+      {const show = $derived(!i || line.commit !== lines[i - 1].commit || n === range.start || n === range.end + 1)}
+      {const description = $derived(item.summary + " · " + item.authorName + " · " + commitTimeTooltip(item.time))}
       {#snippet credit()}
         {#if show}
           <span class="mono">{shortId(item.id)}</span><span class="author">{item.authorName}</span>

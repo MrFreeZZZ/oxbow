@@ -560,7 +560,7 @@
             <span class="avatar" style:background={person(row.authorEmail)} aria-hidden="true">{initials(row.authorName)}</span>
             <span class="author" data-tooltip={row.authorEmail ? `${row.authorName} <${row.authorEmail}>` : row.authorName}>{row.authorName}</span>
             {#if detail}
-              {@const authorDate = fullDate(detail.author.time)}
+              {const authorDate = $derived(fullDate(detail.author.time))}
               <span class="date" data-tooltip={commitTimeTooltip(detail.author.time)}>· {authorDate}</span>
             {/if}
           </div>
@@ -601,7 +601,7 @@
           <div class="more-parents">
             More parents
             {#each row.parents.slice(2) as parent (parent)}
-              {@const target = lookup(parent)}
+              {const target = $derived(lookup(parent))}
               <button class="parent mono" disabled={!target} onclick={() => onSelect(parent)} data-tooltip={target ? `${shortId(parent)} ${target.summary}` : `${parent} is not loaded`}>{shortId(parent)}</button>
             {/each}
           </div>
@@ -636,7 +636,7 @@
               </DiffSectionHeading>
             </div>
           {:else}
-            {@const at = detail?.files.findIndex((f) => f.path === shownTab) ?? -1}
+            {const at = $derived(detail?.files.findIndex((f) => f.path === shownTab) ?? -1)}
             <span class="caption grow">
               <span class="diff-count">
                 {#if at >= 0 && detail}File {at + 1} of {detail.files.length.toLocaleString()}{/if}
@@ -710,7 +710,7 @@
 {/snippet}
 
 {#snippet filesPane(view?: HistoryFilesViewport, title?: HistoryFileTitle)}
-    {@const viewport = view ?? standalone.view}
+    {const viewport = $derived(view ?? standalone.view)}
     <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
     <div class="files history-file-list" class:standalone-files={!view} use:registerHistoryFiles={viewport} bind:this={filesBox}
       data-comparison-files={view ? undefined : ""} aria-label="Changed files"
@@ -770,8 +770,8 @@
                   </span>
                 {/if}
               {/snippet}
-              {@const fileKey = historyFileKey(id, file.path)}
-              {@const open = showDetails && tab === file.path}
+              {const fileKey = $derived(historyFileKey(id, file.path))}
+              {const open = $derived(showDetails && tab === file.path)}
               <FileListRow {fileKey} selected={open} target={file} change={file} counts={detail?.counted || known.has(file.path)}
                 metadata={match} onclick={(e) => rowClick(e, file.path)} onkeydown={(event) => onFileKey(event, file.path)}
                 oncontextmenu={(e) => openFileMenu(e, file)} />

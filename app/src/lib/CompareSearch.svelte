@@ -238,8 +238,8 @@
         <div class="heading">{group.title}<span>{group.items.length}</span></div>
         {#each window.rows as { item, before } (item.value)}
           {#if before}<div aria-hidden="true" style:height={before + "px"}></div>{/if}
-          {@const row = item.row}
-          {@const i = indices.get(item.value) ?? -1}
+          {const row = $derived(item.row)}
+          {const i = $derived(indices.get(item.value) ?? -1)}
           <button role="option" aria-selected={current === item} aria-current={field?.value === item.value ? "true" : undefined}
             class:on={current === item} disabled={item.disabled}
             id={i >= 0 ? listId + "-" + i : undefined} tabindex="-1" class="item" class:commit={!!row}

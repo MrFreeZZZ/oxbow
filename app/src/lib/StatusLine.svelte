@@ -221,7 +221,7 @@
           {:else if t && !t.gone}
             <span class="n" class:zero={!ahead}>{ahead}</span>
             <span class="what">{ahead === 1 ? "commit" : "commits"} to push</span>
-            {@const force = !!t.rewritten && !isProtected(history.protected, t.branch)}
+            {const force = $derived(!!t.rewritten && !isProtected(history.protected, t.branch))}
             <span class="detail">{force ? `Replace old versions on ${t.remote}` : t.rewritten ? `Old versions stay on ${t.remote}: protected` : ahead ? `Not on ${t.remote} yet` : `All on ${t.remote}`}</span>
             <button class="button small act" disabled={!ahead && !t.rewritten} onclick={then(onPush)}>{force ? "Force Push…" : "Push…"}</button>
           {:else}
@@ -277,7 +277,7 @@
       {#if problems.length && reads}
         <div class="problems">
           {#each problems as part (part)}
-            {@const state = reads[part]}
+            {const state = $derived(reads[part])}
             <div class="problem">
               <LucideIcon name="triangle-alert" size={16} color="var(--orange)" />
               <span class="words">

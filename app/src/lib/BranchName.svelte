@@ -7,7 +7,7 @@
 </script>
 
 {#snippet part(start: number, end: number, first: boolean)}
-  {@const { prefix, text } = refNamePart(name, start, end)}
+  {const { prefix, text } = $derived(refNamePart(name, start, end))}
   <span class:lead={first} class:rest={!first} class:prefix={!text}><bdi dir="ltr">{#if prefix}<span class="prefix">{prefix}</span>{/if}{text}</bdi></span>
 {/snippet}
 

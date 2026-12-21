@@ -762,20 +762,20 @@
 
 {#snippet rows(from: number, count: number)}
   {#each { length: count } as _, i (from + i)}
-    {@const no = from + i}
-    {@const text = blame!.lines[no - 1].text}
+    {const no = $derived(from + i)}
+    {const text = $derived(blame!.lines[no - 1].text)}
     <div class="row" data-blame-line={no}>
       <button class="no code-line-number" class:picked={line?.no === no} onclick={() => lineHistory(no)} data-tooltip="Every change to line {no}">{no}</button>
-      <span class="text">{#each paintWithSyntax(text || " ", null, blameCode?.ranges(no, text.length) ?? EMPTY_RANGES, find || null, query.value.matchCase) as piece, k (k)}{@const color = syntaxClass(piece)}{#if color || piece.found}<span class:found={piece.found} data-hit={piece.hit} class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</span>
+      <span class="text">{#each paintWithSyntax(text || " ", null, blameCode?.ranges(no, text.length) ?? EMPTY_RANGES, find || null, query.value.matchCase) as piece, k (k)}{const color = $derived(syntaxClass(piece))}{#if color || piece.found}<span class:found={piece.found} data-hit={piece.hit} class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</span>
     </div>
   {/each}
 {/snippet}
 
 {#snippet run(block: Run, long: boolean)}
-  {@const c = blame!.commits[block.commit]}
-  {@const color = colorOfCommit(c.id)}
-  {@const on = c.id === selected}
-  {@const dim = !!line && !line.ids.includes(c.id)}
+  {const c = $derived(blame!.commits[block.commit])}
+  {const color = $derived(colorOfCommit(c.id))}
+  {const on = $derived(c.id === selected)}
+  {const dim = $derived(!!line && !line.ids.includes(c.id))}
   <div class="block" class:on class:dim class:first={block.from === 1} style:background={on ? tint(color) : undefined}>
     <button class="gutter" onclick={() => select(c.id)} data-tooltip="{c.summary}\n{c.authorName} · {shortId(c.id)}">
       <span class="age" style:background={lane(color)} style:opacity={ages(c.time)}></span>
@@ -786,8 +786,8 @@
     <div class="rows">
       {#if long}
         {#each starts(block.count) as start (start)}
-          {@const from = block.from + start}
-          {@const count = Math.min(BLOCK, block.count - start)}
+          {const from = $derived(block.from + start)}
+          {const count = $derived(Math.min(BLOCK, block.count - start))}
           <Lazy lines={count} of={block} name={`${block.from}:${start}`} force={focus === `${block.from}:${start}`} onDraw={blameCode?.draw(from, count)}>{@render rows(from, count)}</Lazy>
         {/each}
       {:else}
@@ -798,7 +798,7 @@
 {/snippet}
 
 {#snippet savedRow(v: LocalVersion)}
-  {@const counts = countsOf(v)}
+  {const counts = $derived(countsOf(v))}
   <button class="commit saved" class:on={savedPick !== null && keyOf(savedPick) === keyOf(v)} class:dim={!v.kept} style:--lane={lane(colorOfCommit(headCommit ?? ""))} style:--sel={tint(colorOfCommit(headCommit ?? ""))} onclick={() => pickSaved(v)} oncontextmenu={(e) => savedMenu(e, v)} onkeydown={openMenuWithKey}>
     <span class="rail"><span class="dot"></span></span>
     <span class="lines">
@@ -812,8 +812,8 @@
 {/snippet}
 
 {#snippet commitRow(c: FileCommit, other: boolean)}
-  {@const color = colorOfCommit(c.id)}
-  {@const dim = (!!line && !line.ids.includes(c.id)) || (!!finding && !finding.ids.includes(c.id))}
+  {const color = $derived(colorOfCommit(c.id))}
+  {const dim = $derived((!!line && !line.ids.includes(c.id)) || (!!finding && !finding.ids.includes(c.id)))}
   <button class="commit" data-file-commit={c.id} class:on={selected === c.id && !savedPick} class:dim class:other style:--lane={lane(color)} style:--sel={tint(color)} aria-haspopup="menu" onclick={() => select(c.id)} oncontextmenu={(e) => changeMenu(e, c)} onkeydown={openMenuWithKey}>
     <span class="rail"><span class="dot" class:hollow={other}></span></span>
     <span class="lines">
@@ -911,8 +911,8 @@
     {:else if comparing}
       <WorkingCopyPanel commit={comparing.id} summary={comparing.summary} file={comparing} color={colorOfCommit(comparing.id)} {version} onClose={() => (comparing = null)} />
     {:else if versionComparison}
-      {@const pair = versionComparison}
-      {@const color = colorOfCommit(pair.right.id)}
+      {const pair = $derived(versionComparison)}
+      {const color = $derived(colorOfCommit(pair.right.id))}
       <div class="head">
         <span class="who title">Compare Versions</span>
         <button class="button" bind:this={closeButton} onclick={() => closeVersionComparison(true)}>Close Comparison</button>
@@ -920,7 +920,7 @@
       {#if versionError}
         <p class="error" role="alert">{versionError}</p>
       {:else if versionDiffs.length}
-        {@const diff = versionDiffs[0]}
+        {const diff = $derived(versionDiffs[0])}
         <div class="version-sides">
           {@render versionSide(pair.left, "Left", !diff.old)}
           {@render versionSide(pair.right, "Right", !diff.new)}
@@ -951,7 +951,7 @@
       {/if}
     {:else if mode === "changes"}
       {#if pick}
-        {@const color = colorOfCommit(pick.id)}
+        {const color = $derived(colorOfCommit(pick.id))}
         <div class="head">
           <span class="avatar" style:background={person(pick.authorEmail)}>{initials(pick.authorName)}</span>
           <span class="who">
@@ -1018,7 +1018,7 @@
         {/if}
         <span class="spacer"></span>
         {#if blame?.ignoreRevs}
-          {@const revs = blame.ignoreRevs}
+          {const revs = $derived(blame.ignoreRevs)}
           <button
             class="skip"
             class:on={revs.used}

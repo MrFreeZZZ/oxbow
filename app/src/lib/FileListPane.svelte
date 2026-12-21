@@ -94,7 +94,7 @@
 </script>
 
 {#snippet leaf(file: T, group: FileListGroup<T>)}
-  {@const box = check?.(file)}
+  {const box = $derived(check?.(file))}
   {#snippet checkbox()}
     {#if box}
       <ChangesCheckbox on={box.on} some={box.some} label={box.label} title={box.title} placement="heading"

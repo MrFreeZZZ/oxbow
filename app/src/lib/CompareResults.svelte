@@ -342,11 +342,11 @@
 {/snippet}
 
 {#snippet commit(c: CompareCommit, tint: number, ancestor = false)}
-  {@const open = expanded.has(c.id)}
-  {@const renderCard = ancestor || open || id === c.id || nearby.has(c.id)}
-  {@const data = details.get(c.id)}
-  {@const size = sizes.get(c.id)}
-  {@const matches = open && data ? (c.id === id ? visible : compareFiles(data.files, filterOf(c.id))) : []}
+  {const open = $derived(expanded.has(c.id))}
+  {const renderCard = $derived(ancestor || open || id === c.id || nearby.has(c.id))}
+  {const data = $derived(details.get(c.id))}
+  {const size = $derived(sizes.get(c.id))}
+  {const matches = $derived(open && data ? (c.id === id ? visible : compareFiles(data.files, filterOf(c.id))) : [])}
   <div class="cap item" class:expanded-capsule={open} class:active={id === c.id} style:--cap-lane={lane(tint)}>
     <div class="card">
       <button class="commit" data-compare-row={c.id} data-file-focus={historyFileKey(c.id, "")}
@@ -428,7 +428,7 @@
       {#if !hasSummaryList}<div class="explain">{empty}</div>{/if}
       {#if search.trim() && !groups.length}<p role="status">No matching commits</p>{/if}
       {#each groups as group (group.side)}
-        {@const name = group.side === "base" ? baseLabel : targetLabel}
+        {const name = $derived(group.side === "base" ? baseLabel : targetLabel)}
         <button class="group" aria-expanded={!folded.has(group.side)} onclick={() => { if (!folded.delete(group.side)) folded.add(group.side); }}>
           {@render triangle(!folded.has(group.side))}
           <strong class="cut" data-tooltip={name}>Only on {name}</strong><span class="number">{search.trim() ? group.rows.length + " of " : ""}{group.total}</span>

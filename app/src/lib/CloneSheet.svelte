@@ -317,7 +317,7 @@
       {#if probe.state === "checking"}
         <div class="probe">Checking…</div>
       {:else if probe.state === "ok" && probe.result}
-        {@const r = probe.result}
+        {const r = $derived(probe.result)}
         <div class="probe ok">
           <LucideIcon name="check" size={12} />
           {#if r.transport === "local"}<span>Found on this computer</span>{:else}<span>Reachable over {r.transport}</span>{/if}
@@ -394,7 +394,7 @@
       <div class="progress" aria-live="polite">
         {#if isSubmodule}<div class="submodule">Submodule {tilde(cloningInto, home)}</div>{/if}
         {#each phases as p, i (p.label)}
-          {@const done = p.pct >= 100 || active > i}
+          {const done = $derived(p.pct >= 100 || active > i)}
           <div class="phase" class:current={i === active} class:done>
             <span class="mark">
               {#if done}<LucideIcon name="check" size={9} />{/if}

@@ -370,7 +370,7 @@
 {#if picker}
   {#each positions as pos (pos.k + ":" + pos.index)}
     {#if picker.enabled(pos.k)}
-      {@const on = picker.checked(pos.k, pos.index)}
+      {const on = $derived(picker.checked(pos.k, pos.index))}
       <button class="pick" class:on role="checkbox" aria-checked={on}
         data-line={pos.number || undefined} style:top={pos.center + "px"}
         aria-label="{on ? 'Unselect' : 'Select'} {label} line {pos.number || pos.index + 1} in conflict {pos.k + 1}"

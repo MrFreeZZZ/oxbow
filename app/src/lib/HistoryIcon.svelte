@@ -20,7 +20,7 @@
 
 <span class="history-icon" class:history-file-icon={!folder} class:history-folder-icon={folder} data-folder-icon={folder ? icon : undefined} aria-hidden="true">
   {#if icons && theme && icon && lightIcon}
-    {@const assets = icons[1]}
+    {const assets = $derived(icons[1])}
     <img src={assets.default[theme.materialIconSource(icon)]} class:dark={icon !== lightIcon} alt="" draggable="false" />
     {#if icon !== lightIcon}
       <img src={assets.default[theme.materialIconSource(lightIcon)]} class="light" alt="" draggable="false" />

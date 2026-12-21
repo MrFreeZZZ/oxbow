@@ -46,7 +46,7 @@
 </script>
 
 {#snippet row(job: CiJob)}
-  {@const picked = ci.job?.key.id === job.key.id}
+  {const picked = $derived(ci.job?.key.id === job.key.id)}
   <div class="job" class:picked>
     <button class="job-main" data-id={job.key.id} aria-current={picked?"true":"false"} onclick={()=>ci.selectJob(job.key)} onkeydown={e=>focusJob(e,job)}>
       <Status status={job.status} raw={job.rawStatus} size={14}/>
@@ -65,7 +65,7 @@
     </button>
     {#each availableActions(ci,busy,detail,job) as {action,reason}}
       {#if action==="playJob" || action==="cancelJob" || action==="rerunJob" || action==="approve"}
-        {@const label = action==="playJob"?"Run":action==="approve"?"Approve":action==="cancelJob"?"Cancel":lab?"Retry":"Re-run"}
+        {const label = $derived(action==="playJob"?"Run":action==="approve"?"Approve":action==="cancelJob"?"Cancel":lab?"Retry":"Re-run")}
         <button class="button mini icon-only job-act" class:always={action==="playJob" || action==="approve"}
           disabled={!!reason} data-tooltip={reason || (label+" job")} aria-label={label+" "+job.name} onclick={()=>request(action,detail.summary.key,[job])}>
           <Icon name={action==="playJob"?"square-play":action==="approve"?"lock-open":action==="cancelJob"?"circle-stop":"rotate-cw"} size={13}/>
@@ -81,8 +81,8 @@
     <div class="muted">{detail.summary.status==="queued"?"Waiting for a runner…":"No jobs available."}</div>
   {:else if lab}
     {#each groups as group (group.name)}
-      {@const closed = ci.collapsed.includes(group.name)}
-      {@const {manual,reason,approvals} = stageActions(ci,busy,detail,group.jobs)}
+      {const closed = $derived(ci.collapsed.includes(group.name))}
+      {const {manual,reason,approvals} = $derived(stageActions(ci,busy,detail,group.jobs))}
       <div class="stage-head">
         <button class="groupTitle flex" aria-expanded={!closed} onclick={()=>ci.toggleStage(group.name)}>
           <Icon name={closed?"chevron-right":"chevron-down"} size={13}/>
@@ -96,7 +96,7 @@
             <Icon name="square-play" size={12}/>Run stage
           </button>
         {:else if approvals.length}
-          {@const approval = approvals[0]}
+          {const approval = $derived(approvals[0])}
           <button class="button mini stage-act" disabled={!!approval.reason}
             data-tooltip={approval.reason || "Review deployment approval"} onclick={()=>request("approve",detail.summary.key,[approval.job])}>
             <Icon name="lock-open" size={12}/>Approve…

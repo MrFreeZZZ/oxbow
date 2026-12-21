@@ -315,15 +315,15 @@
     </FileList>
   </div>
   {#if expanded}
-    {@const entry = expanded}
-    {@const text = preview?.id === entry.id ? preview.text : null}
+    {const entry = $derived(expanded)}
+    {const text = $derived(preview?.id === entry.id ? preview.text : null)}
     <div class="file-panel" class:zoomed class:popover>
       <div class="heading">
         <strong>File Preview</strong>
         {#if text !== null}
           <span>UTF-8</span>
           <label><CheckboxMark on={wrap}><input type="checkbox" bind:checked={wrap} /></CheckboxMark> Wrap Lines</label>
-          {@const label = zoomed ? "Exit expanded view" : "Expand preview"}
+          {const label = $derived(zoomed ? "Exit expanded view" : "Expand preview")}
           <button class="toolbar-control" data-tooltip={label} aria-label={label} onclick={() => zoomed = !zoomed}>
             <LucideIcon name={zoomed ? "minimize-2" : "maximize-2"} size={16} />
           </button>

@@ -55,7 +55,7 @@
     <span class="name" class:strong={source === "none"}>None</span>
   </button>
   {#each cards as choice (choice.id)}
-    {@const on = source === choice.id}
+    {const on = $derived(source === choice.id)}
     <button class="card" role="radio" aria-checked={on} tabindex={on ? 0 : -1} data-tooltip={choice.blurb} onclick={() => prefs.set("oxbow.background.source", choice.id)}>
       <span class="swatch" class:on><img src={choice.image} alt="" /></span>
       <span class="name" class:strong={on}>{choice.name}</span>

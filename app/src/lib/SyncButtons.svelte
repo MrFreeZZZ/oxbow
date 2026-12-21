@@ -78,7 +78,7 @@
         <span class="ring" class:spin={activity.percent === null} aria-hidden="true">
           {#if activity.percent !== null}<LucideIcon name="circle" color="var(--sep)" />{/if}
           {#if activity.percent !== 0}
-            {@const percent = activity.percent ?? 78}
+            {const percent = $derived(activity.percent ?? 78)}
             <span class="ring-fill" style:stroke-dasharray="{percent} {100 - percent}">
               <LucideIcon name="circle" color="var(--accent)" />
             </span>
@@ -121,7 +121,7 @@
   </div>
   <ActivityPopover fix={onFixFetch} retry={onRetryFetch} settings={() => ((activity.open = false), api.openSettings())} reload={onReload} />
   {#if whyBlock}
-    {@const block = whyBlock}
+    {const block = $derived(whyBlock)}
     <WhyPopover title={block.title} body={block.body} fixes={block.fixes} onFix={(i) => onFix(block.fixes[i].fix)} onClose={() => (why = null)} />
   {/if}
 </div>

@@ -134,18 +134,18 @@
 </script>
 
 {#snippet ink(parts: Piece[], prose: boolean)}
-  {#each parts as piece, i (i)}{@const color = prose ? undefined : syntaxClass(piece)}{#if color}<span class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
+  {#each parts as piece, i (i)}{const color = $derived(prose ? undefined : syntaxClass(piece))}{#if color}<span class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
 {/snippet}
 
 {#snippet half(line: InterLine | null, words: WordPiece[] | null, prose: boolean, card: Card, side: "old" | "new")}
-  {@const tone = line?.inner === "added" || line?.inner === "removed"
-    ? wholeDiffTone(line.inner, wordHighlight && (card.whole?.[side].has(line) ?? false)) : line?.outer !== "both" ? "series" : "context"}
-  {@const code = !!line && !prose && line.inner !== "hunk" && line.inner !== "text"}
+  {const tone = $derived(line?.inner === "added" || line?.inner === "removed"
+    ? wholeDiffTone(line.inner, wordHighlight && (card.whole?.[side].has(line) ?? false)) : line?.outer !== "both" ? "series" : "context")}
+  {const code = $derived(!!line && !prose && line.inner !== "hunk" && line.inner !== "text")}
   <div class="half {line ? `k-${line.inner}` : 'empty diff-empty-side'} {code ? diffInkRow(tone) : ''}" class:differs={line && line.outer !== "both"} class:prose>
     {#if line}
-      {@const syntax = card.syntax?.value}
-      {@const ranges = syntax && sameSyntaxLook(syntax.theme, selectedTheme) && card[side] && line.text && (line.inner === "context" || line.inner === "added" || line.inner === "removed")
-        ? syntax.ranges(line, side) : EMPTY_RANGES}
+      {const syntax = $derived(card.syntax?.value)}
+      {const ranges = $derived(syntax && sameSyntaxLook(syntax.theme, selectedTheme) && card[side] && line.text && (line.inner === "context" || line.inner === "added" || line.inner === "removed")
+        ? syntax.ranges(line, side) : EMPTY_RANGES)}
       <span class="text" class:diff-source={code} class:diff-ink={code}>{#if words}{#each wordRuns(paintWithSyntax(line.text, words, ranges, null, false)) as run, i (i)}{#if run.word}<span class:diff-fragment={code} class:word={!code}>{@render ink(run.parts, prose)}</span>{:else}{@render ink(run.parts, prose)}{/if}{/each}{:else if ranges.length}{@render ink(paintWithSyntax(line.text, null, ranges, null, false), prose)}{:else}{line.text || " "}{/if}</span>
     {/if}
   </div>
@@ -157,12 +157,12 @@
     <span>After <span class="mono">{after}</span></span>
   </div>
   {#each shown as card (card.section)}
-    {@const s = card.section}
-    {@const prose = s.kind !== "file"}
+    {const s = $derived(card.section)}
+    {const prose = $derived(s.kind !== "file")}
     <section class="card" aria-label={title(s)} {@attach watch(card)}>
       <div class="card-head">
         {#if s.kind === "file"}
-          {@const parts = splitPath(path(s))}
+          {const parts = $derived(splitPath(path(s)))}
           <LucideIcon name="file" size={14} color="var(--icon)" />
           <span class="path"><span class="dir">{parts.dir}</span><span class="file-name" class:bold={boldFileNames}>{parts.name}</span></span>
           {#if note(s)}<span class="note">{note(s).slice(1, -1)}</span>{/if}
@@ -178,7 +178,7 @@
           {#if row.kind === "across"}
             <div class="across">{row.line.inner === "gap" ? "⋯" : `⋯ ${row.line.text}`}</div>
           {:else}
-            {@const [left, right] = pieces(row.left, row.right)}
+            {const [left, right] = $derived(pieces(row.left, row.right))}
             <div class="row">
               {@render half(row.left, left, prose, card, "old")}
               {@render half(row.right, right, prose, card, "new")}

@@ -17,7 +17,7 @@
   </header>
   {#if updates.notice.message}<p>{updates.notice.message}</p>{/if}
   {#if updates.status?.state === "downloading"}
-    {@const progress = downloadProgress(updates.status.received, updates.status.total)}
+    {const progress = $derived(downloadProgress(updates.status.received, updates.status.total))}
     <!-- Indeterminate progress requires an absent value attribute. Svelte's value binding would set it to zero. -->
     <progress class="sr-only" aria-label="Update download" max="100" aria-valuetext={progress.label}
       {@attach (node) => {
@@ -34,7 +34,7 @@
   {#if updates.available || updates.notice.error || updates.switchLabel}
     <div class="footer" class:compact={available && !updates.switchLabel}>
       {#if updates.available?.notes?.trim()}
-        {@const release = updates.available}
+        {const release = $derived(updates.available)}
         <details open={expanded}>
           <summary>Release Notes</summary>
           <div class="notes">

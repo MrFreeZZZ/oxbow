@@ -269,13 +269,13 @@
 {/snippet}
 
 {#snippet folderName(folder: FileTreeFolder<Item>)}
-  {@const path = folder.name.replaceAll(" / ", "/")}
+  {const path = $derived(folder.name.replaceAll(" / ", "/"))}
   {@render highlight(path, folder.files[0].hits, folder.path.length - path.length, true)}
 {/snippet}
 
 {#snippet leaf(item: Item)}
   {#snippet identity()}
-    {@const path = splitPath(item.path)}
+    {const path = $derived(splitPath(item.path))}
     <HistoryIcon path={item.path} />
     <span class="path">
       <span class="name">{@render highlight(path.name, item.hits, path.dir.length)}</span>

@@ -64,14 +64,14 @@
 </script>
 
 {#snippet fileRow(file: FileChange)}
-  {@const meta = metadata?.get(file.path)}
+  {const meta = $derived(metadata?.get(file.path))}
   <FileListRow fileKey={historyFileKey(id, file.path)} target={file} change={file} counts={counted}
     selected={current === file.path}
     onclick={(e) => { e.currentTarget.focus({ preventScroll: true }); onOpen(file.path, false); }}
     oncontextmenu={(e) => onMenu(e, file)} onkeydown={(e) => keydown(e, file)}>
     {#snippet actions()}
       {#if meta?.last}
-        {@const sha = meta.last}
+        {const sha = $derived(meta.last)}
         <button class="sha mono" aria-label="Open commit {shortId(sha)}"
           data-tooltip={`Latest change on ${meta.onlyBase ? base : target} · ${shortId(sha)}`}
           onclick={() => onCommit(sha)}>{meta.onlyBase ? "Only " + base : shortId(sha)}</button>

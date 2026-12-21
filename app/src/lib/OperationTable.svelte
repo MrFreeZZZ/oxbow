@@ -136,7 +136,7 @@
       <div class="column">
         <span>{column.label}</span>
         {#if column.resize && column.width}
-          {@const direction = index < main ? 1 : -1}
+          {const direction = $derived(index < main ? 1 : -1)}
           <button class="grip" class:left={direction === -1} aria-label="Resize {column.label}"
             data-tooltip="Resize {column.label} with the left and right arrow keys"
             onpointerdown={event => {
@@ -171,8 +171,8 @@
               {@render chevron(!item.collapsed)}{item.group.label}
             </button>
           {:else}
-            {@const open = selection.expanded === item.key}
-            {@const entry = item.row.entry}
+            {const open = $derived(selection.expanded === item.key)}
+            {const entry = $derived(item.row.entry)}
             <div class="line" class:selected={item.key === selected} role="presentation"
               oncontextmenu={event => onContext?.(entry, event)}>
               <button class="toggle" data-key={item.key} aria-expanded={open} aria-label="Details for {name(entry)}"

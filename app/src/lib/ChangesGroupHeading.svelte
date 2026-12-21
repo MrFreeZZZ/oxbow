@@ -45,8 +45,8 @@
   </button>
   {#if picked.length}
     {#if group !== "staged"}
-      {@const fresh = picked.every((f) => f.status === "untracked")}
-      {@const what = picked.length === 1 ? splitPath(picked[0].path).name : `${picked.length} files`}
+      {const fresh = $derived(picked.every((f) => f.status === "untracked"))}
+      {const what = $derived(picked.length === 1 ? splitPath(picked[0].path).name : `${picked.length} files`)}
       <button class="discard held" disabled={blocked} onclick={() => events.discard?.()} aria-label={fresh ? `Delete ${what}` : `Discard changes in ${what}`} data-tooltip={fresh ? `Delete ${what}…` : `Discard changes in ${what}…`}>
         <LucideIcon name="trash-2" size={14} />
       </button>

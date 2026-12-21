@@ -79,7 +79,7 @@
 </script>
 
 {#snippet sourcePieces(parts: Piece[])}
-  {#each parts as piece, i (i)}{@const color = syntaxClass(piece)}{#if color}<span class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
+  {#each parts as piece, i (i)}{const color = $derived(syntaxClass(piece))}{#if color}<span class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
 {/snippet}
 
 {#snippet source(line: Line)}

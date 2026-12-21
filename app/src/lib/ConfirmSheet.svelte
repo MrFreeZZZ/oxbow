@@ -409,8 +409,8 @@
               </span>
               <div class="inputs">
                 {#if field.color}
-                  {@const color = field.color}
-                  {@const inputId = `${titleId}-color-${i}`}
+                  {const color = $derived(field.color)}
+                  {const inputId = $derived(`${titleId}-color-${i}`)}
                   <div class="color-field">
                     <output for={inputId}>{color.value.toUpperCase()}</output>
                     <input
@@ -422,7 +422,7 @@
                     />
                   </div>
                 {:else if field.text && field.text.codePath !== undefined}
-                  {@const text = field.text}
+                  {const text = $derived(field.text)}
                   {#snippet scriptFallback(loading: boolean)}
                     <textarea
                       class="text multiline script-fallback"
@@ -446,7 +446,7 @@
                     {@render scriptFallback(false)}
                   {/await}
                 {:else if field.text?.multiline}
-                  {@const text = field.text}
+                  {const text = $derived(field.text)}
                   <textarea
                     class="text multiline"
                     value={text.value}
@@ -457,10 +457,10 @@
                     oninput={(e) => confirm.edit(text.edit(e.currentTarget.value))}
                   ></textarea>
                 {:else if field.text?.prefixes?.length || field.text?.branchRefs}
-                  {@const text = field.text}
+                  {const text = $derived(field.text)}
                   <PrefixField value={text.value} list={text.prefixes} branchRefs={text.branchRefs} placeholder={text.placeholder} label={field.label} focus={text.focus} onedit={(value) => confirm.edit(text.edit(value))} />
                 {:else if field.text}
-                  {@const text = field.text}
+                  {const text = $derived(field.text)}
                   <input
                     class="text"
                     value={text.value}
@@ -488,7 +488,7 @@
                   </span>
                 {/if}
                 {#if field.error}<span class="field-note error">{field.error}</span>{:else if field.note}<span class="field-note">{field.note}</span
-                  >{:else if field.text?.prefixes?.length && prefixOf(field.text.value, field.text.prefixes)}{@const p = prefixOf(field.text.value, field.text.prefixes)}<span
+                  >{:else if field.text?.prefixes?.length && prefixOf(field.text.value, field.text.prefixes)}{const p = $derived(prefixOf(field.text.value, field.text.prefixes))}<span
                     class="field-note"><span class="mono">{p?.prefix}</span> · {p?.words}</span
                   >{/if}
               </div>
@@ -498,7 +498,7 @@
       {/if}
 
       {#if request.filterPreview && confirm.phase === "ask"}
-        {@const test = request.filterPreview}
+        {const test = $derived(request.filterPreview)}
         <section class="test" aria-label="Filter preview">
           <div class="test-side">
             <div class="sample-head">
@@ -680,9 +680,9 @@
         <div class="lines mono selectable" bind:this={linesBox} aria-live="polite">
           {#if confirm.phase === "ask"}
             {#each confirm.commands as command, i (i)}
-              {@const paths = stdinPaths(command)}
+              {const paths = $derived(stdinPaths(command))}
               {#if stepPlaces.starts.has(i) && stepLines.length}
-                {@const n = stepPlaces.starts.get(i)!}
+                {const n = $derived(stepPlaces.starts.get(i)!)}
                 <div class="comment step-head">{`# ${n + 1} · ${stepLines[n]?.head ?? ""}`}</div>
               {/if}
               {#if command.before}{@render prompt(command.before)}{/if}
@@ -728,7 +728,7 @@
       {:else}
         <div class="foot">
           {#if !failed && request.back}
-            {@const back = request.back}
+            {const back = $derived(request.back)}
             <button
               class="alt back-button"
               onclick={() => {
@@ -740,7 +740,7 @@
           {#if recovery?.alt}
             <button class="alt" class:danger={recovery.alt.danger} onclick={() => confirm.alternative()}>{recovery.alt.label}</button>
           {:else if !failed && request.alt}
-            {@const alt = request.alt}
+            {const alt = $derived(request.alt)}
             <button class="alt" onclick={() => confirm.change(alt.request())}>{alt.label}</button>
           {/if}
           {#if !failed && blocked && !request.filterPreview}
@@ -769,7 +769,7 @@
 {/if}
 
 {#if confirm.toast}
-  {@const toast = confirm.toast}
+  {const toast = $derived(confirm.toast)}
   {#key toast.id}
     <div
       bind:this={toastEl}

@@ -457,8 +457,8 @@
 </script>
 
 {#snippet chip(theme: PickerTheme)}
-  {@const loaded = themeStore.active}
-  {@const palette = loaded?.theme.id === theme.id ? loaded.theme.palette : themeSample(theme)}
+  {const loaded = $derived(themeStore.active)}
+  {const palette = $derived(loaded?.theme.id === theme.id ? loaded.theme.palette : themeSample(theme))}
   <span class="swatch" aria-hidden="true" style:background={palette.bg}>
     <i style:background={palette.kw}></i><i style:background={palette.fn}></i><i style:background={palette.str}></i>
   </span>
@@ -526,7 +526,7 @@
       {#if page !== "import"}
         <div class="options" id="theme-options" role="listbox" aria-label={title} bind:this={list}>
           {#each results as theme, i (theme.id)}
-            {@const info = packageInfo(theme)}
+            {const info = $derived(packageInfo(theme))}
             {#if page === "list" && (!i || themeGroup(results[i - 1]) !== themeGroup(theme))}
               <div class="group">{themeGroup(theme)}</div>
             {/if}

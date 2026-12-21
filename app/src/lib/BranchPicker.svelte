@@ -106,10 +106,10 @@
       <div class="heading">Local branches</div>
       <div class="list">
         {#each shown as b, i (b.name)}
-          {@const color = colorOf(b.name)}
-          {@const current = b.name === head}
-          {@const tracking = branchTracking(history, b)}
-          {@const worktree = worktreeOf(history, b.name)}
+          {const color = $derived(colorOf(b.name))}
+          {const current = $derived(b.name === head)}
+          {const tracking = $derived(branchTracking(history, b))}
+          {const worktree = $derived(worktreeOf(history, b.name))}
           <button
             role="menuitemradio"
             aria-checked={current}

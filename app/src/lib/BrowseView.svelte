@@ -615,9 +615,9 @@
 {/snippet}
 
 {#snippet entry(r: TreeRow)}
-  {@const item = r.item}
-  {@const folder = item.kind === "folder"}
-  {@const submodule = item.kind === "submodule"}
+  {const item = $derived(r.item)}
+  {const folder = $derived(item.kind === "folder")}
+  {const submodule = $derived(item.kind === "submodule")}
   {#snippet folderName()}
     <FileTreeFolderIcon path={item.path} open={expanded.has(item.path)} />
     <PathName path={item.path} folders={false} />
@@ -711,7 +711,7 @@
     {#if path && comparing}
       <WorkingCopyPanel commit={rev} summary={row?.summary ?? null} file={asFile(path)} color={row?.graph.color ?? 0} {version} onClose={() => (comparing = false)} />
     {:else if path}
-      {@const where = splitPath(path)}
+      {const where = $derived(splitPath(path))}
       <div class="head">
         <span class="path" data-tooltip={path}><span class="dir">{where.dir}</span><b>{where.name}</b></span>
         {#if file}<span class="muted">{bytes(file.size)}{lineCount !== null ? ` · ${lineCount.toLocaleString()} ${lineCount === 1 ? "line" : "lines"}` : ""}</span>{/if}

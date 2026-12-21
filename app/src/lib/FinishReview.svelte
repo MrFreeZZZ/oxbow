@@ -62,7 +62,7 @@
   <textarea bind:this={box} rows="3" placeholder="Sum it up (optional)" value={body} oninput={(e) => session.setBody(e.currentTarget.value)}></textarea>
   <div class="verdicts" role="radiogroup" aria-label="Verdict">
     {#each VERDICTS as v (v.id)}
-      {@const off = (mine && v.id !== "comment") || (approved && v.id === "approve")}
+      {const off = $derived((mine && v.id !== "comment") || (approved && v.id === "approve"))}
       <button class="verdict" role="radio" aria-checked={verdict === v.id} disabled={off} data-tooltip={off ? (mine ? `Not on your own ${session.words.noun}` : "You approved it already") : undefined} onclick={() => session.setVerdict(v.id)}>
         <span class="radio" class:on={verdict === v.id}></span>
         <span class="words"><span class="label">{v.label}</span><span class="text">{v.text}</span></span>

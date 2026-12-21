@@ -167,7 +167,7 @@
     </div>
   </div>
   {#if view.tab === "deep"}
-    {@const result = oplog.recovery}
+    {const result = $derived(oplog.recovery)}
     {#if result || view.deep.category !== "files"}
       <p class="intro">Search local Git objects for work missing from the log. Scanning does not change your files or branches.</p>
     {/if}
@@ -287,7 +287,7 @@
   {#if oplog.entriesError}{@render failed("the Operation Log", oplog.entriesError, oplog.entries.length > 0, oplog.loading, () => oplog.load())}{/if}
   <OperationList items={oplog.entries} keyOf={item => item.id} bind:viewport={stepList}>
     {#snippet children(entry, i)}
-      {@const blocked = unread ?? oplog.restoreReason(entry, i)}
+      {const blocked = $derived(unread ?? oplog.restoreReason(entry, i))}
       <div class="row" class:top={i === 0}>
         <span class="tile" class:warn={warn.has(entry.kind)}>
           <LucideIcon name={entryIcon(entry)} size={15} />

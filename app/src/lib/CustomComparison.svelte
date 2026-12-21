@@ -225,7 +225,7 @@
 }} />
 
 {#snippet endpoint(value: Choice | null, field?: Kind)}
-  {@const kind = field === "commit" ? "git-commit-horizontal" : icon(value)}
+  {const kind = $derived(field === "commit" ? "git-commit-horizontal" : icon(value))}
   <LucideIcon name={kind} size={15} color={!value ? "var(--text2)" : kind === "tag" ? "var(--tag-border)" : "var(--lane-0)"} />
   {#if field && value?.kind === "commit"}<span class="sha">{compareLabel(value.id)}</span>{/if}
   <span class="value" class:placeholder={!value}>
@@ -252,8 +252,8 @@
     {:else}
       <div class="pair">
         {#each sides as s, i (i)}
-          {@const value = values[i]}
-          {@const title = i ? "Compare" : "Base"}
+          {const value = $derived(values[i])}
+          {const title = $derived(i ? "Compare" : "Base")}
           {#if i}
             <button class="toolbar-control swap" aria-label="Swap Base and Compare" disabled={working || !values[0] || !values[1]}
               data-tooltip={working ? "Working Copy is only available on the right" : "Swap"} onclick={() => { resetCheck(); sides = [{ ...sides[1], workingCopy: sides[0].workingCopy }, { ...sides[0], workingCopy: sides[1].workingCopy }]; }}>
@@ -289,7 +289,7 @@
               onclick={async () => { resetCheck(); if (await recent.clear()) buttons[0]?.focus({ preventScroll: true }); }}>Clear</button>
           </div>
           {#each recent.items as entry (recentId(entry))}
-            {@const mode = entry.target.kind === "workingCopy" ? scopeLabel(entry.target.scope) : entry.mode === "split" ? "From Common Ancestor" : "Tip to Tip"}
+            {const mode = $derived(entry.target.kind === "workingCopy" ? scopeLabel(entry.target.scope) : entry.mode === "split" ? "From Common Ancestor" : "Tip to Tip")}
             <button class="recent" aria-haspopup="menu" aria-expanded={selected === entry}
               oncontextmenu={event => showRecentMenu(event, entry)}
               onkeydown={event => {
@@ -312,9 +312,9 @@
   <Menu x={recentMenu.x} y={recentMenu.y} alignRight={recentMenu.alignRight}
     label="Recent Comparison" entries={recentEntries(selected)} onClose={closeRecentMenu} />
 {:else if picker >= 0 && buttons[picker]}
-  {@const i = picker}
-  {@const value = values[i]}
-  {@const other = values[1 - i]}
+  {const i = $derived(picker)}
+  {const value = $derived(values[i])}
+  {const other = $derived(values[1 - i])}
   {#key i + sides[i].kind}
     {#if value?.kind === "workingCopy"}
       <!-- Menu closes before running the action. Working Copy always belongs to Compare. -->

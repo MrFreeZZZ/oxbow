@@ -3098,11 +3098,11 @@
         </div>
         <div class="center" bind:this={toolbarCenterEl} data-tauri-drag-region>
           {#if logToolbar && !recoveryFiles}
-            {@const reflog = oplog.screen.tab === "reflog"}
-            {@const deep = oplog.screen.tab === "deep"}
-            {@const filters = oplog.screen[oplog.screen.tab].filters}
-            {@const placeholder = deep ? "Search SHA or description"
-              : reflog ? "Search SHA, author or message" : "Search operations, branches or SHA"}
+            {const reflog = $derived(oplog.screen.tab === "reflog")}
+            {const deep = $derived(oplog.screen.tab === "deep")}
+            {const filters = $derived(oplog.screen[oplog.screen.tab].filters)}
+            {const placeholder = $derived(deep ? "Search SHA or description"
+              : reflog ? "Search SHA, author or message" : "Search operations, branches or SHA")}
             <div class="search-control log-search">
               <LucideIcon name="search" size={13} />
               <input bind:this={operationSearch} value={filters.text} aria-label={deep ? placeholder : reflog ? "Search reflog" : "Search operations"} data-tooltip={withKeys("Find in Operation Log", combo("find"))}
@@ -3182,7 +3182,7 @@
             {/if}
           {/if}
           {#if view === "pull" && shownPull && !showConflicts}
-            {@const lab = pullForge === "gitlab"}
+            {const lab = $derived(pullForge === "gitlab")}
             <button
               class="toolbar-control"
               onclick={() => void (lab ? api.openGitLab(shownPull!.htmlUrl) : api.openGitHub(shownPull!.htmlUrl)).catch(() => {})}
@@ -3269,12 +3269,12 @@
         />
       {/if}
       {#if showStatusLine}
-        {@const t = history.tracking}
-        {@const tip = ([t && t.behind > 0 && "fetchedOnly", t && t.ahead > 0 && !t.rewritten && "localCommits"] as const).find((id) => id && tips.shows(id))}
+        {const t = $derived(history.tracking)}
+        {const tip = $derived(([t && t.behind > 0 && "fetchedOnly", t && t.ahead > 0 && !t.rewritten && "localCommits"] as const).find((id) => id && tips.shows(id)))}
         {#if tip}<TipCard id={tip} wide />{/if}
       {/if}
       {#if operation && branchCtx}
-        {@const op = operation}
+        {const op = $derived(operation)}
         <OperationBanner
           {op}
           color={op.branch ? colorOf(op.branch) : headColor}
@@ -3289,7 +3289,7 @@
         <TipCard id="detached" wide />
       {/if}
       {#if history.bisect && branchCtx}
-        {@const bisect = history.bisect}
+        {const bisect = $derived(history.bisect)}
         <BisectBanner.component
           {bisect}
           lookup={(id) => rowsById.get(id)}
@@ -3431,7 +3431,7 @@
             {#if found?.only}
               <span class="graph-context">Matching commits · graph hidden</span>
             {:else if focusOnly && history?.focus}
-              {@const hidden = history.rows.length - history.focus.rows.length}
+              {const hidden = $derived(history.rows.length - history.focus.rows.length)}
               <span class="graph-context">{history.head.branch ?? "HEAD"}{history.trunk && history.head.branch !== history.trunk ? ` with ${history.trunk}` : ""}&nbsp;· {hidden.toLocaleString()} {hidden === 1 ? "commit" : "commits"} hidden</span>
             {/if}
           {/snippet}
@@ -3664,14 +3664,14 @@
     />
   {/if}
   {#if splitting}
-    {@const { row, path } = splitting}
+    {const { row, path } = $derived(splitting)}
     <SplitSheet.component
       commit={{ id: row.id, summary: row.summary }}
       color={headColor}
       picks={path ? new Map([[path, { whole: true }]]) : undefined}
       button="Split…"
       onDone={(split, files) => {
-        // Read before the sheet goes: {@const} reads `splitting` again.
+        // Read before closing the sheet, while the derived row still has its source.
         const commit = row;
         splitting = null;
         if (branchCtx) void run(splitRequest(branchCtx, commit, split, files));
@@ -3680,7 +3680,7 @@
     />
   {/if}
   {#if fixing}
-    {@const fc = fixing}
+    {const fc = $derived(fixing)}
     <FixSheet.component
       choices={fixChoices(fc, fixBusy)}
       summary={fixStateLine(fc)}
@@ -3721,7 +3721,7 @@
 {:else if picker?.kind === "objects" && history}
   <ObjectPicker {history} tilde={shownPath} first={picker.first} initial={picker.query} {colorOf} onAct={(item, action) => void actOn(item, action)} onClose={() => (picker = null)} />
 {:else if picker?.kind === "recent"}
-  {@const pick = picker.pick}
+  {const pick = $derived(picker.pick)}
   <CommandPalette
     commands={false}
     items={[

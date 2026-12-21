@@ -56,12 +56,12 @@
 {/snippet}
 
 {#snippet command(ran: ConsoleRan, i: number, index: number, helper: boolean)}
-  {@const id = key + (helper ? ":h" : ":o") + index}
-  {@const count = ran.output?.length ?? 0}
-  {@const auto = !helper && (own.length === 1 || outputOpen(entry, ran))}
-  {@const open = matched(i) || auto !== flipped.has(id)}
-  {@const result = commandStatus(ran, entryState, own.length)}
-  {@const ranges = marks.get("cmd" + i)}
+  {const id = $derived(key + (helper ? ":h" : ":o") + index)}
+  {const count = $derived(ran.output?.length ?? 0)}
+  {const auto = $derived(!helper && (own.length === 1 || outputOpen(entry, ran)))}
+  {const open = $derived(matched(i) || auto !== flipped.has(id))}
+  {const result = $derived(commandStatus(ran, entryState, own.length))}
+  {const ranges = $derived(marks.get("cmd" + i))}
   <section class:helper>
     <div class="label" data-tooltip={ran.role}>
       {#if ran.role}<span>{@render text(ran.role, "role" + i)}</span>{:else}<span>Command</span>{/if}

@@ -76,7 +76,7 @@
   </div>
 {/if}
 {#if preview.verdict}
-  {@const v = preview.verdict}
+  {const v = $derived(preview.verdict)}
   <div class="verdict {v.tone}">
     <span class="mark"><LucideIcon name={verdictIcon[v.tone]} size={12} /></span>
     <span class="words">

@@ -401,12 +401,12 @@
     class:reordering={!!offsets} class:settling class:grouped={projects.length > 0}
     onfocusout={(event) => { if (!list?.contains(event.relatedTarget as Node | null)) focused = null; }}>
     {#each entries as entry, index (entry.key)}
-      {@const offset = dragOffset(entry.key, index, "tab" in entry ? entry.project : entry.header)}
+      {const offset = $derived(dragOffset(entry.key, index, "tab" in entry ? entry.project : entry.header))}
       {#if "header" in entry}
-        {@const project = entry.header}
-        {@const name = project.name ? `${project.name} project` : "Unnamed project"}
-        {@const count = project.paths.length}
-        {@const color = prefs.repositoryTabTagStyle(project.color).color}
+        {const project = $derived(entry.header)}
+        {const name = $derived(project.name ? `${project.name} project` : "Unnamed project")}
+        {const count = $derived(project.paths.length)}
+        {const color = $derived(prefs.repositoryTabTagStyle(project.color).color)}
         <div class="project" class:collapsed={project.collapsed} class:active-project={project.id === activeProjectId} class:project-dragging={offset !== undefined} role="presentation"
           class:drop-into={groupDrag?.destination?.project === project.id && groupDrag.destination.before === null}
           data-strip-item={entry.key} data-strip-path={project.paths[0]} data-strip-project={project.id} data-strip-label
@@ -432,12 +432,12 @@
           </button>
         </div>
       {:else}
-      {@const { tab, project } = entry}
-      {@const selected = tab.id === currentId}
-      {@const opening = tab.id === openingId}
-      {@const tag = prefs.repositoryTabTag(tab.repo.canonicalPath)}
-      {@const number = shownTabs.indexOf(tab) + 1}
-      {@const hasShortcut = shownTabs.length > 1 && number <= 9}
+      {const { tab, project } = $derived(entry)}
+      {const selected = $derived(tab.id === currentId)}
+      {const opening = $derived(tab.id === openingId)}
+      {const tag = $derived(prefs.repositoryTabTag(tab.repo.canonicalPath))}
+      {const number = $derived(shownTabs.indexOf(tab) + 1)}
+      {const hasShortcut = $derived(shownTabs.length > 1 && number <= 9)}
       <div class="item" class:selected class:in-active-project={!!project && project.id === activeProjectId} class:dragging={!!offsets && tab.id === tabGesture.current?.id} role="presentation"
         class:project-dragging={!!groupDrag && offset !== undefined}
         data-strip-item={tab.id} data-strip-path={tab.repo.canonicalPath} data-strip-project={project?.id}
@@ -515,8 +515,8 @@
   {#if "tab" in menu}
     <Menu x={menu.x} y={menu.y} label={menu.tab.repo.name} entries={contextEntries(menu.tab)} onClose={hideContext} />
   {:else if "project" in menu}
-    {@const id = menu.project}
-    {@const project = projects.find(item => item.id === id)}
+    {const id = $derived(menu.project)}
+    {const project = $derived(projects.find(item => item.id === id))}
     {#if project}
       <Menu x={menu.x} y={menu.y} label={project.name || "Unnamed project"} entries={projectContextEntries(project)} onClose={hideContext} />
     {/if}

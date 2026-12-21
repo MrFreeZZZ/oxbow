@@ -404,8 +404,8 @@
       <div class="notes" aria-hidden="true">
         <div class="note-rows" bind:this={noteRows}>
           {#each { length: drawn.to - drawn.from } as _, k (drawn.from + k)}
-            {@const line = drawn.from + k}
-            {@const note = notes.get(line + 1)}
+            {const line = $derived(drawn.from + k)}
+            {const note = $derived(notes.get(line + 1))}
             {#if note}<div class="note {note.level ?? ''}" style:top="{line * lineHeight}px">{note.text}</div>{/if}
           {/each}
         </div>

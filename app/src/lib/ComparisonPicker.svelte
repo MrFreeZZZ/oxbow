@@ -404,8 +404,8 @@
         {#if group.before}<div aria-hidden="true" style:height={group.before + "px"}></div>{/if}
         {#each window.rows as { item, before } (item.value)}
           {#if before}<div aria-hidden="true" style:height={before + "px"}></div>{/if}
-          {@const row = item.row}
-          {@const i = indices.get(item.value) ?? -1}
+          {const row = $derived(item.row)}
+          {const i = $derived(indices.get(item.value) ?? -1)}
           <button role="option" aria-selected={current === item} aria-current={field.value === item.value ? "true" : undefined}
             class:on={current === item} disabled={item.disabled}
             id={i >= 0 ? listId + "-" + i : undefined} tabindex="-1" class="item" class:commit={!!row} class:virtual style:height={virtual ? height + "px" : undefined}
@@ -434,9 +434,9 @@
         {#if window.after}<div aria-hidden="true" style:height={window.after + "px"}></div>{/if}
         {#if group.after}<div aria-hidden="true" style:height={group.after + "px"}></div>{/if}
         {#if !group.collapsed && (group.more || group.limit > initial && (group.total === null || group.total > initial))}
-          {@const next = nextSidebarLimit(group.limit, group.total ?? Infinity)}
-          {@const selected = group.selectedIndex ?? -1}
-          {@const included = selected >= group.limit && (selected < next || next === group.total)}
+          {const next = $derived(nextSidebarLimit(group.limit, group.total ?? Infinity))}
+          {const selected = $derived(group.selectedIndex ?? -1)}
+          {const included = $derived(selected >= group.limit && (selected < next || next === group.total))}
           <div class="more-actions">
             {#if group.more}
               <button class="more" onclick={e=>changeLimit(e,group,next)}>

@@ -148,12 +148,12 @@
             <span>{row.count.toLocaleString("en-US")} {row.count === 1 ? "entry" : "entries"}</span>
           </button>
         {:else}
-          {@const entry = rowEntry(row, model.collapsed, current)}
-          {@const state = status(entry)}
-          {@const result = matches.get(row.key)}
-          {@const hit = hitAt(result, at)}
-          {@const preview = hit ?? result?.fields[0]}
-          {@const group = row.group}
+          {const entry = $derived(rowEntry(row, model.collapsed, current))}
+          {const state = $derived(status(entry))}
+          {const result = $derived(matches.get(row.key))}
+          {const hit = $derived(hitAt(result, at))}
+          {const preview = $derived(hit ?? result?.fields[0])}
+          {const group = $derived(row.group)}
           <button class="entry" id={"entry-" + row.key} class:picked={selected.has(row.key) || row.key === displayKey}
             data-entry-id={entry.id} data-entry-time={entry.time} data-tooltip={entry.title + " · " + nameOf(entry.repo)}
             role="option" aria-selected={selected.has(row.key) || row.key === displayKey} tabindex="-1"
