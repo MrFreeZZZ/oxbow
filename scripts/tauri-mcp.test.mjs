@@ -4,6 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { assertMcpTools } from './tauri-mcp.mjs';
 
 const readConfig = (name) => JSON.parse(readFileSync(new URL(`../app/src-tauri/${name}`, import.meta.url)));
 
@@ -64,4 +65,14 @@ test('the MCP preflight requires the pinned server and its entry file', (t) => {
   assert.equal(current.status, 0, current.stderr);
   rmSync(join(installed, 'dist/index.js'));
   unavailable(); // Correct package version with a missing entry.
+});
+
+test('the MCP contract ignores tool order but detects missing parameter descriptions', () => {
+  const tools = JSON.parse(readFileSync(new URL('./tauri-mcp/tools.json', import.meta.url)));
+  assert.equal(tools.length, 19);
+  assertMcpTools(tools.reverse());
+  const session = tools.find(tool => tool.name === 'driver_session');
+  assert.ok(session.inputSchema.properties.action.description);
+  delete session.inputSchema.properties.action.description;
+  assert.throws(() => assertMcpTools(tools), assert.AssertionError);
 });

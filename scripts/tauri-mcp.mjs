@@ -50,14 +50,7 @@ export async function assertMcpPortAvailable() {
   if (await bridgeListening()) throw new Error(`Close the test app already listening on port ${port} before checking another.`);
 }
 
-export async function checkTauriMcp({ identifier = mcpTestIdentifier, version, screenshot, expectWelcome = false } = {}) {
-  const mcpServer = requireMcpServer();
-  const deadline = Date.now() + 15_000;
-  while (!(await bridgeListening())) {
-    if (Date.now() >= deadline) throw new Error(`Tauri MCP bridge did not start at ${host}:${port}`);
-    await delay(250);
-  }
-
+async function withMcpServer(mcpServer, run) {
   const server = spawn(process.execPath, [mcpServer], {
     stdio: ['pipe', 'pipe', 'inherit'], timeout: 45_000,
   });
@@ -80,16 +73,53 @@ export async function checkTauriMcp({ identifier = mcpTestIdentifier, version, s
     }
   }
 
-  async function tool(name, args) {
-    const result = await request('tools/call', { name, arguments: args });
-    const text = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
-    if (result.isError) throw new Error(`${name}: ${text}`);
-    return text;
-  }
-
   try {
     await request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'oxbow-local-qa', version: '1' } });
     send({ method: 'notifications/initialized' });
+    return await run(request);
+  } finally {
+    stream.close();
+    server.stdin.end();
+    server.kill();
+  }
+}
+
+export function listMcpTools() {
+  return withMcpServer(requireMcpServer(), async request => {
+    const tools = [];
+    let cursor;
+    do {
+      const page = await request('tools/list', { cursor });
+      tools.push(...page.tools);
+      cursor = page.nextCursor;
+    } while (cursor);
+    return tools;
+  });
+}
+
+// Keep the known-good schemas independent of the installed server, including parameter descriptions.
+export function assertMcpTools(tools) {
+  const expected = JSON.parse(readFileSync(join(mcpDirectory, 'tools.json')));
+  const byName = (a, b) => a.name.localeCompare(b.name);
+  assert.deepEqual(tools.toSorted(byName), expected.sort(byName));
+}
+
+export async function checkTauriMcp({ identifier = mcpTestIdentifier, version, screenshot, expectWelcome = false } = {}) {
+  const mcpServer = requireMcpServer();
+  const deadline = Date.now() + 15_000;
+  while (!(await bridgeListening())) {
+    if (Date.now() >= deadline) throw new Error(`Tauri MCP bridge did not start at ${host}:${port}`);
+    await delay(250);
+  }
+
+  return withMcpServer(mcpServer, async request => {
+    async function tool(name, args) {
+      const result = await request('tools/call', { name, arguments: args });
+      const text = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+      if (result.isError) throw new Error(`${name}: ${text}`);
+      return text;
+    }
+
     await tool('driver_session', { action: 'start', host, port });
     const state = JSON.parse(await tool('ipc_get_backend_state', { appIdentifier: identifier }));
     assert.equal(state.app.identifier, identifier);
@@ -105,11 +135,7 @@ export async function checkTauriMcp({ identifier = mcpTestIdentifier, version, s
     }
     await tool('driver_session', { action: 'stop', appIdentifier: port });
     console.log(`Tauri MCP: ${state.app.name} ${state.app.version}, DOM verified${screenshot ? `, screenshot: ${screenshot}` : ''}`);
-  } finally {
-    stream.close();
-    server.stdin.end();
-    server.kill();
-  }
+  });
 }
 
 if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
