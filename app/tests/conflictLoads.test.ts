@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { test } from "node:test";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
+import { divAttributes } from "./markup.ts";
 import * as ts from "./transpile.ts";
 import { hasWork, makeDraft, readDraft, takeDraft, type DraftState } from "../src/lib/drafts.ts";
 import { pristine } from "../src/lib/conflictRows.ts";
@@ -252,7 +253,11 @@ test("the editor stays locked after Save and Stage until the next conflict is se
   const fields = view.slice(view.indexOf("  let preview ="), view.indexOf("  const groups ="));
   const save = view.slice(view.indexOf("  async function save("), view.indexOf("  const resolved ="));
   const reload = view.slice(view.indexOf("  async function reload("), view.indexOf("  async function loadDraft("));
-  const inert = view.match(/<div class=\{\["editing",[^>]* inert=\{([^}]+)\}/)![1];
+  const lock = divAttributes(view, "editing").find(attr => attr.type === "Attribute" && attr.name === "inert");
+  assert.ok(lock?.type === "Attribute" && lock.value !== true, "Missing editor inert binding");
+  const value = Array.isArray(lock.value) ? lock.value[0] : lock.value;
+  assert.equal(value.type, "ExpressionTag");
+  const inert = view.slice(value.start + 1, value.end - 1);
   const js = ts.transpile(`
     function mount(run, api) {
       const conflicted = ["a", "b", "c"], reviewing = false;
