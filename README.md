@@ -20,28 +20,22 @@
 <p align="center"><a href="https://github.com/MrFreeZZZ/oxbow/releases/latest">Download Oxbow</a> · <a href="#compare-branches-and-commits">Compare branches</a> · <a href="#work-with-individual-files-in-a-stash">Work with stashes</a> · <a href="#find-a-lost-commit">Find a lost commit</a> · <a href="#make-oxbow-yours">Make Oxbow yours</a></p>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/history-dark.png">
-    <img src="docs/images/history-light.png" width="100%" alt="History in the Payments project with the retry.ts diff beside an expanded commit and two merges into main">
-  </picture>
+  <img src="docs/images/history.png" width="100%" alt="History in the Payments project with the retry.ts diff beside an expanded commit and two merges into main">
 </p>
 
 <p align="center"><sub>The highlighted commit adds retries for HTTP 429 responses. Select <code>retry.test.ts</code> in the same tree to see the test.</sub></p>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/horizon-dark.png">
-    <img src="docs/images/horizon-light.png" width="100%" alt="Oxbow showing the working copy file list, commit graph, commit form and staged diff over the Horizon background">
-  </picture>
+  <img src="docs/images/conflicts.png" width="100%" alt="Resolve Conflicts in retry.ts with main on the left, the result in the middle and feature/backoff on the right">
 </p>
 
-<p align="center"><sub>Only <code>retry.ts</code> is staged. The server change and the new playbook stay out of this commit. The background is <a href="#backgrounds">Horizon</a>.</sub></p>
+<p align="center"><sub>The result already includes the retry policy from <code>feature/backoff</code>. In the next <a href="#resolve-conflicts">conflict</a>, only <code>main</code> retries HTTP 429 responses.</sub></p>
 
 ## Browse changed files right in History
 
 Click a commit or **Uncommitted changes** to expand its files in the graph. Keep several commits open to follow a change across revisions. Select a file to see its diff, or choose **Open Changes** to review all the files together.
 
-Use **File List View** to switch between a list and a folder tree. In the example above, enter `tests/` in **Filter files** to find `retry.test.ts`. If the field is hidden, click the magnifying glass. **File Filters** narrows the list by change type or extension and can hide generated files and lock files.
+Use **File List View** to switch between a list and a folder tree. In the History example, enter `tests/` in **Filter files** to find `retry.test.ts`. If the field is hidden, click the magnifying glass. **File Filters** narrows the list by change type or extension and can hide generated files and lock files.
 
 ### Review the diff
 
@@ -62,10 +56,7 @@ Open **Custom Comparison** next to **New Branch**. Choose a branch, tag or commi
 To compare two commits in **History**, select the starting commit, then right-click the other and choose **Compare with… → Selected Commit**.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/compare-dark.png">
-    <img src="docs/images/compare-light.png" width="100%" alt="Tip to Tip comparison from notes to main, with both commits expanded and the retry.ts diff open">
-  </picture>
+  <img src="docs/images/compare.png" width="100%" alt="Tip to Tip comparison from notes to main, with both commits expanded and the retry.ts diff open">
 </p>
 
 <p align="center"><sub>The commit on <code>notes</code> added <code>notes.ts</code>. The comparison shows a deletion because it runs from <code>notes</code> to <code>main</code>, where the file doesn’t exist.</sub></p>
@@ -81,21 +72,27 @@ Comparisons that include a branch or the working copy update automatically. Use 
 
 ## Work with repositories
 
-Clone or create repositories, publish them on GitHub or GitLab, and open worktrees in separate windows. Group related tabs into projects like **Payments** above. Use Ctrl+Tab to switch tabs or ⌘1–⌘9 on macOS and Ctrl+1–Ctrl+9 on Windows and Linux to jump to a tab.
+Clone or create repositories, publish them on GitHub or GitLab, and open worktrees in separate windows.
 
-Click a branch in the sidebar to locate its tip. Double-click to check it out. Oxbow protects `main`, `master` and the production branch by default. Use **Revert** to undo a published change on a protected branch.
+Group related tabs into projects alongside individual tabs. Above, **Payments** and **Store** each contain two repositories, and **atlas-web** is a separate tab. Use Ctrl+Tab to switch tabs or ⌘1–⌘9 on macOS and Ctrl+1–Ctrl+9 on Windows and Linux to jump to a tab.
+
+Click a branch in the sidebar to locate its tip. Double-click a local branch to check it out. To track a remote branch, right-click it and choose **Check Out as Local Branch**. Oxbow protects `main`, `master` and the production branch by default. Use **Revert** to undo a published change on a protected branch.
 
 ### Prepare a commit
 
 Stage a file, a hunk or individual lines. Use changelists to group related edits. Oxbow checks staged lines for secrets by default.
 
-In **Uncommitted changes**, click **Commit…** or press Command+Shift+Enter on macOS or Ctrl+Shift+Enter on Windows and Linux. **Stage Selected** stages checked files. **Stage Shown** stages files that match your filter. Use **Show All** to review anything the filter hides before committing.
+In **Uncommitted changes**, click **Commit…** or press Command+Shift+Enter on macOS or Ctrl+Shift+Enter on Windows and Linux. **Stage Selected** stages the visible files you checked. **Stage Shown** stages every visible file in the group.
+
+A filter can hide staged changes without removing them from the commit. Choose **Show All** to reveal them. Click the file names at the bottom of the commit form to review the diff.
 
 **Commit & Push…** creates a local commit and opens the Push or Publish confirmation. Review the outgoing changes before sending them. Cancel to keep the commit local.
 
 ### Resolve conflicts
 
-If Git stops for conflicts during a merge, rebase, cherry-pick or revert, choose **Resolve Conflicts**. For text files, use a side arrow to take a whole block. To keep only certain lines, check them before clicking the arrow, then choose **Mark Block Resolved**. Open **Base** to compare either side with the common ancestor.
+When Git stops for conflicts during a merge, rebase, cherry-pick or revert, open **Resolve Conflicts**. If the file opens with conflict markers, click **Choose from Sides** to see both versions alongside **Result**.
+
+Click an arrow to take a whole block. To keep only certain lines, check them before clicking the arrow, then choose **Mark Block Resolved**. Open **Base** to compare either side with the common ancestor.
 
 Use **Review Result** to check your draft. Once you’ve resolved every block in the file, choose **Save and Stage**. For binary files, choose a whole version. Finish the operation when all files are resolved, or abort it.
 
@@ -113,10 +110,7 @@ Open **Stashes** and search by message, branch or filename. Expand a stash and u
 Use the checkboxes or **Shift+Space** to select files for **Stash Actions**. Checked files stay selected even when a filter hides them. Clear the filter to review the full selection before applying it.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/stashes-dark.png">
-    <img src="docs/images/stashes-light.png" width="100%" alt="Stashes with retry.ts and retry.test.ts checked, server.ts unchecked and the retry.ts diff open">
-  </picture>
+  <img src="docs/images/stashes.png" width="100%" alt="Stashes with retry.ts and retry.test.ts checked, server.ts unchecked and the retry.ts diff open">
 </p>
 
 Choose **Apply 2 Selected Files…** to bring back the retry logic for HTTP 502 responses and its test. Both changes must apply cleanly. The full stash, your staged changes and `server.ts` stay as they are. **Export 2 Selected Files as Patch…** saves the same selection in one patch.
@@ -132,19 +126,13 @@ Finish or abort any Git operation and resolve conflicts before applying or remov
 Before a hard reset, the confirmation shows how many commits will leave the branch and warns about uncommitted files. Review the Git command and select **Create a backup branch** to keep the original tip. Save uncommitted changes separately.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/confirm-dark.png">
-    <img src="docs/images/confirm-light.png" width="720" alt="Hard reset confirmation for feature/retries with three commits at risk, one uncommitted file and an optional backup branch">
-  </picture>
+  <img src="docs/images/confirm.png" width="100%" alt="Hard reset confirmation for feature/retries with three commits at risk, one uncommitted file and an optional backup branch">
 </p>
 
 If the reset was a mistake, **Undo** in the notification or **Operation Log** lets you review the commands that will restore the branch, staging area and working files.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/undo-dark.png">
-    <img src="docs/images/undo-light.png" width="720" alt="Undo preview showing how Oxbow will return feature/retries to aa16edd and restore the index and working files">
-  </picture>
+  <img src="docs/images/undo.png" width="100%" alt="Undo preview showing how Oxbow will return feature/retries to 03a89fa and restore the index and working files">
 </p>
 
 You can also create a backup branch before a rebase, a stack rewrite or the deletion of a branch with unique commits. A backup of a stack keeps the tip of its top branch.
@@ -159,22 +147,19 @@ Undo history defaults to 30 days. Git can remove objects sooner. **Local History
 
 ## Find a lost commit
 
-A hard reset moved `feature/retries` back three commits, from `aa16edd` to `1829fc1`. Open **Operation Log** in the sidebar. Use [Git Reflog](#keep-the-commits-with-git-reflog) to keep the commits on a new branch, or [Oxbow](#review-a-step-in-oxbow) to review and reverse a local action. If neither log has the work, try [Deep Recovery](#search-local-objects-with-deep-recovery).
+A hard reset moved `feature/retries` back three commits, from `03a89fa` to `5c797c1`. Open **Operation Log** in the sidebar. Use [Git Reflog](#keep-the-commits-with-git-reflog) to keep the commits on a new branch, or [Oxbow](#review-a-step-in-oxbow) to review and reverse a local action. If neither log has the work, try [Deep Recovery](#search-local-objects-with-deep-recovery).
 
 ### Keep the commits with Git Reflog
 
 **Git Reflog** also shows moves made in a terminal or another Git client. Start with **Lost only** to find the newest lost commit in a chain. Turn the filter off to see each move, as shown below.
 
-Expand a row and inspect **Changes**. To keep all three commits, choose **Create Branch…** on `aa16edd`. Enter a name and leave **Switch to the new branch** off to stay on your current branch.
+Expand a row and inspect **Changes**. To keep all three commits, choose **Create Branch…** on `03a89fa`. Enter a name and leave **Switch to the new branch** off to stay on your current branch.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/reflog-dark.png">
-    <img src="docs/images/reflog-light.png" width="100%" alt="Git Reflog filtered to today’s local branch moves, with three lost commits and Create Branch at aa16edd">
-  </picture>
+  <img src="docs/images/reflog.png" width="100%" alt="Git Reflog filtered to today’s local branch moves, with three lost commits and Create Branch at 03a89fa">
 </p>
 
-<p align="center"><sub>Creating <code>feature/recovered-retries</code> at <code>aa16edd</code> keeps all three commits. The checked-out branch stays at <code>1829fc1</code>.</sub></p>
+<p align="center"><sub>Creating <code>feature/recovered-retries</code> at <code>03a89fa</code> keeps all three commits. The checked-out branch stays at <code>5c797c1</code>.</sub></p>
 
 The expiry date is an estimate. Recover important work before running Git cleanup.
 
@@ -185,13 +170,10 @@ On the **Oxbow** tab, expand an operation to see what changed. **Undo…** retur
 Use **Compare with Now** to check what would change, or open **Saved Files** to recover individual files without restoring the whole repository.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/operation-log-dark.png">
-    <img src="docs/images/operation-log-light.png" width="100%" alt="Operation Log at commit aa16edd showing three later steps that Restore to Here would undo">
-  </picture>
+  <img src="docs/images/operation-log.png" width="100%" alt="Operation Log at commit 03a89fa showing three later steps that Restore to Here would undo">
 </p>
 
-<p align="center"><sub>Restoring to <code>aa16edd</code> would undo three steps, including the creation of <code>feature/recovered-retries</code>. To recover just the staged test, open <strong>Saved Files</strong> on the Stage row.</sub></p>
+<p align="center"><sub>Restoring to <code>03a89fa</code> would undo three steps, including the creation of <code>feature/recovered-retries</code>. To recover just the staged test, open <strong>Saved Files</strong> on the Stage row.</sub></p>
 
 ### Search local objects with Deep Recovery
 
@@ -202,28 +184,22 @@ If the logs don’t contain the work, choose **Deep Recovery → Scan**. The sca
 - **Files** can find content you staged but never committed. Narrow the results by size or type part of a Git object ID. **View as Tree** groups objects by the first two characters of their IDs. Preview and copy small UTF-8 files or use **Save As…** to export the original bytes.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/deep-recovery-dark.png">
-    <img src="docs/images/deep-recovery-light.png" width="100%" alt="Deep Recovery preview of an unnamed test file under the d3 object ID prefix, with Copy Contents and Save As">
-  </picture>
+  <img src="docs/images/deep-recovery.png" width="100%" alt="Deep Recovery preview of an unnamed test file under the 2d object ID prefix, with Copy Contents and Save As">
 </p>
 
-<p align="center"><sub>Git kept the test code without its filename. The <code>d3</code> folder comes from the object ID. Check the preview and choose a name when you save the file.</sub></p>
+<p align="center"><sub>Git kept the test code without its filename. The <code>2d</code> folder comes from the object ID. Check the preview and choose a name when you save the file.</sub></p>
 
 ## Make Oxbow yours
 
 Open **Settings → Appearance → Fonts & Spacing** or search for `font size` to adjust code and terminal text. Choose **Diff → Text Filters** to manage custom filters. Choose **Changed** to see settings you’ve saved. Use the gear beside a setting to check its default or choose **Reset Setting**.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-general-dark.png">
-    <img src="docs/images/settings-general-light.png" width="940" alt="General settings with grouped sidebar navigation, the Changed filter, startup options and repository tabs">
-  </picture>
+  <img src="docs/images/settings-general.png" width="940" alt="General settings with grouped sidebar navigation, the Changed filter, startup options and repository tabs">
 </p>
 
 ### Color themes
 
-Open **Settings → Appearance → Theme** or run **Color Theme** from the command palette. Use the arrow keys to preview a theme, Enter to apply it or Escape to cancel. **Detect system color mode** lets you choose separate light and dark themes.
+The screenshots in this guide use **WebStorm Darker**. Open **Settings → Appearance → Theme** or run **Color Theme** from the command palette. Use the arrow keys to preview a theme, Enter to apply it or Escape to cancel. **Detect system color mode** lets you choose separate light and dark themes.
 
 Choose **Browse Additional Color Themes…** to find themes on [Open VSX](https://open-vsx.org/). **Import Theme…** accepts a VSIX package, a JSON or JSONC theme file, or an installed VS Code extension. Oxbow imports colors without running extension code.
 
@@ -232,10 +208,7 @@ Choose **Browse Additional Color Themes…** to find themes on [Open VSX](https:
 In **Settings → Appearance → Background**, choose a design or use **Choose Image…** for your own JPEG, PNG or WebP file. Adjust **Intensity** and **Sidebar transparency**, or select **None** for a plain window.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-appearance-dark.png">
-    <img src="docs/images/settings-appearance-light.png" width="940" alt="Appearance settings with Horizon selected, six background previews, repository tag colors and separate intensity and sidebar transparency sliders">
-  </picture>
+  <img src="docs/images/settings-appearance.png" width="940" alt="Appearance settings with WebStorm Darker and Horizon selected, six background previews, repository tag colors and separate intensity and sidebar transparency sliders">
 </p>
 
 ## Downloads and updates
@@ -252,7 +225,7 @@ On macOS Apple Silicon, **Update channel** lets you switch between Release and P
 
 ## Security
 
-For an unfamiliar repository, choose **Open Restricted** to disable hooks and settings that run programs. By default, Oxbow shows the Git command before a risky operation so you can review it before confirming.
+If Oxbow asks whether you trust a repository, choose **Open Restricted** to disable the listed hooks and settings. Your own Git settings still apply. By default, Oxbow shows the Git command before a risky operation so you can review it before confirming.
 
 Report vulnerabilities privately using the process in the [security policy](SECURITY.md).
 
