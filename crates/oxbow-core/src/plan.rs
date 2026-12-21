@@ -245,8 +245,60 @@ impl Repo {
         self.build_plan(action, PlanPurpose::Preview)
     }
 
+    // A confirmation can stay open while another checkout, commit or upstream change happens.
+    // Check again when rebuilding the plan after the action gets its turn.
+    pub(crate) fn check_push_source(&self, action: &Action) -> Result<()> {
+        let (expected, branch, remote, upstream, publish) = match action {
+            Action::Push {
+                expected_head: Some(id),
+                branch,
+                remote,
+                upstream,
+                set_upstream,
+                ..
+            } => (id, branch, remote, upstream, *set_upstream),
+            Action::PullAndPush {
+                expected_head: Some(id),
+                branch,
+                remote,
+                upstream,
+                ..
+            }
+            | Action::ReplayAndPush {
+                expected_head: Some(id),
+                branch,
+                remote,
+                upstream,
+                ..
+            } => (id, branch, remote, upstream, false),
+            _ => return Ok(()),
+        };
+        let head = self.head()?;
+        if head.branch.as_ref() != Some(branch) || head.commit.as_ref() != Some(expected) {
+            return Err(Error::Changed(
+                "The local branch changed. Review the commits before pushing again.".into(),
+            ));
+        }
+        let same_target = match self.tracking_for_branch(branch)? {
+            Some(t) if !t.gone => !publish && t.remote == *remote && t.branch == *upstream,
+            Some(t) => {
+                matches!(action, Action::Push { .. })
+                    && t.remote == *remote
+                    && (t.branch == *upstream || (publish && branch == upstream))
+            }
+            None => publish,
+        };
+        if !same_target {
+            return Err(Error::Changed(
+                "The upstream changed. Review the destination before pushing again.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn build_plan(&self, action: &Action, purpose: PlanPurpose) -> Result<Plan> {
         self.check_protected(action)?;
+        self.check_push_source(action)?;
         if crate::stash::requires_idle_checkout(action)
             && (self.operation()?.is_some() || !self.conflicted_paths()?.is_empty())
         {
@@ -465,6 +517,7 @@ impl Repo {
                 plan
             }
             Action::Push {
+                expected_head,
                 remote,
                 branch,
                 upstream,
@@ -512,7 +565,12 @@ impl Repo {
                     }
                 }
                 args.push(remote.clone());
-                args.push(refspec(branch, upstream));
+                // Git needs a local branch for -u. Otherwise pin the exact reviewed object
+                // even if an external process moves the branch after the last check.
+                args.push(match expected_head {
+                    Some(id) if !set_upstream => format!("{id}:{}", local_branch_ref(upstream)),
+                    _ => refspec(branch, upstream),
+                });
                 if notes.is_empty() {
                     notes.push(format!("sends the commits {remote}/{upstream} does not have yet"));
                 }
@@ -523,6 +581,7 @@ impl Repo {
                 branch,
                 upstream,
                 no_verify,
+                ..
             } => {
                 let mut push = vec!["push".to_owned()];
                 if *no_verify || !config::run_hooks() {
@@ -544,6 +603,7 @@ impl Repo {
                 base,
                 lease,
                 no_verify,
+                ..
             } => self.plan_replay_and_push(remote, branch, upstream, base, lease, *no_verify)?,
             Action::AbortRebase => {
                 vec![GitCommand::new(["rebase", "--abort"]).comment("back to where the branch was before the pull")]

@@ -253,7 +253,7 @@
 
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
   --mono: "SF Mono", ui-monospace, Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
-  /* Code views follow Diff & Text in Settings. */
+  /* Code views follow Fonts & Spacing in Settings. */
   --code-font: var(--mono);
   --code-size: 12px;
   --code-line: 20px;
@@ -1066,8 +1066,7 @@ button.top.key-focus {
   --diff-found-bg: transparent;
 }
 
-/* What the system asks for in Accessibility › Display. Reduce Motion stops movement but keeps
-   spinners turning, so work still shows. */
+/* Spinner.svelte handles Reduce Motion locally. */
 @media (prefers-reduced-motion: reduce) {
   *:not(.spinner),
   *::before,
@@ -1269,6 +1268,6 @@ button.top.key-focus {
   border: 0.5px solid var(--menu-border);
   border-radius: var(--radius-s);
   box-shadow: var(--shadow-pop);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   overflow-wrap: anywhere;
 }

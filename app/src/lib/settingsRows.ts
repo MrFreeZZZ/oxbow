@@ -73,11 +73,16 @@ export type Group = {
   foot?: Text;
   rows: Row[];
   setting?: PrefGroup;
+  /** A group menu can reset a list independently of its switch. */
+  resetLabel?: string;
+  /** Keep dependent fields in search results even when only the switch is shown. */
+  collapsed?: () => boolean;
   preview?: "diff" | "console" | "background" | "theme" | "notifications";
   detail?: "updates" | "shortcutSearch";
 };
 export type Section = {
-  id: "general" | "theme" | "diff" | "keys" | "accounts" | "git" | "branches" | "safety" | "integrations" | "commands" | "repo" | "repoFiles";
+  id: "general" | "updates" | "theme" | "fonts" | "diff" | "filters" | "git" | "branches" | "accounts"
+    | "safety" | "keys" | "integrations" | "commands" | "repo" | "repoFiles";
   label: string;
   groups: () => Group[];
   head?: string;

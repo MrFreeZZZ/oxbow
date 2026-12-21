@@ -310,6 +310,7 @@ impl Team {
 
 fn push(set_upstream: bool) -> Action {
     Action::Push {
+        expected_head: None,
         remote: "origin".into(),
         branch: "main".into(),
         upstream: "main".into(),
@@ -354,6 +355,7 @@ fn pull_logs_fetch_head_when_git_refuses_two_rebase_targets() {
             mode: Some(PullMode::Rebase),
         };
         let pull_and_push = Action::PullAndPush {
+            expected_head: None,
             remote: "origin".into(),
             branch: "linked".into(),
             upstream: "main".into(),
@@ -477,6 +479,7 @@ fn a_push_asks_gitlab_for_a_merge_request() {
     team.me.commit("b.txt", "csv\n", "Export CSV");
     let repo = Repo::open(team.me.path()).unwrap();
     let action = Action::Push {
+        expected_head: None,
         remote: "origin".into(),
         branch: "csv".into(),
         upstream: "csv".into(),
@@ -674,6 +677,7 @@ fn commits_pushed_on_an_edited_one_are_copied_over_before_the_push() {
     );
 
     let action = Action::ReplayAndPush {
+        expected_head: None,
         remote: "origin".into(),
         branch: "main".into(),
         upstream: "main".into(),
@@ -734,6 +738,7 @@ fn a_copied_commit_resolved_by_hand_is_not_copied_again() {
     assert_eq!(repo.tracking().unwrap().unwrap().replay.unwrap().base, old);
 
     let action = Action::ReplayAndPush {
+        expected_head: None,
         remote: "origin".into(),
         branch: "main".into(),
         upstream: "main".into(),
@@ -902,6 +907,7 @@ fn a_continue_stopped_before_its_commit_counts_nothing_as_copied() {
 
 fn replay(base: String, lease: String) -> Action {
     Action::ReplayAndPush {
+        expected_head: None,
         remote: "origin".into(),
         branch: "main".into(),
         upstream: "main".into(),
@@ -1094,6 +1100,7 @@ fn rejected_push_names_the_commits_in_the_way_and_pull_and_push_fixes_it() {
     assert_eq!(failure.remote_tip.as_deref(), Some(his.as_str()));
 
     let both = Action::PullAndPush {
+        expected_head: None,
         remote: "origin".into(),
         branch: "main".into(),
         upstream: "main".into(),
@@ -1128,6 +1135,7 @@ fn force_push_with_lease_refuses_when_the_remote_moved_again() {
     team.kirill.commit("d.txt", "again\n", "His second change");
     team.kirill.git(&["push", "-q", "origin", "main"]);
     let force = Action::Push {
+        expected_head: None,
         remote: "origin".into(),
         branch: "main".into(),
         upstream: "main".into(),
@@ -1148,6 +1156,7 @@ fn force_push_with_lease_refuses_when_the_remote_moved_again() {
     // With the lease at the remote's real tip the push goes through and replaces his commits.
     let tip = repo.remote_tip("origin", "main").unwrap();
     let force = Action::Push {
+        expected_head: None,
         remote: "origin".into(),
         branch: "main".into(),
         upstream: "main".into(),
@@ -1265,6 +1274,48 @@ fn history_keeps_tracking_after_terminal_push_when_a_tag_shares_the_branch_name(
 }
 
 #[test]
+fn commit_and_push_checks_the_reviewed_tip_checkout_and_destination_again() {
+    let mut team = Team::new();
+    let repo = Repo::open(team.me.path()).unwrap();
+    let original = team.me.git(&["rev-parse", "origin/main"]);
+    team.me.commit("reviewed.txt", "one", "Reviewed");
+    let reviewed = team.me.git(&["rev-parse", "HEAD"]);
+    let mut action = push(false);
+    if let Action::Push { expected_head, .. } = &mut action {
+        *expected_head = Some(reviewed.clone());
+    }
+    let plan = repo.plan(&action).unwrap();
+    assert_eq!(
+        plan.commands[0].display(),
+        format!("git push origin {reviewed}:refs/heads/main")
+    );
+    team.me.git(&["switch", "-q", "-c", "elsewhere"]);
+    assert!(matches!(
+        repo.perform(&action),
+        Err(oxbow_core::error::Error::Changed(_))
+    ));
+    team.me.git(&["switch", "-q", "main"]);
+    team.me.git(&["config", "branch.main.merge", "refs/heads/another"]);
+    assert!(matches!(
+        repo.perform(&action),
+        Err(oxbow_core::error::Error::Changed(_))
+    ));
+    team.me.git(&["config", "branch.main.merge", "refs/heads/main"]);
+    team.me.commit("other.txt", "two", "External commit");
+    assert!(matches!(
+        repo.perform(&action),
+        Err(oxbow_core::error::Error::Changed(_))
+    ));
+    assert!(repo.operation_log().unwrap().is_empty());
+    team.kirill.git(&["fetch", "-q", "origin"]);
+    assert_eq!(team.kirill.git(&["rev-parse", "origin/main"]), original);
+    // Even if the branch moves after the final check, the command sends only the reviewed tip.
+    repo.run(&plan.commands[0]).unwrap();
+    team.kirill.git(&["fetch", "-q", "origin"]);
+    assert_eq!(team.kirill.git(&["rev-parse", "origin/main"]), reviewed);
+}
+
+#[test]
 fn publishing_a_branch_sets_its_upstream() {
     let mut team = Team::new();
     team.me.git(&["switch", "-q", "-c", "feature/csv"]);
@@ -1272,6 +1323,7 @@ fn publishing_a_branch_sets_its_upstream() {
     let repo = Repo::open(team.me.path()).unwrap();
     assert!(repo.tracking().unwrap().is_none());
     let publish = Action::Push {
+        expected_head: repo.head().unwrap().commit,
         remote: "origin".into(),
         branch: "feature/csv".into(),
         upstream: "feature/csv".into(),
@@ -1477,6 +1529,7 @@ fn pull_and_push_uses_the_checked_commit_even_if_another_fetch_replaces_fetch_he
         }
     };
     let action = Action::PullAndPush {
+        expected_head: None,
         remote: "origin".into(),
         branch: "main".into(),
         upstream: "main".into(),
@@ -1534,6 +1587,7 @@ fn pull_and_push_without_autostash_stops_if_a_file_changes_during_fetch() {
     team.kirill.git(&["push", "-q", "origin", "main"]);
     let repo = Repo::open(team.me.path()).unwrap();
     let action = Action::PullAndPush {
+        expected_head: None,
         remote: "origin".into(),
         branch: "main".into(),
         upstream: "main".into(),
@@ -1670,6 +1724,7 @@ fn a_failing_pre_push_hook_is_recognized_and_can_be_skipped() {
     assert!(failure.output.contains("tests failed"));
 
     let skip = Action::Push {
+        expected_head: None,
         remote: "origin".into(),
         branch: "main".into(),
         upstream: "main".into(),
@@ -1771,6 +1826,7 @@ fn push_requires_a_complete_nonzero_lease_and_an_unambiguous_destination() {
     let repo = Repo::open(team.me.path()).unwrap();
     let plan = |branch: &str, lease: String| {
         repo.plan(&Action::Push {
+            expected_head: None,
             remote: "origin".into(),
             branch: "main".into(),
             upstream: branch.into(),
@@ -1829,4 +1885,57 @@ fn reftable_pull_keeps_automatic_updates_off_for_a_backup_in_range() {
     assert_eq!(team.me.git(&["rev-parse", "HEAD^"]), remote);
     assert_eq!(team.me.git(&["rev-parse", "backup/main-before-rebase"]), backup);
     assert_ne!(team.me.git(&["rev-parse", "HEAD"]), backup);
+}
+
+#[test]
+fn reviewed_push_can_publish_and_recreate_a_differently_named_upstream() {
+    let mut team = Team::new();
+    team.me.git(&["switch", "-q", "-c", "local"]);
+    let repo = Repo::open(team.me.path()).unwrap();
+    let mut action = Action::Push {
+        expected_head: repo.head().unwrap().commit,
+        remote: "origin".into(),
+        branch: "local".into(),
+        upstream: "published".into(),
+        set_upstream: true,
+        force: false,
+        lease: None,
+        no_verify: false,
+        submodules: false,
+        merge_request: None,
+    };
+    repo.perform(&action).unwrap();
+    assert_eq!(repo.tracking().unwrap().unwrap().branch, "published");
+    team.me.git(&["update-ref", "-d", "refs/remotes/origin/published"]);
+    assert!(repo.tracking().unwrap().unwrap().gone);
+    repo.plan(&action).unwrap();
+    if let Action::Push { set_upstream, .. } = &mut action {
+        *set_upstream = false;
+    }
+    repo.plan(&action).unwrap();
+    team.me.git(&["config", "branch.local.merge", "refs/heads/another"]);
+    assert!(matches!(repo.plan(&action), Err(oxbow_core::Error::Changed(_))));
+}
+
+#[test]
+fn both_combined_pushes_recheck_the_reviewed_head() {
+    let mut team = Team::new();
+    let repo = Repo::open(team.me.path()).unwrap();
+    let head = repo.head().unwrap().commit.unwrap();
+    let mut copy = replay(head.clone(), head.clone());
+    if let Action::ReplayAndPush { expected_head, .. } = &mut copy {
+        *expected_head = Some(head.clone());
+    }
+    let pull = Action::PullAndPush {
+        expected_head: Some(head),
+        remote: "origin".into(),
+        branch: "main".into(),
+        upstream: "main".into(),
+        no_verify: false,
+    };
+    team.me.commit("later", "new", "New local commit");
+    for action in [copy, pull] {
+        assert!(matches!(repo.perform(&action), Err(oxbow_core::Error::Changed(_))));
+    }
+    assert!(repo.operation_log().unwrap().is_empty());
 }

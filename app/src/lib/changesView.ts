@@ -28,6 +28,25 @@ export function worktreeCountParts({ files, staged, unstaged, untracked, conflic
   return parts;
 }
 
+/** One staging action can take files from both ordinary groups, or the share
+ *  belonging to one named list. Never fall back to unrelated files on a mixed pick. */
+export function commitStageOffer(
+  tracked: FileChange[], untracked: FileChange[], picked: FileChange[], fresh: FileChange[], filtering: boolean,
+  lists: { group: `cl:${string}`; files: FileChange[] }[] = [],
+) {
+  const selected = picked.length + fresh.length;
+  if (lists.length) {
+    if (lists.length > 1 || selected) return "multiple";
+    return { ...lists[0], label: "Stage Selected" };
+  }
+  const files = selected ? [...picked, ...fresh] : (tracked.length ? tracked : untracked);
+  if (!files.length) return null;
+  const group = files[0].status === "untracked" ? "untracked" : "unstaged";
+  const label = selected ? "Stage Selected" : filtering ? "Stage Shown"
+    : files.length === 1 ? "Stage 1 File" : `Stage All ${files.length} Files`;
+  return { group, files, label } as const;
+}
+
 export const NO_COMMIT_FILES = "No files will be committed";
 
 export interface CommitFooterState {
@@ -60,6 +79,105 @@ export function commitFooterText({ staged, amend, amendedCount, changelist, empt
   }
   const draft = summary?.trim();
   return draft ? `${status} · “${draft}”` : status;
+}
+
+export function commitFilePaths(staged: readonly { path: string }[], last: readonly { path: string }[]) {
+  const paths = staged.map(file => file.path);
+  if (!paths.length || !last.length) return paths;
+  const unique = new Set(paths);
+  for (const file of last) unique.add(file.path);
+  return [...unique];
+}
+
+/** Short single-line preview of filenames that go into the commit. */
+export function commitFilePreview(paths: readonly string[], max = 3): string {
+  if (!paths.length) return "";
+  const names = paths.slice(0, max).map((path) => path.slice(path.lastIndexOf("/") + 1));
+  if (paths.length <= max) return names.join(", ");
+  return `${names.join(", ")} +${paths.length - max} more`;
+}
+
+/** Full tooltip listing commit target paths and the jump hint. */
+export function commitFileTooltip(paths: readonly string[], heading: string, maxListed = 20): string {
+  const listed = paths.slice(0, maxListed);
+  const extra = paths.length > maxListed ? `\n…and ${paths.length - maxListed} more` : "";
+  return `${heading}\n${listed.join("\n")}${extra}\n\nClick to review in diff`;
+}
+
+export interface PostStageContext {
+  kind: "stage" | "stageHunk" | "stageChangelist";
+  group: "unstaged" | "untracked" | "changelist";
+  listId: string | null;
+  stagedPaths: ReadonlySet<string>;
+  stillUnstaged: boolean;
+  bulk: boolean;
+  fromBanner: boolean;
+  formOpen: boolean;
+  overview: boolean;
+  graphHidden: boolean;
+  shown: Shown | null;
+  nextUnstaged: Shown | null;
+  remaining: {
+    staged: number;
+    /** Includes edits assigned to named changelists. */
+    unstaged: readonly FileChange[];
+    conflicted: number;
+    groupCount: number;
+  };
+}
+
+export type PostStageDecision =
+  | { action: "stay"; foldAllStaged: boolean }
+  | { action: "show"; next: Shown; foldAllStaged: boolean };
+
+/** Choose where the diff column lands and whether existing staged files collapse after staging. */
+export function postStageTransition(ctx: PostStageContext): PostStageDecision {
+  if (ctx.remaining.staged === 0) return { action: "stay", foldAllStaged: false };
+  if (ctx.kind === "stageHunk" && ctx.stillUnstaged) return { action: "stay", foldAllStaged: false };
+
+  const { unstaged, conflicted } = ctx.remaining;
+  const stagedLastEverything = conflicted === 0 && unstaged.length === 0;
+  const stagedLastTracked =
+    ctx.group === "unstaged" && conflicted === 0 && unstaged.every((file) => file.status === "untracked");
+
+  if (ctx.bulk || stagedLastTracked || stagedLastEverything) {
+    if (ctx.overview && (stagedLastEverything || ctx.graphHidden)) {
+      return { action: "stay", foldAllStaged: true };
+    }
+    return { action: "show", next: { kind: "all", side: "staged" }, foldAllStaged: true };
+  }
+
+  const stagedCurrentOpenFile =
+    !ctx.overview &&
+    ctx.shown?.kind === "file" &&
+    ctx.shown.side === "unstaged" &&
+    ctx.stagedPaths.has(ctx.shown.path);
+
+  if (stagedCurrentOpenFile) {
+    if (ctx.formOpen || ctx.fromBanner) {
+      return { action: "show", next: { kind: "all", side: "staged" }, foldAllStaged: false };
+    }
+    if (ctx.nextUnstaged) {
+      return { action: "show", next: ctx.nextUnstaged, foldAllStaged: false };
+    }
+    return { action: "show", next: { kind: "all", side: "staged" }, foldAllStaged: false };
+  }
+
+  const stagedOpenGroup =
+    !ctx.overview &&
+    ctx.shown?.kind === "all" &&
+    ctx.shown.side === "unstaged" &&
+    (ctx.group === "untracked"
+      ? !!ctx.shown.untracked
+      : ctx.group === "unstaged"
+        ? !ctx.shown.untracked && !ctx.shown.list
+        : ctx.shown.list === ctx.listId);
+
+  if (stagedOpenGroup && ctx.remaining.groupCount === 0) {
+    return { action: "show", next: { kind: "all", side: "staged" }, foldAllStaged: false };
+  }
+
+  return { action: "stay", foldAllStaged: false };
 }
 
 /** One file on one side of the staging area, several files of one list selected together, or

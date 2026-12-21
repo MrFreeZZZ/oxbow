@@ -46,12 +46,32 @@ const aliases: Record<string, string> = {
   "oxbow.notifications.style": "toast",
   "oxbow.notifications.position": "toast",
   "oxbow.diff.wrap": "word wrap",
+  "oxbow.windows.showOpenInEditor": "general windows",
+  "update-check": "check now",
+};
+
+// Keep familiar paths searchable after settings move to a new page or group.
+const sectionAliases: Record<string, string> = {
+  Updates: "General",
+  "Fonts & Spacing": "Appearance Diff & Text",
+  Diff: "Diff & Text",
+  "Text Filters": "Diff & Text",
+};
+const groupAliases: Record<string, string> = {
+  "History & Branch Graph": "Interface Branches & graph",
+  Layout: "Diff display",
+  "Creating a Branch": "Where a new branch starts",
+  "Branch Defaults": "Branches",
+  Recovery: "Undo history Local History",
 };
 
 /** Match all words in the same row, including its section, group and setting keys. */
 export function filterGroup(section: string, group: Group, terms: string[], stored?: Stored): Group | null {
   const keys = group.setting?.keys ?? [];
-  const heading = [section, group.title, ...keys, ...keys.map((key) => aliases[key])].join(" ").toLowerCase();
+  const heading = [
+    section, sectionAliases[section], group.title, groupAliases[group.title ?? ""], group.resetLabel,
+    ...keys, ...keys.map((key) => aliases[key]),
+  ].join(" ").toLowerCase();
   const remaining = terms.filter((word) => !heading.includes(word));
   const groupStored = stored && storedSetting(group.setting, stored);
   const rows = group.rows.filter((row) => {

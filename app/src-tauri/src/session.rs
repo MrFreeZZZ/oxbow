@@ -268,18 +268,75 @@ impl Drop for RunStop {
     }
 }
 
+pub(crate) struct CandidateCursor {
+    pub(crate) id: u64,
+    pub(crate) search: oxbow_core::CandidateSearch,
+    pub(crate) cancel: Arc<AtomicBool>,
+    query: String,
+    seen: Mutex<Option<u64>>,
+}
+
+impl CandidateCursor {
+    pub(crate) fn is_current(&self, repo: &Repo, seen: Option<u64>) -> oxbow_core::Result<bool> {
+        if seen.is_some() && *self.seen.lock().expect("search generation") == seen {
+            return Ok(true);
+        }
+        if !self.search.is_current(repo)? {
+            return Ok(false);
+        }
+        *self.seen.lock().expect("search generation") = seen;
+        Ok(true)
+    }
+
+    pub(crate) fn new(
+        query: String,
+        search: oxbow_core::CandidateSearch,
+        cancel: Arc<AtomicBool>,
+        seen: Option<u64>,
+    ) -> Arc<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Arc::new(Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            query,
+            search,
+            seen: Mutex::new(seen),
+            cancel,
+        })
+    }
+}
+
+const MAX_LANES: usize = 128;
+
 struct ReadLane {
+    started: Instant,
+    searching: bool,
+    candidates: Option<Arc<CandidateCursor>>,
     cancel: Arc<AtomicBool>,
-    // StashDetails stops this lane when it stops displaying the comparison.
+    // Keep the displayed comparison alive until its view stops the lane.
     snapshot: Option<Arc<oxbow_core::compare::Snapshot>>,
+}
+
+impl Drop for ReadLane {
+    fn drop(&mut self) {
+        // Lane replacement, tab teardown and cancellation all run under the session
+        // mutex in some callers. Never remove scratch objects or free a cursor there.
+        let resources = (self.snapshot.take(), self.candidates.take());
+        if resources.0.is_some() || resources.1.is_some() {
+            tauri::async_runtime::spawn_blocking(move || drop(resources));
+        }
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct Slot {
+    pub(crate) shallow: Option<(u64, u64)>,
+    pub(crate) shallow_epoch: u64,
+    pub(crate) opened_at: Option<u64>,
+    activated: Option<Instant>,
     pub(crate) repo: Option<Repo>,
     pub(crate) commits: CommitCache,
     /// The canonical worktree and common Git directories serve different purposes.
-    workdir: PathBuf,
+    pub(crate) workdir: PathBuf,
     common: PathBuf,
     owner: String,
     legacy: bool,
@@ -355,6 +412,9 @@ impl Slot {
         self.cancel_reads();
 
         self.repo = None;
+        self.shallow = None;
+        self.shallow_epoch += 1;
+        self.opened_at = None;
         self.history = HistoryCache::default();
         self.changes = None;
         self.index_changes = None;
@@ -381,13 +441,23 @@ impl Slot {
         cache
     }
 
+    pub(crate) fn seen(&self) -> Option<u64> {
+        self.watch.as_ref().and_then(oxbow_core::Watch::seen)
+    }
+
     pub(crate) fn worktree_seen(&self) -> Option<u64> {
         self.watch.as_ref().and_then(oxbow_core::Watch::worktree_seen)
     }
 
-    pub(crate) fn keep_repo(&mut self, number: u64, fresh: &Repo) {
+    pub(crate) fn keep_repo(&mut self, number: u64, fresh: &Repo, seen: Option<u64>, refreshed: bool) {
         if number == self.history_reads {
             self.repo = Some(fresh.clone());
+            self.opened_at = seen;
+            if refreshed {
+                // Invalidate even a stamp being read when a missed shallow change is recovered.
+                self.shallow = None;
+                self.shallow_epoch += 1;
+            }
         }
     }
 
@@ -462,7 +532,11 @@ impl Slot {
             self.index_changes = None;
         }
         self.history_kept = number;
-        self.history = cache;
+        if !self.commits.evicted {
+            self.history = cache;
+        } else {
+            tauri::async_runtime::spawn_blocking(move || drop(cache));
+        }
         self.folders = folders;
         true
     }
@@ -527,16 +601,45 @@ impl Slot {
         true
     }
 
+    fn activate(&mut self) {
+        self.activated = Some(Instant::now());
+        self.commits.inactive = false;
+        self.commits.evicted = false;
+    }
+
+    fn evict_caches(&mut self) {
+        // The mounted tab still addresses working diffs and changelists by snapshot.
+        // Keep those snapshots, the repository and the Local History watch.
+        let history = std::mem::take(&mut self.history);
+        let commits = std::mem::take(&mut self.commits);
+        self.commits.inactive = true;
+        self.commits.evicted = true;
+        let repo = self.repo.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            drop((history, commits));
+            if let Some(repo) = repo {
+                repo.clear_line_cache();
+            }
+        });
+    }
+
     /// Keep the watch for Local History, even when the tab is out of sight.
     fn deactivate(&mut self) {
         if let Some(repo) = &self.repo {
             repo.clear_reflog_cache();
         }
         // Activation can be rolled back before the UI switches tabs. Mounted views
-        // stop their reads when actually hidden. Only counts require an active slot.
+        // stop their reads when actually hidden. A picker can own an entire Git walk.
+        self.lanes.retain(|_, lane| {
+            if lane.searching || lane.candidates.is_some() {
+                lane.cancel.store(true, Ordering::Relaxed);
+                return false;
+            }
+            true
+        });
         self.stop_lane("changes-counts");
         self.commits.inactive = true;
-        self.commits.trim();
+        self.commits.trim(Vec::new());
         self.folder_cache = FolderCache::default();
         if let Some(UndoWarmup::Running(cancel)) = &self.undo_warmup {
             cancel.store(true, Ordering::Relaxed);
@@ -565,6 +668,41 @@ impl Slot {
         Some(lane)
     }
 
+    pub(crate) fn search_lane(&mut self, name: String) -> Arc<AtomicBool> {
+        let cancel = self.lane(name.clone());
+        self.lanes.get_mut(&name).expect("search lane").searching = true;
+        cancel
+    }
+
+    pub(crate) fn keep_candidates(&mut self, name: &str, cursor: &Arc<CandidateCursor>) -> bool {
+        let Some(lane) = self.lanes.get_mut(name) else {
+            return false;
+        };
+        if cursor.cancel.load(Ordering::Relaxed) || !Arc::ptr_eq(&lane.cancel, &cursor.cancel) {
+            return false;
+        }
+        if let Some(saved) = &lane.candidates {
+            return Arc::ptr_eq(saved, cursor);
+        }
+        lane.candidates = Some(cursor.clone());
+        true
+    }
+
+    pub(crate) fn candidates(&self, name: &str, id: u64, query: Option<&str>) -> Option<&Arc<CandidateCursor>> {
+        let cursor = self.lanes.get(name)?.candidates.as_ref()?;
+        (cursor.id == id && query.is_none_or(|q| q == cursor.query)).then_some(cursor)
+    }
+
+    pub(crate) fn discard_candidates(&mut self, name: &str, cancel: &Arc<AtomicBool>) {
+        if self
+            .lanes
+            .get(name)
+            .is_some_and(|lane| Arc::ptr_eq(&lane.cancel, cancel))
+        {
+            self.stop_lane(name);
+        }
+    }
+
     pub(crate) fn keep_comparison(
         &mut self,
         name: &str,
@@ -574,7 +712,10 @@ impl Slot {
         let Some(lane) = self.lanes.get_mut(name) else {
             return false;
         };
-        if !Arc::ptr_eq(&lane.cancel, cancel) {
+        if cancel.load(Ordering::Relaxed) || !Arc::ptr_eq(&lane.cancel, cancel) {
+            return false;
+        }
+        if lane.snapshot.is_some() {
             return false;
         }
         lane.snapshot = result.snapshot.take();
@@ -589,9 +730,26 @@ impl Slot {
 
     fn replace_lane(&mut self, lane: String, cancel: &Arc<AtomicBool>) {
         self.stop_lane(&lane);
+        if self.lanes.len() >= MAX_LANES {
+            // Prefer a completed read, then the oldest abandoned cursor or read.
+            let oldest = self
+                .lanes
+                .iter()
+                .min_by_key(|(_, lane)| {
+                    let busy = Arc::strong_count(&lane.cancel) > 1 || lane.snapshot.is_some();
+                    (busy, lane.started)
+                })
+                .expect("full lanes")
+                .0
+                .clone();
+            self.stop_lane(&oldest);
+        }
         self.lanes.insert(
             lane,
             ReadLane {
+                started: Instant::now(),
+                searching: false,
+                candidates: None,
                 cancel: cancel.clone(),
                 snapshot: None,
             },
@@ -616,6 +774,33 @@ pub(crate) enum Cached {
     Page(Arc<DiffPage>),
 }
 
+impl Cached {
+    /// Walk potentially large diffs before taking the session lock.
+    pub(crate) fn entry(self, key: String) -> (String, Self, usize) {
+        let bytes = key.capacity()
+            + 128
+            + match &self {
+                Self::Detail(detail) => {
+                    size_of::<CommitDetail>()
+                        + detail.id.capacity()
+                        + detail.summary.capacity()
+                        + detail.body.capacity()
+                        + detail.author.name.capacity()
+                        + detail.author.email.capacity()
+                        + detail.committer.name.capacity()
+                        + detail.committer.email.capacity()
+                        + heap(&detail.parents)
+                        + detail.parents.iter().map(String::capacity).sum::<usize>()
+                        + heap(&detail.files)
+                        + detail.files.iter().map(file_size).sum::<usize>()
+                }
+                Self::Diffs(diffs) => diffs_size(diffs),
+                Self::Page(page) => diffs_size(&page.diffs),
+            };
+        (key, self, bytes)
+    }
+}
+
 /// Commit details and diffs by what they were asked with, the most recent last, kept under a
 /// budget of memory.
 #[derive(Default)]
@@ -623,6 +808,7 @@ pub(crate) struct CommitCache {
     entries: std::collections::VecDeque<(String, Cached, usize)>,
     bytes: usize,
     inactive: bool,
+    evicted: bool,
 }
 
 impl CommitCache {
@@ -632,7 +818,9 @@ impl CommitCache {
     const INACTIVE_BUDGET: usize = 4 * 1024 * 1024;
 
     fn budget(&self) -> usize {
-        if self.inactive {
+        if self.evicted {
+            0
+        } else if self.inactive {
             Self::INACTIVE_BUDGET
         } else {
             Self::BUDGET
@@ -647,51 +835,87 @@ impl CommitCache {
         Some(found)
     }
 
-    pub(crate) fn put(&mut self, key: String, value: Cached) {
-        let size = key.len()
-            + 128
-            + match &value {
-                Cached::Detail(detail) => 1024 + detail.files.len() * 256 + detail.body.len() + detail.summary.len(),
-                Cached::Diffs(diffs) => diffs_size(diffs),
-                Cached::Page(page) => diffs_size(&page.diffs),
-            };
+    pub(crate) fn put(&mut self, (key, value, size): (String, Cached, usize)) {
         // Never admit a single result larger than the inactive budget or a quarter of the active one.
         if size > (Self::BUDGET / 4).min(self.budget()) {
             return;
         }
+        let mut retired = Vec::new();
         if let Some(at) = self.entries.iter().position(|(k, ..)| *k == key)
-            && let Some((.., old)) = self.entries.remove(at)
+            && let Some(old) = self.entries.remove(at)
         {
-            self.bytes -= old;
+            self.bytes -= old.2;
+            retired.push(old);
         }
         self.bytes += size;
         self.entries.push_back((key, value, size));
-        self.trim();
+        self.trim(retired);
     }
 
-    fn trim(&mut self) {
+    fn trim(&mut self, mut retired: Vec<(String, Cached, usize)>) {
         while self.bytes > self.budget() {
-            let Some((.., old)) = self.entries.pop_front() else {
+            let Some(old) = self.entries.pop_front() else {
                 break;
             };
-            self.bytes -= old;
+            self.bytes -= old.2;
+            retired.push(old);
+        }
+        // Retiring a tab can release tens of MiB of nested diff allocations.
+        if !retired.is_empty() {
+            tauri::async_runtime::spawn_blocking(move || drop(retired));
         }
     }
 }
 
-/// About what `diffs` take in memory, in bytes.
-fn diffs_size(diffs: &[FileDiff]) -> usize {
-    diffs
-        .iter()
-        .map(|d| {
-            512 + d.file.path.len()
-                + d.hunks
-                    .iter()
-                    .flat_map(|h| &h.lines)
-                    .map(|l| 96 + l.text.len() * 2)
-                    .sum::<usize>()
-        })
-        .sum()
+fn heap<T>(values: &Vec<T>) -> usize {
+    values.capacity() * size_of::<T>()
+}
+
+fn file_size(file: &oxbow_core::FileChange) -> usize {
+    let mut bytes = file.path.capacity() + file.old_path.as_ref().map_or(0, String::capacity);
+    if let Some(mode) = &file.mode {
+        bytes += mode.old.capacity() + mode.new.capacity();
+    }
+    if let Some(eol) = &file.eol {
+        bytes += eol.from.capacity() + eol.to.capacity();
+    }
+    if let Some(lfs) = &file.lfs {
+        for pointer in lfs.old.iter().chain(&lfs.new) {
+            bytes += pointer.oid.capacity();
+        }
+    }
+    bytes
+}
+
+/// Count reserved capacities as well as live lines. Submodule moves are never cached.
+fn diffs_size(diffs: &Vec<FileDiff>) -> usize {
+    let mut bytes = heap(diffs);
+    for diff in diffs {
+        bytes += file_size(&diff.file);
+        for source in diff.old.iter().chain(&diff.new) {
+            bytes += match source {
+                oxbow_core::Source::Blob { id } => id.capacity(),
+                oxbow_core::Source::Worktree { path } => path.capacity(),
+            };
+        }
+        bytes += heap(&diff.hunks);
+        for hunk in &diff.hunks {
+            bytes += hunk.header.capacity()
+                + hunk.check.capacity()
+                + heap(&hunk.runs)
+                + hunk.runs.iter().map(String::capacity).sum::<usize>()
+                + heap(&hunk.lines);
+            for line in &hunk.lines {
+                bytes += line.text.capacity()
+                    + line.old_text.as_ref().map_or(0, String::capacity)
+                    + line.secret.as_ref().map_or(0, String::capacity);
+                if let Some(words) = &line.words {
+                    bytes += heap(words) + words.iter().map(|word| word.text.capacity()).sum::<usize>();
+                }
+            }
+        }
+    }
+    bytes
 }
 
 pub(crate) struct Repositories {
@@ -727,12 +951,12 @@ struct RepoWindow {
 pub(crate) struct RepoNotice {
     session: u64,
     event: &'static str,
-    payload: serde_json::Value,
+    payload: Box<serde_json::value::RawValue>,
 }
 
 impl RepoNotice {
     fn send(channel: &Channel<Self>, address: &Address, event: &'static str, payload: impl Serialize) {
-        if let Ok(payload) = serde_json::to_value(payload) {
+        if let Ok(payload) = serde_json::value::to_raw_value(&payload) {
             let _ = channel.send(Self {
                 session: address.id,
                 event,
@@ -782,20 +1006,67 @@ pub(crate) enum Opened {
 
 /// Keep the working-folder key usable after Git removes the last path component.
 pub(crate) fn workdir_key(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let mut resolved = PathBuf::new();
+    let mut tail = path.as_path();
     for ancestor in path.ancestors() {
         if let Ok(canonical) = ancestor.canonicalize() {
-            let tail = path.strip_prefix(ancestor).expect("ancestor");
-            return if tail.as_os_str().is_empty() {
-                canonical
-            } else {
-                canonical.join(tail)
-            };
+            resolved = canonical;
+            tail = path.strip_prefix(ancestor).expect("ancestor");
+            break;
         }
     }
-    path.to_path_buf()
+    for component in tail.components() {
+        match component {
+            std::path::Component::CurDir => (),
+            std::path::Component::ParentDir => {
+                resolved.pop();
+            }
+            other => resolved.push(other),
+        }
+    }
+    #[cfg(windows)]
+    if resolved.is_absolute()
+        && let Some(std::path::Component::Prefix(prefix)) = resolved.components().next()
+    {
+        use std::path::Prefix;
+        // A missing drive or disconnected share has no canonical ancestor. Match
+        // the verbatim key that canonicalize returned while it was available.
+        match prefix.kind() {
+            Prefix::Disk(letter) => {
+                let mut key = PathBuf::from(format!(r"\\?\{}:\", char::from(letter)));
+                key.extend(resolved.components().skip(2));
+                return key;
+            }
+            Prefix::UNC(server, share) => {
+                let mut root = std::ffi::OsString::from(r"\\?\UNC\");
+                root.push(server);
+                root.push(r"\");
+                root.push(share);
+                root.push(r"\");
+                let mut key = PathBuf::from(root);
+                key.extend(resolved.components().skip(2));
+                return key;
+            }
+            _ => {}
+        }
+    }
+    resolved
 }
 
 impl Repositories {
+    fn trim_inactive(&mut self, label: &str) {
+        let mut hidden: Vec<_> = self
+            .slots
+            .iter_mut()
+            .filter(|(_, slot)| slot.owner == label && slot.commits.inactive && !slot.commits.evicted)
+            .collect();
+        hidden.sort_unstable_by_key(|(id, slot)| std::cmp::Reverse((slot.activated, **id)));
+        for (_, slot) in hidden.into_iter().skip(4) {
+            slot.evict_caches();
+        }
+    }
+
     fn address(&self, id: u64) -> Option<Address> {
         self.slots.get(&id).map(|slot| Address {
             window: slot.owner.clone(),
@@ -1373,7 +1644,7 @@ impl Session {
         let path = active.map(|id| {
             let slot = repositories.slots.get_mut(&id).expect("active tab");
             slot.published = true;
-            slot.commits.inactive = false;
+            slot.activate();
             slot.workdir.clone()
         });
         let revision = repositories.next_id();
@@ -1381,6 +1652,7 @@ impl Session {
         window.active = active;
         window.replacing = revision;
         let removed = self.detach_tabs(&mut repositories, ids);
+        repositories.trim_inactive(label);
         drop(repositories);
         drop(removed);
         Ok(path)
@@ -1570,6 +1842,7 @@ impl Session {
         slot.published = true;
         if !active {
             slot.deactivate();
+            repositories.trim_inactive(&address.window);
         }
         Ok(())
     }
@@ -1597,7 +1870,7 @@ impl Session {
             .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;
         let legacy = replacing.is_some();
         slot.legacy |= legacy;
-        slot.commits.inactive = false;
+        slot.activate();
         slot.published = true;
         if repositories.windows[&address.window].active == Some(address.id) {
             return Ok(());
@@ -1612,6 +1885,7 @@ impl Session {
         {
             slot.deactivate();
         }
+        repositories.trim_inactive(&address.window);
         let old = previous
             .filter(|_| legacy)
             .and_then(|id| self.detach(&mut repositories, id));
@@ -1817,12 +2091,18 @@ pub(crate) fn repo_events(
 /// Stop the reads running in `lanes`: what they would answer is no longer wanted, as the
 /// search was cleared or the commit panel closed.
 #[tauri::command]
-pub(crate) fn stop_reads(window: RepoRequest, session: State<'_, Session>, lanes: Vec<String>) {
-    // Drop any scratch directories outside the session lock.
+pub(crate) async fn stop_reads(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    lanes: Vec<String>,
+) -> CommandResult<()> {
     session.slot(&window, |slot| {
-        lanes.iter().filter_map(|name| slot.stop_lane(name)).collect::<Vec<_>>()
+        for name in lanes {
+            slot.stop_lane(&name);
+        }
     });
     session.turns.wake_waiters();
+    Ok(())
 }
 
 /// Stop the action running in this window's sheet.
@@ -1888,6 +2168,80 @@ mod tests {
         assert!(warming.cancel.load(Ordering::Relaxed));
     }
 
+    #[test]
+    fn candidate_cursor_is_local_to_query_and_tab() {
+        let repo = repo("candidate-cursor");
+        let mut tab = Slot::default();
+        let other = Slot::default();
+        let cancel = tab.lane("base".into());
+        let search = repo.candidate_search("first", cancel.clone()).unwrap();
+        let cursor = CandidateCursor::new("first".into(), search, cancel.clone(), None);
+        let id = cursor.id;
+        assert!(tab.keep_candidates("base", &cursor));
+        assert!(tab.candidates("base", id, Some("first")).is_some());
+        assert!(tab.candidates("base", id, Some("other")).is_none());
+        assert!(tab.candidates("compare", id, None).is_none());
+        assert!(other.candidates("base", id, None).is_none());
+        let compare = tab.lane("compare".into());
+        tab.lane("base".into());
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(!compare.load(Ordering::Relaxed));
+        assert!(tab.candidates("base", id, None).is_none());
+        tab.close();
+        assert!(compare.load(Ordering::Relaxed));
+        std::fs::remove_dir_all(repo.workdir()).unwrap();
+    }
+
+    #[test]
+    fn only_a_live_search_can_publish_or_discard_its_cursor() {
+        let repo = repo("search-lanes");
+        let mut slot = Slot::default();
+        let start = |slot: &mut Slot| {
+            let cancel = slot.search_lane("search".into());
+            let search = repo.candidate_search("", cancel.clone()).unwrap();
+            CandidateCursor::new(String::new(), search, cancel, None)
+        };
+        let stale = start(&mut slot);
+        let stopped = start(&mut slot);
+        assert!(!slot.keep_candidates("search", &stale));
+        stopped.cancel.store(true, Ordering::Relaxed);
+        assert!(!slot.keep_candidates("search", &stopped));
+        let current = start(&mut slot);
+        slot.discard_candidates("search", &stale.cancel);
+        assert!(slot.keep_candidates("search", &current));
+        slot.discard_candidates("search", &current.cancel);
+        assert!(current.cancel.load(Ordering::Relaxed));
+        assert!(!slot.keep_candidates("search", &current));
+        let live = start(&mut slot);
+        assert!(slot.keep_candidates("search", &live));
+        let pending = slot.search_lane("pending".into());
+        slot.deactivate();
+        assert!(live.cancel.load(Ordering::Relaxed));
+        assert!(pending.load(Ordering::Relaxed));
+        assert!(slot.candidates("search", live.id, None).is_none());
+        std::fs::remove_dir_all(repo.workdir()).unwrap();
+    }
+
+    #[test]
+    fn lanes_are_bounded_and_eviction_cancels_the_oldest_read() {
+        let mut slot = Slot::default();
+        let old = slot.lane("first".into());
+        std::thread::sleep(Duration::from_millis(1));
+        let active: Vec<_> = (0..MAX_LANES).map(|i| slot.lane(i.to_string())).collect();
+        assert!(old.load(Ordering::Relaxed));
+        assert_eq!(slot.lanes.len(), MAX_LANES);
+        assert!(active.iter().all(|cancel| !cancel.load(Ordering::Relaxed)));
+    }
+
+    #[test]
+    fn normalizes_missing_worktree_suffix() {
+        let dir = std::env::temp_dir();
+        assert_eq!(
+            workdir_key(&dir.join("oxbow-absent/.././removed")),
+            dir.canonicalize().unwrap().join("removed")
+        );
+    }
+
     /// A repository with one commit in a folder of its own.
     fn repo(name: &str) -> Repo {
         let dir = std::env::temp_dir().join(format!("oxbow-slot-{name}-{}", std::process::id()));
@@ -1907,6 +2261,45 @@ mod tests {
         git(&["add", "a.txt"]);
         git(&["commit", "-q", "-m", name]);
         Repo::open(&dir).unwrap()
+    }
+
+    fn await_cleanup(snapshot: std::sync::Weak<oxbow_core::compare::Snapshot>) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while snapshot.strong_count() > 0 {
+            assert!(Instant::now() < until, "Snapshot not released");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn working_comparison_belongs_to_its_lane() {
+        use oxbow_core::WorkingScope::{AllChanges, StagedOnly};
+
+        let repo = repo("working-comparison");
+        let mut slot = Slot::default();
+        slot.open(repo.clone());
+        std::fs::write(repo.workdir().join("a.txt"), "disk").unwrap();
+        let compare = |scope| repo.compare_working_tree("refs/heads/main", scope).unwrap().comparison;
+        let first = slot.lane("view".into());
+        let mut shown = compare(AllChanges);
+        let owner = Arc::downgrade(shown.snapshot.as_ref().unwrap());
+        assert!(slot.keep_comparison("view", &first, &mut shown));
+        let stale = slot.lane("pending".into());
+        let mut late = compare(StagedOnly);
+        let current = slot.lane("pending".into());
+        assert!(!slot.keep_comparison("pending", &stale, &mut late));
+        current.store(true, Ordering::Relaxed);
+        assert!(!slot.keep_comparison("pending", &current, &mut late));
+        assert!(owner.upgrade().is_some());
+        assert_eq!(repo.tree_files(&shown.from, &shown.target_id).unwrap().len(), 1);
+        let last = slot.lane("pending".into());
+        let reader = owner.upgrade().unwrap();
+        slot.close();
+        assert!(!slot.keep_comparison("pending", &last, &mut late));
+        assert!(owner.upgrade().is_some());
+        drop(reader);
+        await_cleanup(owner);
+        std::fs::remove_dir_all(repo.workdir()).unwrap();
     }
 
     #[test]
@@ -1938,7 +2331,7 @@ mod tests {
         slot.lane("other".into());
         assert_eq!(repo.tree_files(&from, &to).unwrap().len(), 1);
         slot.stop_lane("view");
-        assert!(snapshot.upgrade().is_none());
+        await_cleanup(snapshot);
         assert!(!slot.keep_comparison("view", &current, &mut late));
         slot.close();
         std::fs::remove_dir_all(repo.workdir()).unwrap();
@@ -2129,6 +2522,58 @@ mod tests {
     }
 
     #[test]
+    fn memory_budget_counts_fragments_and_old_text() {
+        let repo = repo("diff-size");
+        let mut diffs = repo
+            .commit_diff(
+                &repo.head().unwrap().commit.unwrap(),
+                None,
+                oxbow_core::DiffContext::Compact,
+            )
+            .unwrap();
+        let initial = diffs_size(&diffs);
+        let hunk = &mut diffs[0].hunks[0];
+        hunk.check = "x".repeat(2000);
+        hunk.runs.push("y".repeat(3000));
+        hunk.lines[0].words = Some(vec![oxbow_core::WordPart {
+            text: "z".repeat(4000),
+            changed: true,
+        }]);
+        hunk.lines[0].old_text = Some("w".repeat(5000));
+        assert!(diffs_size(&diffs) >= initial + 14000);
+        std::fs::remove_dir_all(repo.workdir()).unwrap();
+    }
+
+    #[test]
+    fn cold_tabs_keep_working_snapshots_but_return_history_memory() {
+        let repo = repo("eviction");
+        let mut repositories = Repositories::default();
+        for id in 1..=6 {
+            let mut slot = Slot {
+                owner: "main".into(),
+                ..Slot::default()
+            };
+            slot.open(repo.clone());
+            read_history(&mut slot, |_| {});
+            slot.deactivate();
+            repositories.slots.insert(id, slot);
+        }
+        repositories.slots.get_mut(&1).unwrap().activate();
+        repositories.trim_inactive("main");
+        let cold = &repositories.slots[&2];
+        assert!(cold.history.is_empty());
+        assert_eq!(cold.commits.budget(), 0);
+        assert!(cold.changes.is_some());
+        assert!(!repositories.slots[&1].history.is_empty());
+        assert!(!repositories.slots[&3].history.is_empty());
+        let again = repositories.slots.get_mut(&2).unwrap();
+        again.activate();
+        read_history(again, |_| {});
+        assert!(!again.history.is_empty());
+        std::fs::remove_dir_all(repo.workdir()).unwrap();
+    }
+
+    #[test]
     fn inactive_tabs_trim_old_diffs_and_limit_late_results() {
         let mut slot = Slot::default();
         let size = CommitCache::INACTIVE_BUDGET;
@@ -2136,15 +2581,15 @@ mod tests {
         let mut detail = repo.commit_detail(&repo.head().unwrap().commit.unwrap()).unwrap();
         detail.body = "x".repeat(size / 2);
         let entry = Cached::Detail(Arc::new(detail));
-        slot.commits.put("old".into(), entry.clone());
-        slot.commits.put("recent".into(), entry.clone());
+        slot.commits.put(entry.clone().entry("old".into()));
+        slot.commits.put(entry.clone().entry("recent".into()));
         assert!(slot.commits.bytes > size);
         let diff = slot.lane("changes-unstaged".into());
         slot.deactivate();
         assert!(slot.commits.get("old").is_none());
         assert!(slot.commits.get("recent").is_some());
         assert_eq!(slot.commits.budget(), size);
-        slot.commits.put("late".into(), entry);
+        slot.commits.put(entry.entry("late".into()));
         assert!(slot.commits.get("recent").is_none());
         assert!(slot.commits.get("late").is_some());
         assert!(slot.commits.bytes <= size);

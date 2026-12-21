@@ -99,3 +99,45 @@ test("branch sync stops if the checkout or active tab changes during a read", as
     assert.deepEqual(requests, change === "none" ? ["topic"] : []);
   }
 });
+
+test("a stale upstream kept for display cannot authorize Push, even during Retry", () => {
+  const app = fs.readFileSync(new URL("../src/App.svelte", import.meta.url), "utf8");
+  const remote = fs.readFileSync(new URL("../src/lib/remote.ts", import.meta.url), "utf8");
+  const context = app.slice(app.indexOf("  const unpushed ="), app.indexOf("  const pullBlock ="));
+  const block = remote.slice(remote.indexOf("function target("), remote.indexOf("export function canPull(")).replace("export function", "function");
+  const check = Function("history", "reads", "headColor", "$derived", "errorLine", ts.transpile(
+    context + block + 'return syncBlock(remoteCtx, "push");', { target: ts.ScriptTarget.ES2022 },
+  ));
+  const history = { head: { branch: "topic" }, rows: [], tracking: { remote: "old", branch: "old" } };
+  for (const phase of ["stale", "loading", "failed", "ready"]) {
+    const tracking = { phase, error: phase === "ready" ? null : "read failed", at: 1 };
+    const reason = check(history, { tracking }, 0, (v: unknown) => v, String);
+    if (phase === "ready") assert.equal(reason, null);
+    else assert.equal(reason.fixes[0].fix, "retry", phase);
+  }
+});
+
+test("Commit & Push always reviews a fresh child commit on the same active branch", async () => {
+  const app = fs.readFileSync(new URL("../src/App.svelte", import.meta.url), "utf8");
+  const source = app.slice(app.indexOf("  async function pushAfterCommit("), app.indexOf("  activity.queueBlocked ="));
+  for (const change of ["blocked", "checkout", "tab", "stale", "otherParent", "busy", "otherRepo", "publish", "push"]) {
+    const remoteCtx = { branch: "topic", tracking: change === "publish" ? null : { gone: false } };
+    const requests: unknown[] = [];
+    const notices: string[] = [];
+    let active = true;
+    const deps = {
+      remoteCtx, repo: { path: "/demo" }, history: { submodules: ["module"] }, activity: { hasFetch: change === "busy", queued: [] },
+      headRow: { id: change === "stale" ? "before" : "after", parents: [change === "otherParent" ? "other" : "before"] },
+      scope: { isActive: () => active }, syncBlock: () => change === "blocked" ? {} : null,
+      loader: { refreshForSync: async () => { if (change === "checkout") remoteCtx.branch = "main"; } },
+      api: { unpushedSubmodules: async () => { if (change === "tab") active = false; return ["module"]; } },
+      pushRequest: (ctx: typeof remoteCtx & { expectedHead: string }, subs: string[]) => ({ branch: ctx.branch, expectedHead: ctx.expectedHead, subs }),
+      confirm: { run: (request: unknown) => requests.push(request), say: (text: string) => notices.push(text) },
+      refresh: async () => {}, checkRemoteTags: () => {}, openConflicts: () => {},
+    };
+    const push = Function(...Object.keys(deps), ts.transpile(source + "return pushAfterCommit;", { target: ts.ScriptTarget.ES2022 }))(...Object.values(deps));
+    await push(change === "otherRepo" ? "/elsewhere" : "/demo", "topic", "before");
+    assert.deepEqual(notices, ["otherRepo", "push", "publish"].includes(change) ? [] : ["Committed locally. Review the current branch before pushing."], change);
+    assert.deepEqual(requests, ["push", "publish"].includes(change) ? [{ branch: "topic", expectedHead: "after", subs: ["module"], always: true }] : [], change);
+  }
+});

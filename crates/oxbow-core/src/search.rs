@@ -150,82 +150,15 @@ impl CompareCandidate {
                 .to_owned(),
             author_name: author.name.to_str_lossy().into_owned(),
             author_email: author.email.to_str_lossy().into_owned(),
-            time: author.time().map(|t| t.seconds).unwrap_or_default(),
+            time: commit.time().map(|t| t.seconds).unwrap_or_default(),
         })
     }
 }
 
-impl Repo {
-    /// Each word can match a different field. Walk from all branch and tag tips and
-    /// detached HEAD, independently of History's branch filter and current page.
-    pub fn compare_candidates(&self, query: &str) -> Result<Vec<CompareCandidate>> {
-        use gix::revision::walk::Sorting;
-        const MAX_MATCHES: usize = 100;
-        let mut matches = Vec::new();
-        let lower = query.to_lowercase();
-        let words: Vec<_> = lower.split_whitespace().collect();
-        if words.is_empty() {
-            return Ok(matches);
-        }
-        let repo = self.local();
-        // A pasted SHA can name a commit no branch or tag reaches anymore.
-        // Check the object database first, before applying the history result limit.
-        let prefix = lower.trim();
-        let direct = if crate::compare::is_commit_hex(prefix) {
-            self.commit_from_hex_prefix(prefix, true)
-        } else {
-            None
-        };
-        if let Some(id) = &direct {
-            let commit = crate::commit::find_commit(&repo, id)?;
-            matches.push(CompareCandidate::from_commit(&commit)?);
-            if prefix.len() == id.len() {
-                return Ok(matches);
-            }
-        }
-        let mut tips: Vec<_> = self
-            .refs()?
-            .into_iter()
-            .map(|r| r.target)
-            .chain(self.head()?.commit)
-            .filter_map(|id| gix::ObjectId::from_hex(id.as_bytes()).ok())
-            .collect();
-        tips.sort_unstable();
-        tips.dedup();
-        if tips.is_empty() {
-            return Ok(matches);
-        }
-        let walk = repo
-            .rev_walk(tips)
-            .sorting(Sorting::ByCommitTime(Default::default()))
-            .all()
-            .map_err(Error::git)?;
-        for info in walk {
-            crate::cli::check_stop()?;
-            let info = info.map_err(Error::git)?;
-            let id = info.id.to_string();
-            if direct.as_ref() == Some(&id) {
-                continue;
-            }
-            let commit = info.object().map_err(Error::git)?;
-            let author = commit.author().map_err(Error::git)?;
-            let name = author.name.to_str_lossy();
-            let email = author.email.to_str_lossy();
-            let message = commit.message_raw_sloppy().to_str_lossy();
-            let text = format!("{name}\n{email}\n{message}").to_lowercase();
-            if words
-                .iter()
-                .all(|word| text.contains(word) || (word.len() >= 4 && id.starts_with(word)))
-            {
-                matches.push(CompareCandidate::from_commit(&commit)?);
-                if matches.len() == MAX_MATCHES {
-                    break;
-                }
-            }
-        }
-        Ok(matches)
-    }
+mod compare_candidates;
+pub use compare_candidates::{CandidatePage, CandidateSearch};
 
+impl Repo {
     pub fn search(&self, query: &SearchQuery) -> Result<SearchResult> {
         self.search_with(query, &std::sync::atomic::AtomicBool::new(false))
     }
@@ -271,11 +204,11 @@ impl Repo {
         Ok(SearchResult { hits, more, command })
     }
 
-    /// The full id of the commit whose id starts with `prefix` (4 to 40 hex digits), anywhere in
+    /// The full id of the commit whose id starts with `prefix` (4 to 64 hex digits), anywhere in
     /// the repository; `None` when no commit or more than one does.
     pub fn resolve_commit(&self, prefix: &str) -> Option<String> {
         let prefix = prefix.trim();
-        if !(4..=40).contains(&prefix.len()) || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !crate::compare::is_commit_hex(prefix) {
             return None;
         }
         self.commit_from_hex_prefix(prefix, false)

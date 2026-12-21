@@ -196,29 +196,39 @@ impl Repo {
     /// The checks that will run before a commit, as the sheets show them before its command:
     /// `ruff check . && npm test`. `None` when none is on, or in Restricted.
     pub(crate) fn checks_before(&self) -> Option<String> {
-        if crate::trust::is_restricted(self.workdir()) {
-            return None;
-        }
-        let on: Vec<String> = self
-            .commit_checks()
-            .ok()?
-            .into_iter()
-            .filter(|c| c.on)
-            .map(|c| c.command)
-            .collect();
+        let on = self.enabled_commit_checks().ok()?;
         (!on.is_empty()).then(|| on.join(" && "))
     }
 
-    /// Run the checks that are on, one after another, each shown in `on_event` and the Console.
-    /// The first that fails stops the rest: [`Error::Check`]. In Restricted none runs, as no hook
-    /// does. Setting `cancel` stops the running one.
-    pub(crate) fn run_commit_checks(&self, on_event: &mut dyn FnMut(ActionEvent), cancel: &AtomicBool) -> Result<()> {
+    pub(crate) fn enabled_commit_checks(&self) -> Result<Vec<String>> {
         if crate::trust::is_restricted(self.workdir()) {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        let checks = self.commit_checks()?;
-        for check in checks.iter().filter(|c| c.on) {
-            let command = shell_command(&check.command);
+        Ok(self
+            .commit_checks()?
+            .into_iter()
+            .filter(|c| c.on)
+            .map(|c| c.command)
+            .collect())
+    }
+
+    /// Stop at the first failure. Only commands that inspect the index see a
+    /// changelist's staged content. Tools reading files still see the working copy.
+    pub(crate) fn run_commit_checks(
+        &self,
+        checks: Vec<String>,
+        index: Option<&crate::changelists::CheckIndex>,
+        on_event: &mut dyn FnMut(ActionEvent),
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        for check in checks {
+            if crate::trust::is_restricted(self.workdir()) {
+                return Ok(());
+            }
+            let mut command = shell_command(&check);
+            if let Some(index) = index {
+                command = index.command(command);
+            }
             on_event(ActionEvent::Command {
                 display: command.display(),
             });
@@ -242,7 +252,7 @@ impl Repo {
                 Ok(_) => {}
                 Err(Error::Command { code, .. }) => {
                     return Err(Error::Check(Box::new(CheckFailure {
-                        command: check.command.clone(),
+                        command: check,
                         code,
                         output: Vec::from(lines).join("\n").trim_end().to_owned(),
                     })));

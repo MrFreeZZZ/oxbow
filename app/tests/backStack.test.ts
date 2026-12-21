@@ -1,5 +1,6 @@
 import { LIMIT, amend, canBack, canForward, crumbs, detailOfPlace, emptyTrail, go, nameOfPlace, placeKey, visit, type HistoryPosition, type Place, type Trail } from "../src/lib/backStack.ts";
 import { Keymap } from "../src/lib/shortcuts.ts";
+import { commitSubject, locationOf } from "../src/lib/customComparison.ts";
 import assert from "node:assert/strict";
 
 const history = (commit: string | null, scroll: HistoryPosition | null = null): Place => ({ view: "history", commit, scroll });
@@ -171,4 +172,25 @@ const walk = (...places: Place[]): Trail => places.reduce((t, p) => visit(t, p),
   assert.deepEqual(back.places[back.at], local);
   const forward = go(back, 1)!;
   assert.deepEqual(forward.places[forward.at], tag);
+}
+
+// A working snapshot is reconstructed from its base and scope, never from a temporary tree id.
+{
+  const all: Place = { view: "compare", base: "refs/heads/main", target: { kind: "workingCopy", scope: "allChanges" }, mode: "tips" };
+  const staged: Place = { ...all, target: { kind: "workingCopy", scope: "stagedOnly" } };
+  const trail = walk(all, staged);
+  assert.equal(detailOfPlace(staged, () => undefined, null), "Working Copy · Staged Only with main");
+  const back = go(trail, 0)!;
+  assert.deepEqual(back.places[back.at], all);
+  assert.deepEqual(go(back, 1)!.places[1], staged);
+}
+
+// Back restores a searched commit even if it is outside History and Recent was cleared.
+{
+  const base = { kind: "commit", id: "c".repeat(40), summary: "Old revision" } as const;
+  const query = locationOf({ base, target: { kind: "workingCopy", scope: "allChanges" }, mode: "tips" });
+  const trail = walk({ view: "compare", ...query }, history(null));
+  const restored = go(trail, 0)!.places[0];
+  assert.ok(restored.view === "compare");
+  assert.equal(commitSubject(restored.custom, restored.base), base.summary);
 }

@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  // Lucide 0.468.0, see THIRD-PARTY-NOTICES.txt.
+  // Lucide 1.94.0 (GitHub and GitLab from 0.468.0), see THIRD-PARTY-NOTICES.txt.
   import { lucideArrowUp } from "./icons";
   import type { Snippet } from "svelte";
   import type { Section } from "./settingsRows";
@@ -19,7 +19,7 @@
     | "git-merge" | "git-graph" | "split" | "file-down" | "cherry" | "rotate-ccw"
     | "git-compare-arrows" | "archive-restore" | "eye-off" | "folder-open" | "database" | "search-code"
     | "key-round" | "cloud-off" | "webhook" | "folder-git-2" | "lock-open" | "log-out"
-    | "log-in" | "pause" | "calendar-days" | "list-ordered" | "lightbulb" | "target"
+    | "log-in" | "pause" | "play" | "calendar-days" | "list-ordered" | "lightbulb" | "target"
     | "list-x" | "activity" | "clock" | "rotate-cw" | "circle-stop"
     | "arrow-left-right" | "corner-up-right" | "file-text" | "circle-dashed" | "circle-alert"
     | "circle-x" | "minimize-2" | "maximize-2" | "sliders-horizontal" | "calendar"
@@ -35,7 +35,10 @@
     return {
       "general": iconGeneral,
       "settings": iconGeneral,
+      "updates": iconRefreshCw,
       "theme": iconTheme,
+      "fonts": iconText,
+      "filters": iconSlidersHorizontal,
       "diff": iconDiff,
       "keys": iconKeys,
       "keyboard": iconKeys,
@@ -144,6 +147,7 @@
       "log-out": iconLogOut,
       "log-in": iconLogIn,
       "pause": iconPause,
+      "play": iconPlay,
       "calendar-days": iconCalendarDays,
       "list-ordered": iconListOrdered,
       "lightbulb": iconLightbulb,
@@ -221,7 +225,7 @@
 {/if}
 
 {#snippet iconGeneral()}
-  <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+  <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" />
   <circle cx="12" cy="12" r="3" />
 {/snippet}
 
@@ -256,16 +260,15 @@
 {/snippet}
 
 {#snippet iconAccounts()}
-  <path d="M18 20a6 6 0 0 0-12 0" />
-  <circle cx="12" cy="10" r="4" />
+  <path d="M17.925 20.056a6 6 0 0 0-11.851.001" />
+  <circle cx="12" cy="11" r="4" />
   <circle cx="12" cy="12" r="10" />
 {/snippet}
 
 {#snippet iconGit()}
-  <line x1="6" x2="6" y1="3" y2="15" />
+  <path d="M15 6a9 9 0 0 0-9 9V3" />
   <circle cx="18" cy="6" r="3" />
   <circle cx="6" cy="18" r="3" />
-  <path d="M18 9a9 9 0 0 1-9 9" />
 {/snippet}
 
 {#snippet iconBranches()}
@@ -282,9 +285,9 @@
 
 {#snippet iconIntegrations()}
   <path d="M12 22v-5" />
-  <path d="M9 8V2" />
   <path d="M15 8V2" />
-  <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />
+  <path d="M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1z" />
+  <path d="M9 8V2" />
 {/snippet}
 
 {#snippet iconCommands()}
@@ -299,13 +302,13 @@
 
 {#snippet iconHouse()}
   <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" />
-  <path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+  <path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
 {/snippet}
 
 {#snippet iconRepofiles()}
-  <path d="M20 7h-3a2 2 0 0 1-2-2V2" />
-  <path d="M9 18a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h7l4 4v10a2 2 0 0 1-2 2Z" />
-  <path d="M3 7.6v12.8A1.6 1.6 0 0 0 4.6 22h9.8" />
+  <path d="M15 2h-4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8" />
+  <path d="M16.706 2.706A2.4 2.4 0 0 0 15 2v5a1 1 0 0 0 1 1h5a2.4 2.4 0 0 0-.706-1.706z" />
+  <path d="M5 7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 1.732-1" />
 {/snippet}
 
 {#snippet iconGitHub()}
@@ -327,17 +330,17 @@
 {/snippet}
 
 {#snippet iconBug()}
-  <path d="m8 2 1.88 1.88" />
-  <path d="M14.12 3.88 16 2" />
-  <path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1" />
-  <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6" />
   <path d="M12 20v-9" />
-  <path d="M6.53 9C4.6 8.8 3 7.1 3 5" />
-  <path d="M6 13H2" />
-  <path d="M3 21c0-2.1 1.7-3.9 3.8-4" />
-  <path d="M20.97 5c0 2.1-1.6 3.8-3.5 4" />
+  <path d="M14 7a4 4 0 0 1 4 4v3a6 6 0 0 1-12 0v-3a4 4 0 0 1 4-4z" />
+  <path d="M14.12 3.88 16 2" />
+  <path d="M21 21a4 4 0 0 0-3.81-4" />
+  <path d="M21 5a4 4 0 0 1-3.55 3.97" />
   <path d="M22 13h-4" />
-  <path d="M17.2 17c2.1.1 3.8 1.9 3.8 4" />
+  <path d="M3 21a4 4 0 0 1 3.81-4" />
+  <path d="M3 5a4 4 0 0 0 3.55 3.97" />
+  <path d="M6 13H2" />
+  <path d="m8 2 1.88 1.88" />
+  <path d="M9 7.13V6a3 3 0 1 1 6 0v1.13" />
 {/snippet}
 
 {#snippet iconHistory()}
@@ -347,7 +350,7 @@
 {/snippet}
 
 {#snippet iconFileDiff()}
-  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+  <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" />
   <path d="M9 10h6" />
   <path d="M12 13V7" />
   <path d="M9 17h6" />
@@ -367,9 +370,10 @@
 {/snippet}
 
 {#snippet iconMessageSquareText()}
-  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-  <path d="M13 8H7" />
-  <path d="M17 12H7" />
+  <path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" />
+  <path d="M7 11h10" />
+  <path d="M7 15h6" />
+  <path d="M7 7h8" />
 {/snippet}
 
 {#snippet iconScrollText()}
@@ -380,10 +384,10 @@
 {/snippet}
 
 {#snippet iconFileClock()}
-  <path d="M16 22h2a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v3" />
-  <path d="M14 2v4a2 2 0 0 0 2 2h4" />
-  <circle cx="8" cy="16" r="6" />
-  <path d="M9.5 17.5 8 16.25V14" />
+  <path d="M14 2v5a1 1 0 0 0 1 1h5" />
+  <path d="M14.5 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v4.512" />
+  <path d="M7 15.5v1.7l1 .625" />
+  <circle cx="7" cy="17" r="5" />
 {/snippet}
 
 {#snippet iconLayers()}
@@ -416,10 +420,10 @@
 {/snippet}
 
 {#snippet iconHardDrive()}
-  <line x1="22" x2="2" y1="12" y2="12" />
-  <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
-  <line x1="6" x2="6.01" y1="16" y2="16" />
-  <line x1="10" x2="10.01" y1="16" y2="16" />
+  <path d="M10 16h.01" />
+  <path d="M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+  <path d="M21.946 12.013H2.054" />
+  <path d="M6 16h.01" />
 {/snippet}
 
 {#snippet iconTriangleAlert()}
@@ -442,7 +446,7 @@
 
 {#snippet iconCircleHelp()}
   <circle cx="12" cy="12" r="10" />
-  <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+  <path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5" />
   <path d="M12 17h.01" />
 {/snippet}
 
@@ -453,7 +457,7 @@
 {/snippet}
 
 {#snippet iconCloud()}
-  <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+  <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9" />
 {/snippet}
 
 {#snippet iconPlus()}
@@ -468,9 +472,9 @@
 {/snippet}
 
 {#snippet iconDownload()}
+  <path d="M12 15V3" />
   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-  <polyline points="7 10 12 15 17 10" />
-  <line x1="12" x2="12" y1="15" y2="3" />
+  <path d="m7 10 5 5 5-5" />
 {/snippet}
 
 {#snippet iconLock()}
@@ -516,8 +520,8 @@
 
 {#snippet iconGitBranchPlus()}
   <path d="M6 3v12" />
-  <path d="M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z" />
-  <path d="M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z" />
+  <path d="M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6" />
+  <path d="M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6" />
   <path d="M15 6a9 9 0 0 0-9 9" />
   <path d="M18 15v6" />
   <path d="M21 18h-6" />
@@ -530,8 +534,8 @@
 {/snippet}
 
 {#snippet iconSearch()}
+  <path d="m21 21-4.34-4.34" />
   <circle cx="11" cy="11" r="8" />
-  <path d="m21 21-4.3-4.3" />
 {/snippet}
 
 {#snippet iconX()}
@@ -556,9 +560,9 @@
 {/snippet}
 
 {#snippet iconUpload()}
+  <path d="M12 3v12" />
+  <path d="m17 8-5-5-5 5" />
   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-  <polyline points="17 8 12 3 7 8" />
-  <line x1="12" x2="12" y1="3" y2="15" />
 {/snippet}
 
 {#snippet iconExternalLink()}
@@ -569,7 +573,7 @@
 
 {#snippet iconUndo2()}
   <path d="M9 14 4 9l5-5" />
-  <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11" />
+  <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11" />
 {/snippet}
 
 {#snippet iconLifeBuoy()}
@@ -582,13 +586,13 @@
 {/snippet}
 
 {#snippet iconTerminal()}
-  <polyline points="4 17 10 11 4 5" />
-  <line x1="12" x2="20" y1="19" y2="19" />
+  <path d="M12 19h8" />
+  <path d="m4 17 6-6-6-6" />
 {/snippet}
 
 {#snippet iconSquareCheck()}
   <rect width="18" height="18" x="3" y="3" rx="2" />
-  <path d="m9 12 2 2 4-4" />
+  <path d="m16 9-5.5 5.5L8 12" />
 {/snippet}
 
 {#snippet iconSquareMinus()}
@@ -597,27 +601,27 @@
 {/snippet}
 
 {#snippet iconListPlus()}
+  <path d="M16 5H3" />
   <path d="M11 12H3" />
-  <path d="M16 6H3" />
-  <path d="M16 18H3" />
+  <path d="M16 19H3" />
   <path d="M18 9v6" />
   <path d="M21 12h-6" />
 {/snippet}
 
 {#snippet iconListChecks()}
+  <path d="M13 5h8" />
+  <path d="M13 12h8" />
+  <path d="M13 19h8" />
   <path d="m3 17 2 2 4-4" />
   <path d="m3 7 2 2 4-4" />
-  <path d="M13 6h8" />
-  <path d="M13 12h8" />
-  <path d="M13 18h8" />
 {/snippet}
 
 {#snippet iconTrash2()}
+  <path d="M10 11v6" />
+  <path d="M14 11v6" />
+  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
   <path d="M3 6h18" />
-  <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
-  <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
-  <line x1="10" x2="10" y1="11" y2="17" />
-  <line x1="14" x2="14" y1="11" y2="17" />
+  <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
 {/snippet}
 
 {#snippet iconCopy()}
@@ -626,9 +630,9 @@
 {/snippet}
 
 {#snippet iconAlignLeft()}
+  <path d="M21 5H3" />
   <path d="M15 12H3" />
-  <path d="M17 18H3" />
-  <path d="M21 6H3" />
+  <path d="M17 19H3" />
 {/snippet}
 
 {#snippet iconPilcrow()}
@@ -640,16 +644,16 @@
 {/snippet}
 
 {#snippet iconWrapText()}
-  <line x1="3" x2="21" y1="6" y2="6" />
-  <path d="M3 12h15a3 3 0 1 1 0 6h-4" />
-  <polyline points="16 16 14 18 16 20" />
-  <line x1="3" x2="10" y1="18" y2="18" />
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
 {/snippet}
 
 {#snippet iconText()}
-  <path d="M17 6.1H3" />
-  <path d="M21 12.1H3" />
-  <path d="M15.1 18H3" />
+  <path d="M21 5H3" />
+  <path d="M15 12H3" />
+  <path d="M17 19H3" />
 {/snippet}
 
 {#snippet iconColumns2(name: LucideName)}
@@ -675,8 +679,8 @@
 {/snippet}
 
 {#snippet iconCornerDownLeft()}
-  <polyline points="9 10 4 15 9 20" />
   <path d="M20 4v7a4 4 0 0 1-4 4H4" />
+  <path d="m9 10-5 5 5 5" />
 {/snippet}
 
 {#snippet iconArrowRightToLine()}
@@ -691,8 +695,8 @@
 {/snippet}
 
 {#snippet iconFile()}
-  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
-  <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+  <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" />
+  <path d="M14 2v5a1 1 0 0 0 1 1h5" />
 {/snippet}
 
 {#snippet iconUser()}
@@ -707,7 +711,7 @@
 
 {#snippet iconCircleCheck()}
   <circle cx="12" cy="12" r="10" />
-  <path d="m9 12 2 2 4-4" />
+  <path d="m16 9-5.5 5.5L8 12" />
 {/snippet}
 
 {#snippet iconGitMerge()}
@@ -733,17 +737,17 @@
 {/snippet}
 
 {#snippet iconFileDown()}
-  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
-  <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+  <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" />
+  <path d="M14 2v5a1 1 0 0 0 1 1h5" />
   <path d="M12 18v-6" />
   <path d="m9 15 3 3 3-3" />
 {/snippet}
 
 {#snippet iconCherry()}
-  <path d="M2 17a5 5 0 0 0 10 0c0-2.76-2.5-5-5-3-2.5-2-5 .24-5 3Z" />
-  <path d="M12 17a5 5 0 0 0 10 0c0-2.76-2.5-5-5-3-2.5-2-5 .24-5 3Z" />
+  <path d="M2 17a5 5 0 0 0 10 0c0-2.76-2.5-5-5-3-2.5-2-5 .24-5 3" />
+  <path d="M12 17a5 5 0 0 0 10 0c0-2.76-2.5-5-5-3-2.5-2-5 .24-5 3" />
   <path d="M7 14c3.22-2.91 4.29-8.75 5-12 1.66 2.38 4.94 9 5 12" />
-  <path d="M22 9c-4.29 0-7.14-2.33-10-7 5.71 0 10 4.67 10 7Z" />
+  <path d="M22 9c-4.29 0-7.14-2.33-10-7 5.71 0 10 4.67 10 7" />
 {/snippet}
 
 {#snippet iconRotateCcw()}
@@ -761,15 +765,15 @@
 {/snippet}
 
 {#snippet iconArchiveRestore()}
-  <rect width="20" height="5" x="2" y="3" rx="1" />
-  <path d="M4 8v11a2 2 0 0 0 2 2h2" />
+  <path d="M12 13v8" />
   <path d="M20 8v11a2 2 0 0 1-2 2h-2" />
-  <path d="m9 15 3-3 3 3" />
-  <path d="M12 12v9" />
+  <path d="M4 8v11a2 2 0 0 0 2 2h2" />
+  <path d="m9 16 3-3 3 3" />
+  <rect x="2" y="3" width="20" height="5" rx="1" />
 {/snippet}
 
 {#snippet iconEyeOff()}
-  <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" />
+  <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.8 10.8 0 0 1-1.444 2.49" />
   <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" />
   <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" />
   <path d="m2 2 20 20" />
@@ -781,8 +785,8 @@
 
 {#snippet iconDatabase()}
   <ellipse cx="12" cy="5" rx="9" ry="3" />
-  <path d="M3 5V19A9 3 0 0 0 21 19V5" />
-  <path d="M3 12A9 3 0 0 0 21 12" />
+  <path d="M3 5v14a9 3 0 0 0 18 0V5" />
+  <path d="M3 12a9 3 0 0 0 18 0" />
 {/snippet}
 
 {#snippet iconSearchCode()}
@@ -798,9 +802,9 @@
 {/snippet}
 
 {#snippet iconCloudOff()}
+  <path d="M10.94 5.274A7 7 0 0 1 15.71 10h1.79a4.5 4.5 0 0 1 4.222 6.057" />
+  <path d="M18.796 18.81A4.5 4.5 0 0 1 17.5 19H9A7 7 0 0 1 5.79 5.78" />
   <path d="m2 2 20 20" />
-  <path d="M5.782 5.782A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.307-.193" />
-  <path d="M21.532 16.5A4.5 4.5 0 0 0 17.5 10h-1.79A7.008 7.008 0 0 0 10 5.07" />
 {/snippet}
 
 {#snippet iconWebhook()}
@@ -810,9 +814,9 @@
 {/snippet}
 
 {#snippet iconFolderGit2()}
+  <path d="M18 19a5 5 0 0 1-5-5v8" />
   <path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5" />
   <circle cx="13" cy="12" r="2" />
-  <path d="M18 19c-2.8 0-5-2.2-5-5v8" />
   <circle cx="20" cy="19" r="2" />
 {/snippet}
 
@@ -822,42 +826,46 @@
 {/snippet}
 
 {#snippet iconLogOut()}
+  <path d="m16 17 5-5-5-5" />
+  <path d="M21 12H9" />
   <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-  <polyline points="16 17 21 12 16 7" />
-  <line x1="21" x2="9" y1="12" y2="12" />
 {/snippet}
 
 {#snippet iconLogIn()}
+  <path d="m10 17 5-5-5-5" />
+  <path d="M15 12H3" />
   <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
-  <polyline points="10 17 15 12 10 7" />
-  <line x1="15" x2="3" y1="12" y2="12" />
 {/snippet}
 
 {#snippet iconPause()}
-  <rect x="14" y="4" width="4" height="16" rx="1" />
-  <rect x="6" y="4" width="4" height="16" rx="1" />
+  <rect x="14" y="3" width="5" height="18" rx="1" />
+  <rect x="5" y="3" width="5" height="18" rx="1" />
+{/snippet}
+
+{#snippet iconPlay()}
+  <path d="M7.75 5 18.25 12 7.75 19Z" fill="currentColor" />
 {/snippet}
 
 {#snippet iconCalendarDays()}
-  <path d="M8 2v4" />
-  <path d="M16 2v4" />
-  <rect width="18" height="18" x="3" y="4" rx="2" />
-  <path d="M3 10h18" />
-  <path d="M8 14h.01" />
-  <path d="M12 14h.01" />
-  <path d="M16 14h.01" />
-  <path d="M8 18h.01" />
-  <path d="M12 18h.01" />
-  <path d="M16 18h.01" />
+  <path d="M8 2v3" />
+  <path d="M16 2v3" />
+  <rect x="3" y="3" width="18" height="18" rx="2" />
+  <path d="M3 9h18" />
+  <path d="M8 13h.01" />
+  <path d="M12 13h.01" />
+  <path d="M16 13h.01" />
+  <path d="M8 17h.01" />
+  <path d="M12 17h.01" />
+  <path d="M16 17h.01" />
 {/snippet}
 
 {#snippet iconListOrdered()}
-  <path d="M10 12h11" />
-  <path d="M10 18h11" />
-  <path d="M10 6h11" />
-  <path d="M4 10h2" />
-  <path d="M4 6h1v4" />
-  <path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1" />
+  <path d="M11 5h10" />
+  <path d="M11 12h10" />
+  <path d="M11 19h10" />
+  <path d="M4 4h1v5" />
+  <path d="M4 9h2" />
+  <path d="M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02" />
 {/snippet}
 
 {#snippet iconLightbulb()}
@@ -873,11 +881,11 @@
 {/snippet}
 
 {#snippet iconListX()}
+  <path d="M16 5H3" />
   <path d="M11 12H3" />
-  <path d="M16 6H3" />
-  <path d="M16 18H3" />
-  <path d="m19 10-4 4" />
-  <path d="m15 10 4 4" />
+  <path d="M16 19H3" />
+  <path d="m15.5 9.5 5 5" />
+  <path d="m20.5 9.5-5 5" />
 {/snippet}
 
 {#snippet iconActivity()}
@@ -886,7 +894,7 @@
 
 {#snippet iconClock()}
   <circle cx="12" cy="12" r="10" />
-  <polyline points="12 6 12 12 16 14" />
+  <path d="M12 6v6l4 2" />
 {/snippet}
 
 {#snippet iconRotateCw()}
@@ -907,13 +915,13 @@
 {/snippet}
 
 {#snippet iconCornerUpRight()}
-  <polyline points="15 14 20 9 15 4" />
+  <path d="m15 14 5-5-5-5" />
   <path d="M4 20v-7a4 4 0 0 1 4-4h12" />
 {/snippet}
 
 {#snippet iconFileText()}
-  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
-  <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+  <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" />
+  <path d="M14 2v5a1 1 0 0 0 1 1h5" />
   <path d="M10 9H8" />
   <path d="M16 13H8" />
   <path d="M16 17H8" />
@@ -943,36 +951,36 @@
 {/snippet}
 
 {#snippet iconMinimize2()}
-  <polyline points="4 14 10 14 10 20" />
-  <polyline points="20 10 14 10 14 4" />
-  <line x1="14" x2="21" y1="10" y2="3" />
-  <line x1="3" x2="10" y1="21" y2="14" />
+  <path d="m14 10 7-7" />
+  <path d="M20 10h-6V4" />
+  <path d="m3 21 7-7" />
+  <path d="M4 14h6v6" />
 {/snippet}
 
 {#snippet iconMaximize2()}
-  <polyline points="15 3 21 3 21 9" />
-  <polyline points="9 21 3 21 3 15" />
-  <line x1="21" x2="14" y1="3" y2="10" />
-  <line x1="3" x2="10" y1="21" y2="14" />
+  <path d="M15 3h6v6" />
+  <path d="m21 3-7 7" />
+  <path d="m3 21 7-7" />
+  <path d="M9 21H3v-6" />
 {/snippet}
 
 {#snippet iconSlidersHorizontal()}
-  <line x1="21" x2="14" y1="4" y2="4" />
-  <line x1="10" x2="3" y1="4" y2="4" />
-  <line x1="21" x2="12" y1="12" y2="12" />
-  <line x1="8" x2="3" y1="12" y2="12" />
-  <line x1="21" x2="16" y1="20" y2="20" />
-  <line x1="12" x2="3" y1="20" y2="20" />
-  <line x1="14" x2="14" y1="2" y2="6" />
-  <line x1="8" x2="8" y1="10" y2="14" />
-  <line x1="16" x2="16" y1="18" y2="22" />
+  <path d="M10 5H3" />
+  <path d="M12 19H3" />
+  <path d="M14 3v4" />
+  <path d="M16 17v4" />
+  <path d="M21 12h-9" />
+  <path d="M21 19h-5" />
+  <path d="M21 5h-7" />
+  <path d="M8 10v4" />
+  <path d="M8 12H3" />
 {/snippet}
 
 {#snippet iconCalendar()}
-  <path d="M8 2v4" />
-  <path d="M16 2v4" />
-  <rect width="18" height="18" x="3" y="4" rx="2" />
-  <path d="M3 10h18" />
+  <path d="M8 2v3" />
+  <path d="M16 2v3" />
+  <rect x="3" y="3" width="18" height="18" rx="2" />
+  <path d="M3 9h18" />
 {/snippet}
 
 {#snippet iconArrowUpRight()}
@@ -987,8 +995,8 @@
 {/snippet}
 
 {#snippet iconMoveRight()}
-  <path d="M18 8L22 12L18 16" />
-  <path d="M2 12H22" />
+  <path d="m18 8 4 4-4 4" />
+  <path d="M2 12h20" />
 {/snippet}
 
 {#snippet iconShieldAlert()}
@@ -1010,8 +1018,9 @@
 {/snippet}
 
 {#snippet iconLink()}
-  <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-  <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+  <path d="m11 6 1.5-1.5a5 5 0 0 1 8.415 3.51A5 5 0 0 1 19.5 11.5L18 13" />
+  <path d="m13 18-1.5 1.5a5 5 0 0 1-8.415-3.51A5 5 0 0 1 4.5 12.5L6 11" />
+  <path d="m9 15 6-6" />
 {/snippet}
 
 {#snippet iconImageOff()}
@@ -1019,7 +1028,7 @@
   <path d="M10.41 10.41a2 2 0 1 1-2.83-2.83" />
   <line x1="13.5" x2="6" y1="13.5" y2="21" />
   <line x1="18" x2="21" y1="12" y2="15" />
-  <path d="M3.59 3.59A1.99 1.99 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.052-.22 1.41-.59" />
+  <path d="M3.59 3.59A2 2 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.052-.22 1.41-.59" />
   <path d="M21 15V5a2 2 0 0 0-2-2H9" />
 {/snippet}
 
@@ -1032,19 +1041,19 @@
 {/snippet}
 
 {#snippet iconFileJson()}
-  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
-  <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+  <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" />
+  <path d="M14 2v5a1 1 0 0 0 1 1h5" />
   <path d="M10 12a1 1 0 0 0-1 1v1a1 1 0 0 1-1 1 1 1 0 0 1 1 1v1a1 1 0 0 0 1 1" />
   <path d="M14 18a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1 1 1 0 0 1-1-1v-1a1 1 0 0 0-1-1" />
 {/snippet}
 
 {#snippet iconList()}
+  <path d="M3 5h.01" />
   <path d="M3 12h.01" />
-  <path d="M3 18h.01" />
-  <path d="M3 6h.01" />
+  <path d="M3 19h.01" />
+  <path d="M8 5h13" />
   <path d="M8 12h13" />
-  <path d="M8 18h13" />
-  <path d="M8 6h13" />
+  <path d="M8 19h13" />
 {/snippet}
 
 {#snippet iconCircleEllipsis()}
@@ -1064,13 +1073,13 @@
 {/snippet}
 
 {#snippet iconMessageSquarePlus()}
-  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-  <path d="M12 7v6" />
-  <path d="M9 10h6" />
+  <path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" />
+  <path d="M12 8v6" />
+  <path d="M9 11h6" />
 {/snippet}
 
 {#snippet iconMessageSquare()}
-  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+  <path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" />
 {/snippet}
 
 {#snippet iconMinus()}
@@ -1083,8 +1092,8 @@
 {/snippet}
 
 {#snippet iconSquarePlay()}
-  <rect width="18" height="18" x="3" y="3" rx="2" />
-  <path d="m9 8 6 4-6 4Z" />
+  <rect x="3" y="3" width="18" height="18" rx="2" />
+  <path d="M9 9.003a1 1 0 0 1 1.517-.859l4.997 2.997a1 1 0 0 1 0 1.718l-4.997 2.997A1 1 0 0 1 9 14.996z" />
 {/snippet}
 
 {#snippet iconBinary()}
@@ -1108,7 +1117,7 @@
 {/snippet}
 
 {#snippet iconDot()}
-  <circle cx="12.1" cy="12.1" r="1" />
+  <circle cx="12" cy="12" r="1" />
 {/snippet}
 
 <style>
@@ -1116,40 +1125,40 @@
 </style>
 
 {#snippet iconFilePlus()}
-  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
-  <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+  <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" />
+  <path d="M14 2v5a1 1 0 0 0 1 1h5" />
   <path d="M9 15h6" />
   <path d="M12 18v-6" />
 {/snippet}
 
 {#snippet iconFilePen()}
-  <path d="M12.5 22H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v9.5" />
-  <path d="M14 2v4a2 2 0 0 0 2 2h4" />
-  <path d="M13.378 15.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z" />
+  <path d="M12.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v9.34" />
+  <path d="M14 2v5a1 1 0 0 0 1 1h5" />
+  <path d="M10.378 12.622a1 1 0 0 1 3 3.003L8.36 20.637a2 2 0 0 1-.854.506l-2.867.837a.5.5 0 0 1-.62-.62l.836-2.869a2 2 0 0 1 .506-.853z" />
 {/snippet}
 
 {#snippet iconFileMinus()}
-  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
-  <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+  <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" />
+  <path d="M14 2v5a1 1 0 0 0 1 1h5" />
   <path d="M9 15h6" />
 {/snippet}
 
 {#snippet iconTextCursorInput()}
-  <path d="M5 4h1a3 3 0 0 1 3 3 3 3 0 0 1 3-3h1" />
-  <path d="M13 20h-1a3 3 0 0 1-3-3 3 3 0 0 1-3 3H5" />
-  <path d="M5 16H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h1" />
+  <path d="M12 20h-1a2 2 0 0 1-2-2 2 2 0 0 1-2 2H6" />
   <path d="M13 8h7a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-7" />
-  <path d="M9 7v10" />
+  <path d="M5 16H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h1" />
+  <path d="M6 4h1a2 2 0 0 1 2 2 2 2 0 0 1 2-2h1" />
+  <path d="M9 6v12" />
 {/snippet}
 
 {#snippet iconFileQuestion()}
+  <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" />
+  <path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5" />
   <path d="M12 17h.01" />
-  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z" />
-  <path d="M9.1 9a3 3 0 0 1 5.82 1c0 2-3 3-3 3" />
 {/snippet}
 
 {#snippet iconFileWarning()}
-  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+  <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" />
   <path d="M12 9v4" />
   <path d="M12 17h.01" />
 {/snippet}

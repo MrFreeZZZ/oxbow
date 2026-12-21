@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { releaseDraft } from "./lib/commitDrafts.svelte";
   import { prefs } from "./lib/prefs.svelte";
   import { syncTabFilters } from "./lib/textFilters";
   import App from "./App.svelte";
@@ -8,9 +9,10 @@
   import type { Gone } from "./lib/types";
   import type { OpenFrom, OpenTab } from "./lib/repoTabs";
 
-  let { register, tab, active, blocked, launched, openPath, closeTab, lostTab, tabStrip, showHome, homePanel = false, stepRepoTab, jumpRepoTab, folderEditorName, sideHidden = $bindable() }: {
+  let { register, tab, cold = false, active, blocked, launched, openPath, closeTab, lostTab, tabStrip, showHome, homePanel = false, stepRepoTab, jumpRepoTab, folderEditorName, sideHidden = $bindable() }: {
     register: (scope: RepoScope, screen: App) => () => void;
     tab: OpenTab | null;
+    cold?: boolean;
     active: boolean;
     blocked: boolean;
     launched: boolean;
@@ -52,6 +54,7 @@
     return () => {
       mounted = false;
       unregister();
+      if (tab) releaseDraft(tab.repo.path);
     };
   });
 </script>
@@ -59,7 +62,7 @@
 <div class="repo-tab-view" class:active hidden={!active} inert={!active || blocked}
   id={tab ? `repo-panel-${tab.id}` : homePanel ? "repo-panel-home" : undefined}
   role={tab || homePanel ? "region" : undefined} aria-label={tab?.repo.name ?? (homePanel ? "Oxbow Home" : undefined)}>
-  <App bind:this={screen} openedTab={tab ?? undefined} {launched} {openPath} {closeTab} {lostTab} {tabStrip} {showHome} {stepRepoTab} {jumpRepoTab} {folderEditorName} bind:sideHidden />
+  <App bind:this={screen} cold={cold && !active} openedTab={tab ?? undefined} {launched} {openPath} {closeTab} {lostTab} {tabStrip} {showHome} {stepRepoTab} {jumpRepoTab} {folderEditorName} bind:sideHidden />
   <WordPopover />
 </div>
 

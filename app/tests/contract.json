@@ -30,6 +30,25 @@
     "summary",
     "untrackedCount"
   ],
+  "CompareCandidate": [
+    "authorEmail",
+    "authorName",
+    "id",
+    "summary",
+    "time"
+  ],
+  "CompareCandidatesPage": [
+    "directId",
+    "items",
+    "next",
+    "searchId",
+    "selected",
+    "total"
+  ],
+  "ComparisonHistory": [
+    "items",
+    "revision"
+  ],
   "ConflictFile": [
     "base",
     "binary",
@@ -49,8 +68,7 @@
     "kind",
     "newLine",
     "oldLine",
-    "text",
-    "words"
+    "text"
   ],
   "FileChange": [
     "additions",
@@ -243,6 +261,7 @@
     "name",
     "remote",
     "target",
+    "tipTime",
     "tracking"
   ],
   "RepoFile": [
@@ -324,6 +343,11 @@
     "color",
     "column",
     "width"
+  ],
+  "WorkingComparison": [
+    "comparison",
+    "scope",
+    "unmergedPaths"
   ],
   "WorkingTree": [
     "conflicted",

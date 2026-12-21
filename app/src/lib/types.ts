@@ -11,6 +11,8 @@ export interface RefInfo {
   name: string;
   kind: RefKind;
   target: string;
+  /** Committer time at the tip, including refs outside the loaded graph. */
+  tipTime?: number;
   remote: string | null;
   /** For local branches: the upstream and how far apart the two are. */
   tracking: Tracking | null;
@@ -452,12 +454,29 @@ export interface BlameOptions {
 }
 
 export type CompareMode = "split" | "tips";
+export interface ComparisonHistory {
+  revision: number;
+  items: import("./customComparison").ComparisonQuery[];
+}
 
 export interface CompareCommit {
   id: string;
   summary: string;
   authorName: string;
   time: number;
+}
+
+export interface CompareCandidate extends CompareCommit {
+  authorEmail: string;
+}
+
+export interface CompareCandidatesPage {
+  items: CompareCandidate[];
+  selected: CompareCandidate | null;
+  next: string | null;
+  directId: string | null;
+  searchId: number;
+  total: number | null;
 }
 
 export interface CompareFile extends FileChange {
@@ -526,7 +545,7 @@ export interface DiffLine {
   /** The line ends with CRLF; `text` leaves the CR out. */
   cr?: boolean;
   noEol?: boolean;
-  words: WordPart[] | null;
+  words?: WordPart[] | null;
   /** An added line that looks like it holds a secret: what it looks like, e.g. "GitHub token". */
   secret?: string | null;
 }
@@ -551,7 +570,7 @@ export interface FileDiff {
   file: FileChange;
   hunks: Hunk[];
   tooLarge: boolean;
-  /** More changed lines than Settings › Diff & Text allows: left out until Show Diff Anyway. */
+  /** More changed lines than Settings › Diff allows: left out until Show Diff Anyway. */
   limited: boolean;
   old: Source | null;
   new: Source | null;
@@ -690,6 +709,7 @@ export type Action = (
   | { kind: "pull"; remote: string; branch: string; fetchFirst?: boolean; submodules?: boolean; mode?: "rebase" | "merge" | "fastForward" }
   | {
       kind: "push";
+      expectedHead?: string;
       remote: string;
       branch: string;
       upstream: string;
@@ -702,8 +722,8 @@ export type Action = (
       /** Ask GitLab to open a merge request of the branch with the push. */
       mergeRequest?: MergeRequest | null;
     }
-  | { kind: "pullAndPush"; remote: string; branch: string; upstream: string; noVerify: boolean }
-  | { kind: "replayAndPush"; remote: string; branch: string; upstream: string; base: string; lease: string; noVerify: boolean }
+  | { kind: "pullAndPush"; expectedHead?: string; remote: string; branch: string; upstream: string; noVerify: boolean }
+  | { kind: "replayAndPush"; expectedHead?: string; remote: string; branch: string; upstream: string; base: string; lease: string; noVerify: boolean }
   | { kind: "abortRebase" }
   | { kind: "switch"; branch: string; stash: boolean; keep: string | null }
   | { kind: "detach"; commit: string; stash: boolean }

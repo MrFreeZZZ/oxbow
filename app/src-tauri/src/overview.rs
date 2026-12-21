@@ -58,7 +58,7 @@ pub(crate) async fn repository_overview(
         let repositories = if cancel.load(Ordering::Relaxed) {
             Vec::new()
         } else {
-            recent::recent_repos(app)?
+            recent::recent_with_status(app)?
         };
         Ok(read_rows(repositories, &cancel))
     })

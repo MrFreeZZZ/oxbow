@@ -108,7 +108,7 @@ jobs:
           git merge-base --is-ancestor HEAD "refs/remotes/origin/$branch"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.15.0
+          node-version: 26.15.1
       - name: Resolve and validate distribution identity
         id: identity
         env:
@@ -136,7 +136,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.15.0
+          node-version: 26.15.1
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: Install Linux build dependencies
@@ -154,7 +154,7 @@ jobs:
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - run: scripts/check.sh all
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-audit
       - run: cargo audit
@@ -181,7 +181,7 @@ jobs:
       - &controller-node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.15.0
+          node-version: 26.15.1
           package-manager-cache: false
       - &controller-prepare
         id: request
@@ -224,7 +224,7 @@ jobs:
           key: tests
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.15.0
+          node-version: 26.15.1
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: Install npm
@@ -320,7 +320,7 @@ jobs:
           key: distribution-${{ matrix.target }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.15.0
+          node-version: 26.15.1
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: Install Linux build dependencies

@@ -143,7 +143,13 @@ pub(crate) fn remember_repo(app: &AppHandle, path: &str) {
 }
 
 #[tauri::command]
-pub(crate) fn recent_repos(app: AppHandle) -> CommandResult<Vec<RecentRepo>> {
+pub(crate) async fn recent_repos(app: AppHandle) -> CommandResult<Vec<RecentRepo>> {
+    tauri::async_runtime::spawn_blocking(move || recent_with_status(app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+pub(crate) fn recent_with_status(app: AppHandle) -> CommandResult<Vec<RecentRepo>> {
     let list = try_read_recent(&app)?;
     let known: Vec<PathBuf> = list.iter().map(|r| PathBuf::from(&r.path)).collect();
     Ok(list

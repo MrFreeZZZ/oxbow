@@ -4,6 +4,10 @@ import type { DiffLine, FileStatus, Hunk } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+test("omitted diff words paint like an explicit null", () => {
+  assert.deepEqual(paintWithSyntax("test", undefined, [], "es", true), paintWithSyntax("test", null, [], "es", true));
+});
+
 test("Side by Side can use full width for files that only exist on one side", () => {
   const expected: Record<FileStatus, boolean> = {
     added: false, deleted: false, untracked: false,

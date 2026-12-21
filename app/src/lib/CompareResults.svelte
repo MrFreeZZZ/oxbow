@@ -4,7 +4,8 @@
   import { stopped } from "./api";
   import { commitFileMenu, copyMenu, fileMenuAnchor, type FileMenu } from "./changesMenu";
   import type { CommitFile } from "./commitFiles";
-  import { compareFiles, compareGroups, compareOrigin, lineTotals, originalChange, showCommitSearch, summarySelection, type CompareSelection } from "./compareView";
+  import type { WorkingScope } from "./customComparison";
+  import { workingFileOrigin, type PreparedDiff, compareFiles, compareGroups, compareOrigin, lineTotals, originalChange, showCommitSearch, summarySelection, type CompareSelection } from "./compareView";
   import { focusFileRow, moveHistoryFileFocus } from "./diffFileNavigation";
   import { canAlignReplacements } from "./diffRows";
   import { fileFilterActive, hasFileFilter, type FileFilterState } from "./fileFilter";
@@ -25,8 +26,9 @@
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import WorkingCopyPanel from "./WorkingCopyPanel.svelte";
 
-  let { comparison, baseLabel, targetLabel, history, colorOf, lookup, canSplit, onSplit,
+  let { comparison, workingScope, excluded, prepared, baseLabel, targetLabel, history, colorOf, lookup, canSplit, onSplit,
     version, layout, panelWidth, onGrip, onResize, onOpen }: {
+    workingScope?: WorkingScope | null; excluded?: boolean; prepared?: PreparedDiff;
     comparison: Comparison; baseLabel: string; targetLabel: string; history: History;
     colorOf: (name: string) => number; lookup: (id: string) => HistoryRow | undefined;
     canSplit: (id: string) => boolean; onSplit: (row: HistoryRow, path: string) => void;
@@ -58,10 +60,10 @@
   let counted = $state.raw<FileChange[]>();
   let epoch = 0;
   const metadata = $derived(new Map(comparison.files.map(f => [f.path, f])));
-  const all = $derived(counted ?? comparison.files);
+  const all = $derived(prepared?.counts ?? counted ?? comparison.files);
   const hasSummaryList = $derived(all.length > 0 || filters.has(""));
   const summary = $derived(compareFiles(all, filterOf("")));
-  const totals = $derived(counted && summary.length ? lineTotals(summary) : null);
+  const totals = $derived((prepared || counted) && summary.length ? lineTotals(summary) : null);
   const groups = $derived(compareGroups(comparison, search));
   const hasSearch = $derived(showCommitSearch(comparison.aheadCount + comparison.behindCount));
   const commits = $derived(new Map([...comparison.ahead, ...comparison.behind,
@@ -74,22 +76,36 @@
   const visible = $derived(id ? compareFiles(files, query) : summary);
   const path = $derived(visible.some(f => f.path === selection.path) ? selection.path : null);
   const color = $derived(colorOf(id === comparison.mergeBase?.id ? id : baseIds.has(id) ? baseLabel : targetLabel));
-  const empty = $derived(comparison.mode === "split" && !comparison.aheadCount
+  const empty = $derived(workingScope
+    ? excluded ? "No other changes to show. Conflicted files are excluded from Staged Only." : "There are no changes to show."
+    : comparison.mode === "split" && !comparison.aheadCount
     ? targetLabel + " is already included in " + baseLabel + "." : "The commits leave no net changes.");
   const { view, attach } = fileListViewport(HISTORY_FILE_ROW, () => listHeight, () => hasSearch ? 42 : 0);
 
   // As in Stashes, limit background reads to cards near the viewport. Keep only
   // a count for closed cards. The full file lists belong to the expanded commits.
+  // Observe short runs instead of one target per commit. Keep both buttons mounted
+  // for keyboard navigation, including focusCard jumps beyond the visible run.
+  function batches(rows: CompareCommit[]) {
+    return Array.from({ length: Math.ceil(rows.length / 8) }, (_, i) => rows.slice(i * 8, i * 8 + 8));
+  }
+  const watched = new WeakMap<Element, CompareCommit[]>();
   const observer = new IntersectionObserver(entries => {
     for (const entry of entries) {
-      const key = (entry.target as HTMLElement).dataset.compareRow!;
-      if (entry.isIntersecting && entry.target.isConnected) nearby.add(key);
-      else nearby.delete(key);
+      for (const { id } of watched.get(entry.target) ?? []) {
+        if (entry.isIntersecting && entry.target.isConnected) nearby.add(id);
+        else nearby.delete(id);
+      }
     }
   }, { rootMargin: "150px 0px" });
-  function observe(node: HTMLElement) {
+  function observe(node: HTMLElement, batch: CompareCommit[]) {
+    watched.set(node, batch);
     observer.observe(node);
-    return { destroy() { observer.unobserve(node); nearby.delete(node.dataset.compareRow!); } };
+    return { destroy() {
+      observer.unobserve(node);
+      watched.delete(node);
+      for (const { id } of batch) nearby.delete(id);
+    } };
   }
   const slotLane = (slot: number) => counts + "-" + slot;
   const pool = detailQueue(async (request, slot, signal) => {
@@ -131,7 +147,7 @@
         working = null;
         void focusCard("");
       }
-      if (files.length) api.compareCounts(from, targetId, 0, counts).then(list => {
+      if (files.length && !prepared) api.compareCounts(from, targetId, 0, counts).then(list => {
         if (epoch === token) counted = list;
       }, () => {});
     });
@@ -235,12 +251,26 @@
     else if (file) revealHistoryFile(rows, historyFileKey(id, file));
   }
 
+  export async function prepare(next: Comparison, lane: string, current: () => boolean): Promise<PreparedDiff> {
+    const { from, targetId, files } = next;
+    const [counts, page] = await Promise.all([
+      files.length ? api.compareCounts(from, targetId, 0, lane + "-counts") : [],
+      diff?.prepare(next, lane + "-page", current),
+    ]);
+    return { counts, diffs: page?.diffs ?? new Map(), settings: page?.settings ?? "" };
+  }
+
   function origin(key: string, path: string) {
     const meta = !key && metadata.get(path);
     return meta ? compareOrigin(meta) : { path, commit: key || null };
   }
 
   function openHistory(file: FileChange, source = origin(id, file.path)) {
+    if (workingScope) {
+      const base = workingFileOrigin(file, comparison.baseId);
+      if (base) nav.openFile(base.path, base.commit, { base: base.commit, at: base.commit });
+      return;
+    }
     const commit = source.commit ?? comparison.targetId;
     // HEAD may still have the earlier name, or no version of this file at all.
     const revision = file.status === "renamed" ? { base: commit, at: commit } : undefined;
@@ -261,6 +291,9 @@
         { kind: "item", label: "Open File Diff", icon: "file-diff", run: () => show("", change.path) },
         { kind: "item", label: "Open Changes", icon: "layers", run: () => show() },
       );
+      if (workingScope && workingFileOrigin(change, comparison.baseId)) {
+        entries.push({ kind: "item", label: "File History", icon: "history", run: () => openHistory(change) });
+      }
       if (commit) entries.push({ kind: "item", label: "Open Commit", icon: "git-commit-horizontal",
         detail: shortId(commit) + " " + (commits.get(commit)?.summary ?? ""), run: () => openCommit(commit) });
       entries.push({ kind: "sep" });
@@ -310,24 +343,29 @@
 
 {#snippet commit(c: CompareCommit, tint: number, ancestor = false)}
   {@const open = expanded.has(c.id)}
+  {@const renderCard = ancestor || open || id === c.id || nearby.has(c.id)}
   {@const data = details.get(c.id)}
   {@const size = sizes.get(c.id)}
   {@const matches = open && data ? (c.id === id ? visible : compareFiles(data.files, filterOf(c.id))) : []}
   <div class="cap item" class:expanded-capsule={open} class:active={id === c.id} style:--cap-lane={lane(tint)}>
     <div class="card">
-      <button class="commit" data-compare-row={c.id} use:observe data-file-focus={historyFileKey(c.id, "")}
+      <button class="commit" data-compare-row={c.id} data-file-focus={historyFileKey(c.id, "")}
         aria-current={id === c.id && !path ? "true" : undefined} aria-expanded={open} data-tooltip={c.summary}
         onclick={() => activate(c.id)} onkeydown={e => cardKey(e, c.id)}>
-        <span class="dot" class:ring={ancestor}></span>
-        <span class="words">
-          {#if ancestor}<span class="meta">Common ancestor</span>{/if}
-          <span class="subject">{#if ancestor}<span class="mono">{shortId(c.id)}</span>{" "}{/if}{c.summary}</span>
-          {#if !ancestor}<span class="meta"><span class="mono">{shortId(c.id)}</span> {c.authorName} · {shortTime(c.time)}</span>{/if}
-        </span>
-        {#if size != null}<span class="number">{open && data && fileFilterActive(filterOf(c.id)) ? matches.length + " of " : ""}{size} {size === 1 ? "file" : "files"}</span>{/if}
+        {#if renderCard}
+          <span class="dot" class:ring={ancestor}></span>
+          <span class="words">
+            {#if ancestor}<span class="meta">Common ancestor</span>{/if}
+            <span class="subject">{#if ancestor}<span class="mono">{shortId(c.id)}</span>{" "}{/if}{c.summary}</span>
+            {#if !ancestor}<span class="meta"><span class="mono">{shortId(c.id)}</span> {c.authorName} · {shortTime(c.time)}</span>{/if}
+          </span>
+          {#if size != null}<span class="number">{open && data && fileFilterActive(filterOf(c.id)) ? matches.length + " of " : ""}{size} {size === 1 ? "file" : "files"}</span>{/if}
+        {:else}
+          <span class="words compact">{c.summary}</span>
+        {/if}
       </button>
       {@render triggers[c.id]?.()}
-      <button class="bar-button open-changes" aria-label={"Open Changes " + shortId(c.id)} data-tooltip="Open Changes" onclick={() => show(c.id)}><LucideIcon name="file-diff" size={15} /></button>
+      <button class="bar-button open-changes" aria-label={"Open Changes " + shortId(c.id)} data-tooltip="Open Changes" onclick={() => show(c.id)}>{#if renderCard}<LucideIcon name="file-diff" size={15} />{/if}</button>
     </div>
     {#if open}
       {#if data && !data.shallowEnd}
@@ -385,7 +423,7 @@
           {#if all.length}<button class="bar-button action" aria-label="Open Changes" data-tooltip="Open Changes" onclick={() => show()} disabled={!summary.length}><LucideIcon name="file-diff" size={15} /></button>{/if}
           {#if !hasSearch}{@render tools()}{/if}
         </div>
-        {#if expanded.has("") && hasSummaryList}{@render fileList("", all, summary, !!counted, colorOf(targetLabel))}{/if}
+        {#if expanded.has("") && hasSummaryList}{@render fileList("", all, summary, !!prepared || !!counted, colorOf(targetLabel))}{/if}
       </div>
       {#if !hasSummaryList}<div class="explain">{empty}</div>{/if}
       {#if search.trim() && !groups.length}<p role="status">No matching commits</p>{/if}
@@ -396,12 +434,18 @@
           <strong class="cut" data-tooltip={name}>Only on {name}</strong><span class="number">{search.trim() ? group.rows.length + " of " : ""}{group.total}</span>
         </button>
         {#if !folded.has(group.side)}
-          {#each group.rows as c (c.id)}{@render commit(c, colorOf(name))}{/each}
+          {#each batches(group.rows) as batch (batch.map(c => c.id).join())}
+            <div use:observe={batch}>
+              {#each batch as c (c.id)}{@render commit(c, colorOf(name))}{/each}
+            </div>
+          {/each}
           {#if group.loaded < group.total}<div class="explain">Showing the latest {group.loaded} of {group.total} commits.</div>{/if}
         {/if}
       {/each}
       {#if comparison.mergeBase}
-        <div class="ancestor">{@render commit(comparison.mergeBase, colorOf(comparison.mergeBase.id), true)}</div>
+        {#key comparison.mergeBase.id}
+          <div class="ancestor" use:observe={[comparison.mergeBase]}>{@render commit(comparison.mergeBase, colorOf(comparison.mergeBase.id), true)}</div>
+        {/key}
       {/if}
     </div>
   </div>
@@ -417,10 +461,10 @@
         </div>
       {/if}
       {#if files.length}
-        <CompareDiff bind:this={diff} {comparison} {id} parent={detail?.parents[0]}
+        <CompareDiff bind:this={diff} {comparison} {workingScope} {prepared} {id} parent={detail?.parents[0]}
           onFileHistory={openHistory} {files} {visible} {path} {color}
-          counted={id ? !!detail?.counted : !!counted} filtering={fileFilterActive(query)} menuPath={menu?.buttonPath ?? null}
-          alignReplacements={id ? canAlignReplacements(lookup(id)) : canAlignReplacements(lookup(comparison.baseId), lookup(comparison.targetId))}
+          counted={id ? !!detail?.counted : !!prepared || !!counted} filtering={fileFilterActive(query)} menuPath={menu?.buttonPath ?? null}
+          alignReplacements={workingScope ? canAlignReplacements(lookup(comparison.baseId)) : id ? canAlignReplacements(lookup(id)) : canAlignReplacements(lookup(comparison.baseId), lookup(comparison.targetId))}
           onOpen={stepTo} onMenu={(e, f) => openMenu(e, f, id)} onClear={() => filter(id, emptyFilter)} />
       {:else}
         <p role="status">{#if id}{@render status(id, detail)}{:else}{empty}{/if}</p>
@@ -490,6 +534,8 @@
   .group { width: 100%; padding: 10px 8px 4px 6px; gap: 8px; font-size: var(--text-small); }
   .dot { width: 8px; height: 8px; margin: 0 4px; border-radius: 50%; background: var(--cap-lane); flex: none; }
   .dot.ring { background: transparent; border: 1.5px dashed var(--text2); }
+  .compact { overflow: hidden; white-space: nowrap; }
+  .compact::after { content: "\a0"; font-size: var(--text-caption); }
   .words { gap: 2px; flex: 1; }
   .commit .number, .label .number { flex: none; }
   .item .card:is(:hover,:has(.open-changes:focus)) .commit { padding-right: 32px; }

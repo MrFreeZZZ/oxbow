@@ -37,9 +37,17 @@ export const commitTemplateScenarios = [
         await page.click("Commit…");
         await page.paint();
         if (summary().value || description().value) throw new Error("Reopening the form restored a cleared template");
-
-        input(summary(), "Use the configured server port");
-        input(description(), "Read the port from runtime configuration.");
+      });
+      // The form stays open and reads the next template as soon as the commit succeeds.
+      write(dir, ".git/message-template", "Updated template\n");
+      await app.js(async (page) => {
+        const input = (field, value) => {
+          field.value = value;
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        const go = () => document.querySelector(".commit button.go");
+        input(document.querySelector('[aria-label="Commit summary"]'), "Use the configured server port");
+        input(document.querySelector('[aria-label="Commit description"]'), "Read the port from runtime configuration.");
         (await page.until(() => !go()?.disabled && go(), "Commit to enable after editing")).click();
         const confirm = page.all('[role="alertdialog"] button').find((button) => page.words(button) === "Commit" && !button.disabled);
         confirm?.click();
@@ -47,9 +55,7 @@ export const commitTemplateScenarios = [
       });
       assert.equal(git(dir, "log", "-1", "--format=%B"), "Use the configured server port\n\nRead the port from runtime configuration.");
 
-      write(dir, ".git/message-template", "Updated template\n");
       await app.js(async (page) => {
-        await page.click("Commit…");
         await page.until(() => document.querySelector('[aria-label="Commit summary"]')?.value === "Updated template", "the new draft's current template");
       });
     },

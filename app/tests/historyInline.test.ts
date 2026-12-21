@@ -163,3 +163,16 @@ test("History day headers offset rows and preserve scroll restoration around exp
   assert.equal(insideGap.id, "today");
   assert.equal(historyScrollTop(insideGap, 1, height, pad, gaps, historyRowTop(1, height, pad, gaps, headers) + height + 30, headers), historyRowTop(1, height, pad, gaps, headers) + height + 35);
 });
+
+test("headers belong to the following row and expanded blocks to the preceding row", () => {
+  const gaps = [{ index: 0, height: 23 }, { index: 4, height: 18 }, { index: 7, height: 132 }];
+  const headers = [{ index: 0, height: 10 }, { index: 1, height: 9 }, { index: 7, height: 25 }];
+  let top = 5;
+  for (let index = 0; index < 10; index++) {
+    const start = top;
+    top += headers.find(h => h.index === index)?.height ?? 0;
+    assert.equal(historyRowTop(index, 20, 5, gaps, headers), top);
+    top += 20 + (gaps.find(g => g.index === index)?.height ?? 0);
+    for (let pixel = start; pixel < top; pixel++) assert.equal(historyIndexAt(pixel, 20, 5, gaps, headers), index);
+  }
+});

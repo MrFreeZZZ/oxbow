@@ -393,11 +393,13 @@ impl Repo {
             if tracked {
                 count.lfs = Some(LfsChange::default());
             }
-            let Some((size, _)) = self.lfs_file_size(&file.path) else {
-                continue;
-            };
-            if tracked || count.binary || size >= lfs::BIG_FILE {
-                count.new_size = Some(size);
+            if tracked || count.binary {
+                count.new_size = self.lfs_file_size(&file.path).map(|(size, _)| size).or(count.new_size);
+            } else if let Ok(meta) = std::fs::symlink_metadata(self.workdir().join(&file.path))
+                && meta.is_file()
+                && meta.len() >= lfs::BIG_FILE
+            {
+                count.new_size = Some(meta.len());
             }
         }
         Ok(())
@@ -726,12 +728,8 @@ impl Repo {
         if file.binary || file.lfs.is_some() {
             return None;
         }
-        let detect = |source: Option<&Source>| {
-            source.and_then(|source| {
-                let data = self.read_source_within(source, MAX_PATCH_BYTES as u64).ok()?;
-                crate::commit::line_ending(&data)
-            })
-        };
+        let detect =
+            |source: Option<&Source>| source.and_then(|source| self.source_ending(source, MAX_PATCH_BYTES as u64));
         // A patch for the destination alone records a rename as an addition.
         let old_ending = if file.status == FileStatus::Copied {
             None

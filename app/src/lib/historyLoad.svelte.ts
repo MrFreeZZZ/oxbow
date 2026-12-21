@@ -1,3 +1,4 @@
+import { workingChange, type WorkingScope } from "./customComparison";
 import type { RepoScope } from "./repoScope";
 // The history of the window's repository: its first page, reloads (asked for, after an action,
 // after a change outside), older pages as the list scrolls on, and the other folders' states.
@@ -61,6 +62,13 @@ export class HistoryLoader {
   version = $state(0);
   /** Full refreshes reread changelists even when History reuses its working files. */
   changesRevision = $state(0);
+  // A second save can leave the Git status and history page identical.
+  #diskRevision = $state(0);
+  #indexRevision = $state(0);
+
+  comparisonRevision(scope: WorkingScope) {
+    return this.changesRevision + this.#indexRevision + (scope === "allChanges" ? this.#diskRevision : 0);
+  }
   #indexedRows: readonly HistoryRow[] | undefined;
   #rowIndex = new Map<string, HistoryRow>();
 
@@ -85,6 +93,8 @@ export class HistoryLoader {
   #settling = false;
   /** The next reload asks git for everything: something was done here since the last one began. */
   #all = true;
+  /** A focus or post-action request wins when it shares a queued read with the watcher. */
+  #reopen = false;
   /** Undo is refreshed by History after the fast index read has reached Changes. */
   #indexSinceOplog = false;
   /** A replacement History read needs to publish the graph and working files together. */
@@ -167,6 +177,7 @@ export class HistoryLoader {
   /** The repository opened with `next`: publish the first page before background reads. */
   opened(next: History) {
     this.#all = false;
+    this.#reopen = false;
     this.#take(next, null, this.#worktreeRevision);
     this.version++;
     this.#indexSinceOplog = false;
@@ -216,6 +227,7 @@ export class HistoryLoader {
       this.history = withWorkingChanges(this.history, next);
       if (this.reads) this.reads = { ...this.reads, changes: { phase: "ready", error: null, at: Date.now() } };
       this.#indexSinceOplog = true;
+      this.#indexRevision++;
       this.#worktreePhase = "ready";
       return next.snapshot;
     } catch {
@@ -233,6 +245,7 @@ export class HistoryLoader {
    *  front, something changed outside, a fetch, which leaves the files alone. What the watch
    *  noticed no change in isn't asked of git again; when nothing changed, nothing is read again. */
   refreshQuietly(): Promise<void> {
+    this.#reopen = true;
     return this.#reloads.ask();
   }
 
@@ -258,9 +271,11 @@ export class HistoryLoader {
         const shown = this.history;
         const revision = this.#beginWorktreeRead();
         quiet = !this.#all && !!shown;
+        const reuse = quiet && !this.#reopen ? "watch" : undefined;
         this.#all = false;
+        this.#reopen = false;
         this.#readSince = Date.now();
-        const next = withRows(await this.scope.api.history(this.#limit, null, shown?.key ?? null, this.focusOnly, quiet, shown?.snapshot), shown);
+        const next = withRows(await this.scope.api.history(this.#limit, null, shown?.key ?? null, this.focusOnly, quiet, shown?.snapshot, reuse), shown);
         // Another repository was opened meanwhile: this answer may come from the old one.
         if (!session.tickets.current(mine) || session.loading) return;
         if (!this.#take(next, shown, revision)) {
@@ -355,15 +370,13 @@ export class HistoryLoader {
   /** Something changed in the repository outside this window: a terminal, an editor, another
    *  window. Read it now, also while the window is behind others; branches, HEAD, the stashes
    *  or what is staged moving goes to Activity. The selection and the scrolled-to commit stay. */
-  async outsideChanged(change: OutsideChange) {
+  async outsideChanged(change: OutsideChange, returning = false) {
     if (!this.#session.repo || !this.history) return;
     if (!change.refsOnly && this.#readSince <= change.at) {
       this.#invalidateWorktree(this.#canKeepWorktreeStatus ? "checking" : "loading");
     }
     // This window's own action and the reload after it go first: what they changed is no news.
     while (this.scope.confirm.running || this.#reloads.running) await (this.#reloads.running ?? new Promise((done) => setTimeout(done, 200)));
-    // A reload that began after it sees it already, e.g. the one after an action here.
-    if (this.#readSince > change.at) return;
     if (document.visibilityState === "hidden") {
       const unseen = this.#unseen;
       this.#unseen = unseen ? {
@@ -375,10 +388,15 @@ export class HistoryLoader {
       } : change;
       return;
     }
+    if (workingChange("stagedOnly", change)) this.#indexRevision++;
+    else if (workingChange("allChanges", change)) this.#diskRevision++;
+    // A quiet History read can cover the event without refreshing a working comparison.
+    if (!returning && this.#readSince > change.at) return;
     const before = this.history;
     const tickets = this.#session.tickets;
     const mine = tickets.take();
-    await this.refreshQuietly();
+    if (returning) await this.refreshQuietly();
+    else await this.#reloads.ask();
     const after = this.history;
     if (!change.git || !after || after === before || !tickets.current(mine)) return;
     const news = reloadNews(before, after);
@@ -390,7 +408,7 @@ export class HistoryLoader {
   showsAgain() {
     const change = this.#unseen;
     this.#unseen = null;
-    if (change) this.outsideChanged(change);
+    if (change) this.outsideChanged(change, true);
     else this.refreshQuietly();
   }
 
@@ -445,7 +463,7 @@ export class HistoryLoader {
       const shown = this.history;
       const limit = this.#limit;
       const revision = this.#worktreeRevision;
-      const next = withRows(await this.scope.api.history(until ? limit : limit + Math.min(limit, MAX_STEP), until, shown?.key ?? null, this.focusOnly), shown);
+      const next = withRows(await this.scope.api.history(until ? limit : limit + Math.min(limit, MAX_STEP), until, shown?.key ?? null, this.focusOnly, false, undefined, "page"), shown);
       if (!session.tickets.current(mine) || session.loading) return false;
       this.#limit = Math.max(this.#limit, next.loaded);
       if (this.#take(next, shown, revision)) {

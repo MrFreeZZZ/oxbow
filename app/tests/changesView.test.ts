@@ -1,9 +1,21 @@
-import { countedFile, commitFooterText, firstShown, keepShown, lineCounts, nextAfter, pickRange, stepShown, worktreeCountParts, type Lists, type Shown } from "../src/lib/changesView.ts";
+import { commitFilePaths, commitFilePreview, commitFileTooltip, commitStageOffer, countedFile, commitFooterText, firstShown, keepShown, lineCounts, nextAfter, pickRange, postStageTransition, stepShown, worktreeCountParts, type Lists, type PostStageContext, type Shown } from "../src/lib/changesView.ts";
 import type { FileChange } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
 
 const file = (path: string, status: FileChange["status"] = "modified") => ({ path, status, additions: 1, deletions: 0 }) as FileChange;
 const lists = (unstaged: FileChange[], staged: FileChange[] = [], conflicted: FileChange[] = []): Lists => ({ unstaged, staged, conflicted });
+
+const edit = file("edit");
+const other = file("other");
+const added = file("new", "untracked");
+assert.deepEqual(commitStageOffer([edit], [added], [], [], true), { group: "unstaged", files: [edit], label: "Stage Shown" });
+assert.deepEqual(commitStageOffer([edit], [added], [], [added], false), { group: "untracked", files: [added], label: "Stage Selected" });
+assert.deepEqual(commitStageOffer([edit, other], [added], [other], [added], true), { group: "unstaged", files: [other, added], label: "Stage Selected" });
+const selection = { group: "cl:work" as const, files: [other] };
+assert.deepEqual(commitStageOffer([edit], [], [], [], false, [selection]), { ...selection, label: "Stage Selected" });
+assert.equal(commitStageOffer([edit], [], [edit], [], false, [selection]), "multiple");
+assert.equal(commitStageOffer([], [], [], [], true), null);
+assert.deepEqual(commitStageOffer([edit], [], [], [], false), { group: "unstaged", files: [edit], label: "Stage 1 File" });
 
 const text = (counts: Parameters<typeof worktreeCountParts>[0]) => worktreeCountParts(counts).map((part) => part.text);
 assert.deepEqual(text({ files: 2, staged: 0, unstaged: 2, untracked: 0, conflicted: 0 }), ["2 files", "0 staged", "2 unstaged"]);
@@ -100,3 +112,123 @@ assert.equal(nextAfter(order, "gone"), "a");
   assert.equal(lineCounts(countedFile(edited, true, none, "unstaged")), "no lines");
   assert.equal(countedFile({ ...edited, status: "conflicted" }, false, none, "unstaged")?.path, "a");
 }
+
+// Commit footer preview and tooltip.
+assert.equal(commitFilePreview([]), "");
+assert.equal(commitFilePreview(["AGENTS.md", "docs/CLAUDE.md"]), "AGENTS.md, CLAUDE.md");
+assert.equal(commitFilePreview(["a.md", "b/c.md", "d.md", "e.md", "f.md"]), "a.md, c.md, d.md +2 more");
+assert.equal(
+  commitFileTooltip(["a.md", "b/c.md"], "Staged files for this commit:"),
+  "Staged files for this commit:\na.md\nb/c.md\n\nClick to review in diff",
+);
+assert.match(
+  commitFileTooltip(["f1", "f2", "f3", "f4"], "Files:", 2),
+  /Files:\nf1\nf2\n…and 2 more\n\nClick to review in diff/,
+);
+
+// Post-stage contextual transitions and folding.
+{
+  const base = (over: Partial<PostStageContext>): PostStageContext => ({
+    kind: "stage",
+    group: "unstaged",
+    listId: null,
+    stagedPaths: new Set(["a.ts"]),
+    stillUnstaged: false,
+    bulk: false,
+    fromBanner: false,
+    formOpen: false,
+    overview: false,
+    graphHidden: false,
+    shown: { kind: "file", path: "a.ts", side: "unstaged" },
+    nextUnstaged: { kind: "file", path: "b.ts", side: "unstaged" },
+    remaining: { staged: 1, unstaged: [other], conflicted: 0, groupCount: 1 },
+    ...over,
+  });
+
+  // Hunk stage stays on the file while unstaged edits remain.
+  assert.deepEqual(
+    postStageTransition(base({ kind: "stageHunk", stillUnstaged: true })),
+    { action: "stay", foldAllStaged: false },
+  );
+  // Nothing staged leaves view as-is.
+  assert.deepEqual(
+    postStageTransition(base({ remaining: { staged: 0, unstaged: [other], conflicted: 0, groupCount: 1 } })),
+    { action: "stay", foldAllStaged: false },
+  );
+  // Bulk stage switches to Staged and folds all staged files.
+  assert.deepEqual(
+    postStageTransition(base({ bulk: true })),
+    { action: "show", next: { kind: "all", side: "staged" }, foldAllStaged: true },
+  );
+  // Last tracked file switches to Staged even with untracked files left.
+  assert.deepEqual(
+    postStageTransition(base({ remaining: { staged: 2, unstaged: [added], conflicted: 0, groupCount: 0 } })),
+    { action: "show", next: { kind: "all", side: "staged" }, foldAllStaged: true },
+  );
+  // A file that only appears in a changelist still counts as a remaining edit.
+  const nextListed: Shown = { kind: "file", side: "unstaged", path: "other", list: "work" };
+  assert.deepEqual(
+    postStageTransition(base({
+      kind: "stageChangelist", group: "changelist", listId: "work",
+      shown: { kind: "file", side: "unstaged", path: "a.ts", list: "work" }, nextUnstaged: nextListed,
+    })),
+    { action: "show", next: nextListed, foldAllStaged: false },
+  );
+  assert.deepEqual(
+    postStageTransition(base({ nextUnstaged: nextListed, remaining: { staged: 1, unstaged: [other], conflicted: 0, groupCount: 0 } })),
+    { action: "show", next: nextListed, foldAllStaged: false },
+  );
+  // Hide Graph overview keeps .all-diffs mounted while folding all staged files.
+  assert.deepEqual(
+    postStageTransition(base({ overview: true, graphHidden: true, bulk: true })),
+    { action: "stay", foldAllStaged: true },
+  );
+  assert.deepEqual(
+    postStageTransition(base({ overview: true, graphHidden: false, bulk: true })),
+    { action: "show", next: { kind: "all", side: "staged" }, foldAllStaged: true },
+  );
+  // All Changes with remaining files stays on All Changes without collapsing manually opened staged files.
+  assert.deepEqual(
+    postStageTransition(base({ overview: true })),
+    { action: "stay", foldAllStaged: false },
+  );
+  // Staging everything in overview keeps overview open and folds all staged files.
+  assert.deepEqual(
+    postStageTransition(base({ overview: true, remaining: { staged: 2, unstaged: [], conflicted: 0, groupCount: 0 } })),
+    { action: "stay", foldAllStaged: true },
+  );
+  // Hover-staging another file from the left list keeps current diff.
+  assert.deepEqual(
+    postStageTransition(base({ shown: { kind: "file", path: "MEMORY.md", side: "unstaged" }, formOpen: true })),
+    { action: "stay", foldAllStaged: false },
+  );
+  // Staging the currently open file with an open commit form switches to Staged.
+  assert.deepEqual(
+    postStageTransition(base({ formOpen: true })),
+    { action: "show", next: { kind: "all", side: "staged" }, foldAllStaged: false },
+  );
+  // Staging from the out-of-commit banner switches to Staged.
+  assert.deepEqual(
+    postStageTransition(base({ fromBanner: true })),
+    { action: "show", next: { kind: "all", side: "staged" }, foldAllStaged: false },
+  );
+  // Staging the currently open file with a closed commit form advances to the next file.
+  assert.deepEqual(
+    postStageTransition(base({ formOpen: false })),
+    { action: "show", next: { kind: "file", path: "b.ts", side: "unstaged" }, foldAllStaged: false },
+  );
+  // Emptying the currently open group switches to Staged.
+  assert.deepEqual(
+    postStageTransition(base({
+      group: "untracked",
+      shown: { kind: "all", side: "unstaged", untracked: true },
+      remaining: { staged: 3, unstaged: [other], conflicted: 0, groupCount: 0 },
+    })),
+    { action: "show", next: { kind: "all", side: "staged" }, foldAllStaged: false },
+  );
+}
+
+const amended = commitFilePaths([file("dir/a"), file("b")], [file("b"), file("dir/c")]);
+assert.deepEqual(amended, ["dir/a", "b", "dir/c"]);
+assert.equal(commitFilePreview(amended), "a, b, c");
+assert.equal(commitFileTooltip(amended, "3 files"), "3 files\ndir/a\nb\ndir/c\n\nClick to review in diff");

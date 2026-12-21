@@ -3,7 +3,8 @@
   import { SvelteMap } from "svelte/reactivity";
   import { stopped } from "./api";
   import { changeBadge } from "./changesList";
-  import { compareSections, lineTotals } from "./compareView";
+  import type { WorkingScope } from "./customComparison";
+  import { type PreparedDiff, comparisonPages, compareSections, lineTotals } from "./compareView";
   import { quoteGitArg } from "./compareRefs";
   import { diffScroll } from "./diffScroll";
   import { fileDeletionWidth } from "./format";
@@ -18,8 +19,9 @@
   import FoldAll from "./FoldAll.svelte";
   import LucideIcon from "./LucideIcon.svelte";
 
-  let { comparison, id, parent, onFileHistory, files, visible, counted, path, color, filtering, alignReplacements,
+  let { comparison, workingScope, prepared, id, parent, onFileHistory, files, visible, counted, path, color, filtering, alignReplacements,
     menuPath, onOpen, onMenu, onClear }: {
+    workingScope?: WorkingScope | null; prepared?: PreparedDiff;
     comparison: Comparison; id: string; parent?: string; onFileHistory: (file: FileChange) => void;
     files: FileChange[]; visible: FileChange[];
     counted: boolean; path: string | null; color: number; filtering: boolean; alignReplacements: boolean;
@@ -41,7 +43,8 @@
   let error = $state<string | null>(null);
   let retry = $state(0);
   let turn = 0;
-  let cache = $state.raw(new Map<string, FileDiff>());
+  const cache = new SvelteMap<string, FileDiff>();
+  const pages = comparisonPages(cache);
   let folds = $state.raw(new SvelteMap<string, boolean>());
   const offsets = $derived(new Map(files.map((file, i) => [file.path, i])));
   const selected = $derived(path === null ? visible : visible.filter(f => f.path === path));
@@ -50,10 +53,34 @@
   const totals = $derived(counted ? lineTotals(visible) : null);
   const foldPaths = $derived(selected.map(f => f.path));
   const pageKey = $derived(JSON.stringify([id, comparison.from, comparison.targetId, whole, diffSettings()]));
-  const selectionKey = $derived(JSON.stringify([id, comparison.from, comparison.targetId, path]));
+  const selectionKey = $derived(workingScope ? path : JSON.stringify([id, comparison.from, comparison.targetId, path]));
   let lastKey = "";
 
   export function focusDiff() { scroller?.focus({ preventScroll: true }); }
+
+  export async function prepare(next: Comparison, lane: string, current: () => boolean) {
+    const settings = JSON.stringify([whole, diffSettings()]);
+    const context = whole;
+    const diffs = new Map<string, FileDiff>();
+    const { from, targetId, files } = next;
+    if (path && files.some(f => f.path === path)) {
+      for (const d of await api.compareDiff(from, targetId, path, context, false, lane)) diffs.set(d.file.path, d);
+    } else {
+      // Prepare only the first page of each visible section. Fetch the rest on demand.
+      const statuses = new Set<FileStatus>();
+      for (let i = 0; current() && i < files.length; i++) {
+        const { path: name, status } = files[i];
+        if (statuses.has(status)) continue;
+        statuses.add(status);
+        if (diffs.has(name)) continue;
+        if (settings !== JSON.stringify([whole, diffSettings()])) break;
+        const page = await api.compareDiffPage(from, targetId, i, 4000, context, lane);
+        for (const d of page.diffs) diffs.set(d.file.path, d);
+      }
+    }
+    if (!current() || settings !== JSON.stringify([whole, diffSettings()])) diffs.clear();
+    return { settings, diffs };
+  }
 
   function readFile(file: string, full: boolean) {
     const lane = full ? FULL : DIFF;
@@ -73,10 +100,8 @@
         : (id ? await api.commitDiffPage(id, start, 4000, whole, DIFF)
           : await api.compareDiffPage(comparison.from, comparison.targetId, start, 4000, whole, DIFF)).diffs;
       if (token !== turn) return;
-      const next = new Map(cache);
-      for (const diff of diffs) next.set(diff.file.path, diff);
-      if (!next.has(file)) throw new Error(`Couldn’t load the diff for ${file}.`);
-      cache = next;
+      if (!diffs.some(d => d.file.path === file)) throw new Error(`Couldn’t load the diff for ${file}.`);
+      pages.add(diffs, selected);
     } catch (reason) {
       if (token === turn && !stopped(reason)) error = String(reason);
     } finally {
@@ -84,13 +109,20 @@
     }
   }
 
-  $effect(() => {
+  $effect.pre(() => {
     const active = scope.isActive();
     const key = pageKey;
     retry;
     path;
+    const replacement = prepared;
     untrack(() => {
-      if (!active || lastKey !== key) cache = new Map();
+      if (!active || lastKey !== key) {
+        pages.clear();
+        if (active && !id && replacement?.diffs.size && replacement.settings === JSON.stringify([whole, diffSettings()])) {
+          pages.add([...replacement.diffs.values()], selected);
+        }
+      }
+      replacement?.diffs.clear();
       lastKey = key;
       loading = false;
       error = null;
@@ -99,6 +131,11 @@
       turn++;
       void api.stopReads([DIFF, FULL]).catch(() => {});
     };
+  });
+
+  $effect(() => {
+    const showing = selected;
+    untrack(() => pages.trim(showing));
   });
 
   $effect(() => {
@@ -130,6 +167,7 @@
     const { path, oldPath } = diff.file;
     const name = (oldPath ? [oldPath, path] : [path]).map(p => quoteGitArg(":(literal)" + p)).join(" ");
     if (id) return parent ? `git diff ${parent} ${id} -- ${name}` : `git show ${id} -- ${name}`;
+    if (workingScope) return comparison.command ? comparison.command + " " + name : null;
     return `git diff ${comparison.from} ${comparison.targetId} -- ${name}`;
   }
 </script>
@@ -153,9 +191,11 @@
         {/each}
       </nav>
     {/if}
-    <FoldAll onFold={foldAll} disabled={!visible.length} />
   {/if}
-  <DiffTools textFilters {whole} onToggleWhole={() => whole = !whole} />
+  {#snippet foldButtons()}
+    <FoldAll onFold={foldAll} disabled={!visible.length} />
+  {/snippet}
+  <DiffTools textFilters foldButtons={path === null ? foldButtons : undefined} {whole} onToggleWhole={() => whole = !whole} />
 </div>
 <TextFilterNotice />
 <div class="scroll diff-paint-contained" class:grouped={groups.length > 1} use:diffScroll={color} role="region" aria-label="Diff" tabindex="-1" bind:this={scroller}>
@@ -179,7 +219,7 @@
           </div>
         {/if}
         {#if group.diffs.length}
-          <DiffView textFilters bind:this={views[group.status]} diffs={group.diffs} fileFolds={folds} {foldPaths} commit={id || null} {onFileHistory}
+          <DiffView textFilters bind:this={views[group.status]} diffs={group.diffs} fileFolds={folds} {foldPaths} commit={id || null} {onFileHistory} historyFromBase={!!workingScope}
             {color} {whole} onToggleWhole={() => whole = !whole} foldable tools={false} compactFileHeaders fullWidthOneSided
             {alignReplacements} {command} {menuPath} onFileMenu={(event, diff) => onMenu(event, diff.file)}
             pending={group.paths.length - group.diffs.length} autoLoad={!loading && !error}
@@ -197,6 +237,7 @@
   .diff-toolbar, nav, .step, .back, .section-head { display: flex; align-items: center; gap: 6px; }
   .diff-toolbar {
     flex-wrap: wrap;
+    justify-content: flex-end;
     min-height: 34px;
     flex-shrink: 0;
     padding-bottom: var(--space-1);
@@ -206,9 +247,9 @@
   .step { flex: 1; white-space: nowrap; gap: 2px; }
   .back { gap: 4px; padding: 4px 6px 4px 2px; border-radius: var(--radius-s); font-weight: 550; }
   .back:hover { background: var(--side-sel); }
-  nav { flex-wrap: wrap; gap: var(--space-1); margin-left: auto; }
+  .diff-toolbar :global(.diff-section-heading) { margin-right: auto; }
+  nav { flex-wrap: wrap; gap: var(--space-1); }
   nav button { font-size: var(--text-caption); }
-  .diff-toolbar:not(:has(nav)) :global(.fold-all) { margin-left: auto; }
   .section-head { min-height: 22px; padding: 0 var(--diff-file-inset); }
   .diff-section:not(:last-child) { --diff-last-file-bottom: 1px; }
   .diff-section + .diff-section { margin-top: 5px; }
@@ -218,10 +259,8 @@
   @container (max-width: 620px) {
     .diff-toolbar { gap: var(--space-1); }
     nav { order: 1; flex-basis: 100%; }
-    .diff-toolbar :global(.fold-all) { margin-left: auto; }
   }
   @container (max-width: 420px) {
     .diff-toolbar { --diff-tool-width: 22px; }
-    .diff-toolbar :global(.tools) { margin-left: auto; }
   }
 </style>

@@ -20,72 +20,43 @@
 <p align="center"><a href="https://github.com/MrFreeZZZ/oxbow/releases/latest">Download Oxbow</a> · <a href="#compare-branches-and-commits">Compare branches</a> · <a href="#work-with-individual-files-in-a-stash">Work with stashes</a> · <a href="#find-a-lost-commit">Find a lost commit</a> · <a href="#make-oxbow-yours">Make Oxbow yours</a></p>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/history-dark.png">
-    <img src="docs/images/history-light.png" width="100%" alt="History in the Payments project with the retry.ts diff beside an expanded commit and two merges into main">
-  </picture>
+  <img src="docs/images/history.png" width="100%" alt="History in the Payments project with the retry.ts diff beside an expanded commit and two merges into main">
 </p>
 
 <p align="center"><sub>The highlighted commit adds retries for HTTP 429 responses. Select <code>retry.test.ts</code> in the same tree to see the test.</sub></p>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/horizon-dark.png">
-    <img src="docs/images/horizon-light.png" width="100%" alt="Oxbow showing the working copy file list, commit graph, commit form and staged diff over the Horizon background">
-  </picture>
+  <img src="docs/images/conflicts.png" width="100%" alt="Resolve Conflicts in retry.ts with main on the left, the result in the middle and feature/backoff on the right">
 </p>
 
-<p align="center"><sub>Only <code>retry.ts</code> is staged. The server change and the new playbook stay out of this commit. The background is <a href="#backgrounds">Horizon</a>.</sub></p>
-
-## Why Oxbow
-
-Oxbow reads history and diffs directly to keep large repositories responsive. Fetch, push and rebase use your system Git, SSH and credentials. When a repository has hooks or settings that run programs, **Open Restricted** lets you work with those disabled.
-
-By default, you see the exact Git command before a risky operation runs. If a reset takes a branch back too far, you can inspect the old tip and keep it on a new branch without disturbing your checkout.
+<p align="center"><sub>The result already includes the retry policy from <code>feature/backoff</code>. In the next <a href="#resolve-conflicts">conflict</a>, only <code>main</code> retries HTTP 429 responses.</sub></p>
 
 ## Browse changed files right in History
 
-Click a commit or **Uncommitted changes** to expand its files in the graph. You can keep several commits open. Select a file to see its diff, or choose **Open Changes** on the commit to review all its files together. Click a pinned header to return to the top of a file list without losing your selection.
+Click a commit or **Uncommitted changes** to expand its files in the graph. Keep several commits open to follow a change across revisions. Select a file to see its diff, or choose **Open Changes** to review all the files together.
 
-Use ↑ and ↓ to move through commits and files. Press → to expand a commit and → again to enter its file list. Press **Space** on a file to open its diff. Press ← to return to the commit, then ← again to collapse it. **Page Up** and **Page Down** move through longer histories.
-
-### Find a file
-
-Open **File List View** to switch between **View as List** and **View as Tree**. The list puts filenames first, with the folder beside each name. The tree groups files in collapsible folders. Oxbow remembers this choice across History, Changes, Compare and Stashes.
-
-**Filter files** appears automatically when a list contains five or more distinct files. In shorter lists, click the magnifying glass in the header. A partially staged file counts once in **Uncommitted changes**. The field stays visible when it shares a row with other tools, as in **Stashes** and **Quick Open**.
-
-For the commit shown in History above, enter `tests/` to see just `retry.test.ts`. The filter ignores case and matches both the old and new paths of a renamed file. Use **File Filters** beside the field to combine that path with **Modified** and `.ts`. Select more extensions to include any of them. Option-click (Alt-click on Windows and Linux) to keep just one choice in a section.
-
-As you scroll through a long list in History, the pinned title shows how many **File Filters** options are active. The count excludes the text in **Filter files**. Click the title to return to the start of the list without losing your selected file. The **New Changelist** button beside **Uncommitted changes** also stays available when the title is pinned.
-
-**Show** uses recognized source filenames, supported image formats and confirmed binary files. An image can also be binary. **Exclude** removes known lock files or generated files such as minified JavaScript and source maps. Available choices depend on the list. Counts show distinct paths before filtering. A selected type that disappears stays checked with a count of zero.
-
-**Esc** closes the menu. In the field, **Esc** clears the text, then the remaining filters, then closes a field opened with the magnifying glass. **Reset All Filters** clears this list in one step. Deep Recovery uses object IDs and its own size filter.
+Use **File List View** to switch between a list and a folder tree. In the History example, enter `tests/` in **Filter files** to find `retry.test.ts`. If the field is hidden, click the magnifying glass. **File Filters** narrows the list by change type or extension and can hide generated files and lock files.
 
 ### Review the diff
 
-Stage or unstage files from their rows in **Uncommitted changes**. Use **Hide Diff** to give the graph and its file lists the whole width, or **Hide Graph** to focus on the diff. **Collapse All File Lists** folds every open list and keeps the selected diff in view.
+Choose **Unified** for one column or **Side by Side** for two. Expand the lines around a change or click **Show All** to read the whole file. **Hide Unchanged** folds the extra lines again.
 
-Drag the divider between the graph and the diff to give either pane more room. When you resize the pinned sidebar, the panes keep their proportions until one reaches its minimum width. Oxbow remembers the layout across tabs.
+In History, Compare and File History, use **Text** to ignore whitespace, timestamps or UUIDs when comparing committed versions. **Normalize JSON** makes it easier to spot changes when keys move. Select **Original** to see what the filters hid. These filters leave your files and patches unchanged.
 
-Each file’s diff header stays visible as you scroll through its changes. Expand unchanged lines around a hunk or choose **Show All** to see the entire file without losing your place. **Hide Unchanged** folds the context again. Added and deleted files use the full width of the diff pane in History and Stashes.
+### Trace a change
 
-In History, Compare and File History, open **Text** to compare committed versions. **Normalize JSON** sorts object keys in documents and JSON Lines while preserving array order and exact numbers. **Normalize Embedded JSON** handles objects and arrays within a log line. Ignore timestamps or UUIDs, or add patterns under **Settings → Diff & Text → Custom Filters**. Choose **Original** to see what the filters hid. Files, patches and Git statistics stay unchanged.
+Right-click a commit and choose **Browse Files at This Commit**. Switch to **Content** to find text such as `canRetry` in that revision. Use **File History** to compare versions of a file and **Blame** to see who last changed a line.
 
-The selection applies to this repository tab. **Save as Default** starts new tabs with these filters. **Disable All Filters** turns them off in this tab, and **Reset to Defaults** restores the saved selection. **Clear Default Filters** leaves open tabs alone. Under **Text → Whitespace**, **Ignore Whitespace** changes the comparison and **Show Invisible Characters** marks spaces, tabs and line endings. On very long lines or lines with many spaces or tabs, only the line ending is marked. Both count toward the active filters in this tab. The space button in Stashes and other comparisons shares the same **Ignore Whitespace** choice. Changes always shows whitespace edits, and Blame has its own setting. Choose **Save as Default** to include them in new tabs.
+If you know when a bug was absent and when it appeared, start **Bisect** with those two commits. Mark each revision **Good** or **Bad**, or **Skip** one you can’t test.
 
 ## Compare branches and commits
 
-In **History**, select the starting commit, then right-click a different commit and choose **Compare with… → Selected Commit**. The first commit becomes **Base** and the one you right-clicked becomes **Compare**.
+Open **Custom Comparison** next to **New Branch**. Choose a branch, tag or commit for **Base** and **Compare**, then click **Compare**. Search by message, author, email or SHA. **Recent Comparisons** lets you reopen the last five comparisons for this working directory.
 
-To pick a branch or tag by name, choose **Compare with… → Branch, Tag or Commit…**. You can combine words from the commit message, the author’s name or email and a SHA prefix in one search. Click **Base** or **Compare** to change either side, or use the arrows between them to swap sides.
+To compare two commits in **History**, select the starting commit, then right-click the other and choose **Compare with… → Selected Commit**.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/compare-dark.png">
-    <img src="docs/images/compare-light.png" width="100%" alt="Tip to Tip comparison from notes to main, with both commits expanded and the retry.ts diff open">
-  </picture>
+  <img src="docs/images/compare.png" width="100%" alt="Tip to Tip comparison from notes to main, with both commits expanded and the retry.ts diff open">
 </p>
 
 <p align="center"><sub>The commit on <code>notes</code> added <code>notes.ts</code>. The comparison shows a deletion because it runs from <code>notes</code> to <code>main</code>, where the file doesn’t exist.</sub></p>
@@ -93,66 +64,44 @@ To pick a branch or tag by name, choose **Compare with… → Branch, Tag or Com
 - **Tip to Tip**, the default, compares the two snapshots directly. Here, **File changes** lists three files, including `notes.ts`.
 - **From Common Ancestor** shows what the **Compare** side changed since the branches split. Here, only `retry.ts` and `retry.test.ts` remain in **File changes**.
 
-Expand a commit under **Only on main** or **Only on notes** to inspect its own files alongside the combined list. Click a file to see its diff. Press **Esc** to return to the graph. If a picker or filter is active, **Esc** dismisses it first.
+Expand a commit under **Only on main** or **Only on notes** to inspect its files alongside the combined list. Press **Esc** to return to the graph.
 
-Two shortcuts use the branch you have checked out. **Remote** compares the commit you right-clicked with the locally stored upstream tip. Fetch first to update it. **Merge Base** uses the remote base branch Oxbow detects for your checkout and opens **From Common Ancestor**. If a shortcut is unavailable, the menu explains why.
+Choose **Working Copy** on the right to compare the base with tracked files on disk (**All Changes**) or the staged versions (**Staged Only**). If the base differs from HEAD, both views can also include committed changes. All Changes includes conflict markers. Staged Only lists unresolved paths separately and excludes them from the diff.
 
-## What you can do
+Comparisons that include a branch or the working copy update automatically. Use **Pause Updates** to hold the current diff while you read. Refresh once to see new changes or choose **Resume Updates**.
 
-**Switch between repositories.** Drag tabs to reorder them. Hover over a tab to see its full name, path and current branch when loaded. Use Ctrl+Tab and Ctrl+Shift+Tab to cycle through tabs, or jump to one of the first nine visible tabs with ⌘1–⌘9 on macOS or Ctrl+1–Ctrl+9 on Windows and Linux.
+## Work with repositories
 
-In **Settings → General → Windows → Tab shortcut hints**, choose **Compact** or show hints only while holding Command or Ctrl. On narrow tabs, holding the key replaces folder icons with numbers. You can change the cycling shortcuts in **Settings → Keyboard Shortcuts → Tabs**. The numbered shortcuts are fixed.
+Clone or create repositories, publish them on GitHub or GitLab, and open worktrees in separate windows.
 
-Oxbow remembers your place in History and your commit draft for each working folder. With reopening enabled, it restores the main window’s tab order and loads the selected repository first. A folder passed at launch takes priority. To use one repository per window, turn off **Show repository tabs** in **Settings → General → Windows**.
+Group related tabs into projects alongside individual tabs. Above, **Payments** and **Store** each contain two repositories, and **atlas-web** is a separate tab. Use Ctrl+Tab to switch tabs or ⌘1–⌘9 on macOS and Ctrl+1–Ctrl+9 on Windows and Linux to jump to a tab.
 
-**Group tabs into projects.** In the screenshots above, the Payments project keeps the API and worker together. The active project has a stronger tint. Click its label to collapse the group and see the tab count. Drag a tab into a group or drag the label to move the whole project.
+Click a branch in the sidebar to locate its tip. Double-click a local branch to check it out. To track a remote branch, right-click it and choose **Check Out as Local Branch**. Oxbow protects `main`, `master` and the production branch by default. Use **Revert** to undo a published change on a protected branch.
 
-Right-click the label to rename the project, change its color or add a repository. **Close Project** saves the group for later. Reopen it from **Projects** in the repository menu. Closing the last tab individually removes the saved group.
+### Prepare a commit
 
-Right-click a tab to color its folder icon. Each working folder, including a linked worktree, keeps its own tag. Choose **Customize Folder Tags…** to edit the palette.
+Stage a file, a hunk or individual lines. Use changelists to group related edits. Oxbow checks staged lines for secrets by default.
 
-**Read the graph.** The checked-out branch runs down the left to its fork point. The production branch is the trunk, usually `main` or `master`. Each branch keeps its color along its line. Yellow marks tags, rings mark merges and forks, and dashed lines show commits the remote doesn’t have yet. The **Branches** sidebar shows how far each local branch is ahead of or behind its upstream. Click a branch to locate its tip or double-click to check it out.
+In **Uncommitted changes**, click **Commit…** or press Command+Shift+Enter on macOS or Ctrl+Shift+Enter on Windows and Linux. **Stage Selected** stages the visible files you checked. **Stage Shown** stages every visible file in the group.
 
-Search commit messages or changed code. Use **Back** and **Forward** to revisit earlier selections.
+A filter can hide staged changes without removing them from the commit. Choose **Show All** to reveal them. Click the file names at the bottom of the commit form to review the diff.
 
-**Trace a file.** Right-click a commit and choose **Browse Files at This Commit**. Switch from **Files** to **Content** to search the snapshot for text. In the example above, search for `canRetry`, then click the magnifying glass and enter `tests/` in **Filter files** to see only matches in the tests. The path filter applies to the results loaded so far.
+**Commit & Push…** creates a local commit and opens the Push or Publish confirmation. Review the outgoing changes before sending them. Cancel to keep the commit local.
 
-Compare a file with your working copy or save a copy of that revision. In **File History**, use **Select for Compare** and **Compare with Selected** to compare two versions. **Blame** shows which commit last changed each line.
+### Resolve conflicts
 
-**Shape a commit.** Stage by file, hunk or line. You can also stash staged changes, a hunk or selected lines. Changelists group files and runs of lines and use a separate index when you commit them. Start a message from Git’s `commit.template`, amend the last commit or return to a saved draft. Oxbow checks staged lines for secrets by default and runs configured commit checks.
+When Git stops for conflicts during a merge, rebase, cherry-pick or revert, open **Resolve Conflicts**. If the file opens with conflict markers, click **Choose from Sides** to see both versions alongside **Result**.
 
-In **Uncommitted changes**, click **Commit…** or press Command+Shift+Enter on macOS or Ctrl+Shift+Enter on Windows and Linux. Choose staged changes, a changelist or **Without Changes**. Review and stage changes by section in the full-width diff.
+Click an arrow to take a whole block. To keep only certain lines, check them before clicking the arrow, then choose **Mark Block Resolved**. Open **Base** to compare either side with the common ancestor.
 
-**Read a diff.** Choose **Unified** for a single column or **Side by Side** for two. In History, Compare and File History, the two-column view aligns similar lines between committed versions and highlights the parts that changed. Hatched space marks lines with no counterpart on the other side. The **+** and **−** markers are on by default and repeat on each wrapped line. To hide them, turn off **Show + and − markers** in **Settings → Diff & Text → Diff display**.
+Use **Review Result** to check your draft. Once you’ve resolved every block in the file, choose **Save and Stage**. For binary files, choose a whole version. Finish the operation when all files are resolved, or abort it.
 
-**Edit a stack.** Reorder, reword, edit, squash, fix up or drop commits across branches built on one another. Move a commit to another branch in the stack, split it in two or move the stack onto the latest trunk commit. Oxbow previews the rewrite and reports the first conflict, commits that would become empty and branches that would need a force push.
+### Share changes and review code
 
-**Review on GitHub and GitLab.** Sign in to GitHub or connect GitLab with a personal access token. If your GitLab server uses a path prefix, include the full address with a trailing slash, such as `https://git.example.com/forge/`. Review a pull request or merge request alongside its diff, comments and CI status. Mark files as viewed, draft a review or use **Apply Suggestion** to replace the lines a comment refers to.
-
-**GitHub Actions and GitLab Pipelines.** Open **Actions** or **Pipelines** in the sidebar. The count shows running workflows or pipelines across the project. Select it to filter the list. **Latest failures** checks the newest run for each ref in the loaded history, separately for each GitHub workflow.
-
-Inspect jobs, search the log, open a source line at the run’s commit or save an artifact. Start, cancel or retry a run where supported. GitLab also supports manual jobs and deployment decisions when the server provides the necessary details. Check the project and ref before confirming. Avoid entering secrets in workflow inputs or pipeline variables.
-
-The provider integrations have automated tests against local servers. Validation of the CI actions with live accounts is pending.
-
-**Find the breaking commit.** Start Bisect with a known good commit and a bad one. Mark each revision **Good** or **Bad**, or **Skip** one you can’t test. Git narrows the range to the first bad commit or, if you skipped revisions, a set of candidates. You can continue a bisect started in the terminal.
-
-### Work with repositories
-
-On Windows and Linux, press **F10** or click **⋮** beside **Settings** to open the **Main Menu** on Home or in a repository. In narrow windows, look there for actions that no longer fit in the toolbar. On macOS, use the system menu bar and the toolbar’s **More** menu.
-
-- Clone or initialize a repository, publish it on GitHub or GitLab, and fetch, pull or push. Create worktrees and open them in separate windows. Create, delete and push tags.
-- Merge, rebase, cherry-pick or revert. If Git stops for conflicts, resolve them in the three-way editor or abort the operation. Click the conflict counter to revisit a decision, or use **Search file** to find text in one column or all three. Open **Base** to compare either side with the common ancestor. Inspect **History** or **Blame** for the selected lines, or choose **Use Base** to restore those lines in Result.
-  - Check individual lines and use the side arrow to add them to Result. Click **Mark Block Resolved** below the code to finish that block. If you take both sides in full, **Swap Order** reverses them.
-  - Use **All unresolved** to apply a choice across the file. If you have started a block, the menu reads **Untouched blocks** and skips your partial selection. The number shows how many blocks the choice affects.
-  - For independent edits on the same line, click **Combine changes** beside **CONFLICT** to preview the merged line before applying it.
-  - Open **Review Result** to compare the live draft with either side or the common ancestor. Follow the line markers to check where changes came from, then return to the editor or choose **Save and Stage**.
-- Right-click a commit and choose **Patches → Save as Patch…**. To export a series, select the first commit and right-click the last one on the same line of history. The **Patches** menu shows the commit count and both endpoints. **Apply Patches…** imports a series as commits or applies a plain diff to the working copy.
-- Inspect Git LFS pointers, download files with `git-lfs` and add tracking rules to `.gitattributes`. Clone and open submodules, check out their recorded commits or pull from the branches they follow.
-- Open a file from its diff or enable **Show Open in Editor button** in **Settings → General → Windows** to open the checkout from the toolbar. Open a terminal from the sidebar. Choose both apps in **Settings → External Tools**.
-- Run custom commands with live output and a **Stop** button. Search the **Console** by command or output, filter errors and copy selected operations. **Open in Console** on a Git error takes you to the matching entry.
-
-**Shared rules.** Oxbow protects `main`, `master` and the production branch by default. It blocks force pushes and rewrites of pushed commits on those branches. Use **Revert** to reverse a published change. You can still edit unpublished commits. Configure protected branches under **Branches** in the repository’s settings. Edit shared files such as `.gitignore`, `.gitattributes`, `.mailmap` and `CODEOWNERS` in **Repository Files**. Oxbow checks them as you type and saves them to the working copy for review.
+- Export a commit with **Patches → Save as Patch…** or use **Apply Patches…** to bring changes into your repository.
+- Reorder, split or squash commits across a stack of branches. Preview conflicts and check which branches would need a force push before rewriting them.
+- Review GitHub pull requests and GitLab merge requests alongside diffs, comments and CI status. Mark files as viewed, draft a review or use **Apply Suggestion**.
+- Open **Actions** or **Pipelines** to inspect jobs, search logs and download artifacts. Before starting, retrying or canceling a run, check the project and branch or tag. Avoid entering secrets in workflow inputs or pipeline variables.
 
 ## Work with individual files in a stash
 
@@ -161,10 +110,7 @@ Open **Stashes** and search by message, branch or filename. Expand a stash and u
 Use the checkboxes or **Shift+Space** to select files for **Stash Actions**. Checked files stay selected even when a filter hides them. Clear the filter to review the full selection before applying it.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/stashes-dark.png">
-    <img src="docs/images/stashes-light.png" width="100%" alt="Stashes with retry.ts and retry.test.ts checked, server.ts unchecked and the retry.ts diff open">
-  </picture>
+  <img src="docs/images/stashes.png" width="100%" alt="Stashes with retry.ts and retry.test.ts checked, server.ts unchecked and the retry.ts diff open">
 </p>
 
 Choose **Apply 2 Selected Files…** to bring back the retry logic for HTTP 502 responses and its test. Both changes must apply cleanly. The full stash, your staged changes and `server.ts` stay as they are. **Export 2 Selected Files as Patch…** saves the same selection in one patch.
@@ -173,78 +119,61 @@ Right-click a modified file and choose **Compare with Working Copy** to check yo
 
 You can also rename a stash or remove selected files from it. Undoing either of those edits in **Operation Log** changes only the stash list.
 
-Finish or abort any Git operation and resolve index conflicts before renaming a stash, applying or removing selected files, or taking a stashed version.
+Finish or abort any Git operation and resolve conflicts before applying or removing selected files, renaming a stash or taking a stashed version.
 
 ## Before and after a hard reset
 
 Before a hard reset, the confirmation shows how many commits will leave the branch and warns about uncommitted files. Review the Git command and select **Create a backup branch** to keep the original tip. Save uncommitted changes separately.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/confirm-dark.png">
-    <img src="docs/images/confirm-light.png" width="720" alt="Hard reset confirmation for feature/retries with three commits at risk, one uncommitted file and an optional backup branch">
-  </picture>
+  <img src="docs/images/confirm.png" width="100%" alt="Hard reset confirmation for feature/retries with three commits at risk, one uncommitted file and an optional backup branch">
 </p>
 
 If the reset was a mistake, **Undo** in the notification or **Operation Log** lets you review the commands that will restore the branch, staging area and working files.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/undo-dark.png">
-    <img src="docs/images/undo-light.png" width="720" alt="Undo preview showing how Oxbow will return feature/retries to aa16edd and restore the index and working files">
-  </picture>
+  <img src="docs/images/undo.png" width="100%" alt="Undo preview showing how Oxbow will return feature/retries to 03a89fa and restore the index and working files">
 </p>
 
-**Backup branches** are also available before a rebase, a stack rewrite or deletion of a branch with unique commits. For a stack, the backup keeps the top branch’s tip. Oxbow recognizes generated backup names and keeps those branches out of automatic stack updates. When a rebase could move a backup, Oxbow turns off Git’s automatic ref updates for that rebase.
-
-**Force pushes** check the expected remote commit for each branch, even if a background fetch has run since the preview. Pushing several branches of a stack together requires a server that supports atomic pushes. If the server rejects one branch, none of them change.
+You can also create a backup branch before a rebase, a stack rewrite or the deletion of a branch with unique commits. A backup of a stack keeps the tip of its top branch.
 
 ### What Undo can recover
 
-Undo covers supported local actions, including merges, rebases, discarded changes, deleted branches and dropped stashes. It can’t reverse remote changes or arbitrary scripts. Snapshots exclude ignored files and untracked files over 50 MiB. Finish or abort an in-progress Git operation before using Undo or Restore. Snapshots can’t recreate conflict stages, operation metadata or Git’s shared rerere cache. You can still open **Saved Files** and use **Save As…** to recover an available copy.
+Undo can recover discarded changes, deleted branches and dropped stashes, and reverse supported local merges and rebases. It can’t reverse remote changes or arbitrary scripts. Finish or abort an operation before using **Undo** or **Restore**.
 
-Undo history defaults to 30 days. Git can remove objects sooner. Files Oxbow moves aside stay for 30 days. **Local History** records eligible saves from any editor while the repository is open. It keeps files up to 1 MiB for seven days by default, with a 256 MiB limit per worktree. Adjust both history periods in **Settings → Safety & Recovery**.
+Undo excludes all ignored files and any untracked file over 50 MiB. It can’t reopen a stopped operation, recreate unresolved conflicts or restore Git’s record of past conflict resolutions. Open **Saved Files** and use **Save As…** to recover an available copy.
+
+Undo history defaults to 30 days. Git can remove objects sooner. **Local History** also records eligible saves from other editors while the repository is open. By default, it keeps files up to 1 MiB for seven days, with a 256 MiB limit per worktree. Adjust both history periods in **Settings → Safety & Recovery**.
 
 ## Find a lost commit
 
-A hard reset moved `feature/retries` back three commits, from `aa16edd` to `1829fc1`. Open **Operation Log** in the sidebar. Use [Git Reflog](#keep-the-commits-with-git-reflog) to keep the commits on a new branch, or [Oxbow](#review-a-step-in-oxbow) to review and reverse a local action. If neither log has the work, try [Deep Recovery](#search-local-objects-with-deep-recovery).
+A hard reset moved `feature/retries` back three commits, from `03a89fa` to `5c797c1`. Open **Operation Log** in the sidebar. Use [Git Reflog](#keep-the-commits-with-git-reflog) to keep the commits on a new branch, or [Oxbow](#review-a-step-in-oxbow) to review and reverse a local action. If neither log has the work, try [Deep Recovery](#search-local-objects-with-deep-recovery).
 
 ### Keep the commits with Git Reflog
 
-**Git Reflog** also shows moves made in a terminal or another Git client. Start with **Lost only**. In this example, one entry at the tip of the lost chain lets you recover all three commits. Turn the filter off to see each move, as shown below.
+**Git Reflog** also shows moves made in a terminal or another Git client. Start with **Lost only** to find the newest lost commit in a chain. Turn the filter off to see each move, as shown below.
 
-1. Search by SHA, author or message. Narrow the results by source, action or date. The sources are HEAD, local branches and remote-tracking branches. Remote entries cover only updates this local repository observed.
-2. Expand a row and check **Changes**. Return to **Overview** to see how many commits you can keep. For a comparison with HEAD or a cherry-pick, open **Show in History** and choose **Compare** or **Cherry-Pick…**.
-3. To keep the original commits, choose **Create Branch…** on the newest lost commit in the chain. Enter a name and leave **Switch to the new branch** off to stay on your current branch.
+Expand a row and inspect **Changes**. To keep all three commits, choose **Create Branch…** on `03a89fa`. Enter a name and leave **Switch to the new branch** off to stay on your current branch.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/reflog-dark.png">
-    <img src="docs/images/reflog-light.png" width="100%" alt="Git Reflog filtered to today’s local branch moves, with three lost commits and Create Branch at aa16edd">
-  </picture>
+  <img src="docs/images/reflog.png" width="100%" alt="Git Reflog filtered to today’s local branch moves, with three lost commits and Create Branch at 03a89fa">
 </p>
 
-<p align="center"><sub>Creating <code>feature/recovered-retries</code> at <code>aa16edd</code> keeps all three commits. The checked-out branch stays at <code>1829fc1</code>.</sub></p>
+<p align="center"><sub>Creating <code>feature/recovered-retries</code> at <code>03a89fa</code> keeps all three commits. The checked-out branch stays at <code>5c797c1</code>.</sub></p>
 
-The expiry date is an estimate based on Git’s retention rules for that entry. Git can expire the log entry and prune the commit at different times. Recover important work before running cleanup.
+The expiry date is an estimate. Recover important work before running Git cleanup.
 
 ### Review a step in Oxbow
 
-On the **Oxbow** tab, search by operation, branch or SHA. Filter by action, branch or date, or turn on **Only risky** or **Failed**. Expand a row to see where HEAD moved and whether the staging area changed.
+On the **Oxbow** tab, expand an operation to see what changed. **Undo…** returns to the state before the latest step. **Restore to Here…** returns to the state after an older step and undoes every later step, including those hidden by filters.
 
-- **Overview** shows the recovery point. **Undo…** returns to the state *before* the latest step. **Redo…** is available when the latest step is an undo. For an older step, **Restore to Here…** returns to the state *after* that step and undoes every later step, including those hidden by filters. If a step saved only the stash list and a later step saved files, you can’t restore to that earlier step.
-- **Changes** shows what the selected step did. For a commit, that’s the committed diff. For Stage or Unstage, it’s the change to the index.
-- **Compare with Now** compares the recovery point with your current working files and flags differences in the index.
-- **Saved Files** lets you browse the snapshot and save individual files without restoring the whole repository.
+Use **Compare with Now** to check what would change, or open **Saved Files** to recover individual files without restoring the whole repository.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/operation-log-dark.png">
-    <img src="docs/images/operation-log-light.png" width="100%" alt="Operation Log at commit aa16edd showing three later steps that Restore to Here would undo">
-  </picture>
+  <img src="docs/images/operation-log.png" width="100%" alt="Operation Log at commit 03a89fa showing three later steps that Restore to Here would undo">
 </p>
 
-<p align="center"><sub>Restoring to <code>aa16edd</code> would undo three steps, including the creation of <code>feature/recovered-retries</code>. To recover just the staged test, open <strong>Saved Files</strong> on the Stage row.</sub></p>
+<p align="center"><sub>Restoring to <code>03a89fa</code> would undo three steps, including the creation of <code>feature/recovered-retries</code>. To recover just the staged test, open <strong>Saved Files</strong> on the Stage row.</sub></p>
 
 ### Search local objects with Deep Recovery
 
@@ -255,136 +184,50 @@ If the logs don’t contain the work, choose **Deep Recovery → Scan**. The sca
 - **Files** can find content you staged but never committed. Narrow the results by size or type part of a Git object ID. **View as Tree** groups objects by the first two characters of their IDs. Preview and copy small UTF-8 files or use **Save As…** to export the original bytes.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/deep-recovery-dark.png">
-    <img src="docs/images/deep-recovery-light.png" width="100%" alt="Deep Recovery preview of an unnamed test file under the d3 object ID prefix, with Copy Contents and Save As">
-  </picture>
+  <img src="docs/images/deep-recovery.png" width="100%" alt="Deep Recovery preview of an unnamed test file under the 2d object ID prefix, with Copy Contents and Save As">
 </p>
 
-<p align="center"><sub>Git kept the test code without its filename. The <code>d3</code> folder comes from the object ID. Check the preview and choose a name when you save the file.</sub></p>
-
-**Fix a Mistake** links to these recovery tools and guides you through moving a commit to the right branch, adding a forgotten file, undoing the last commit while keeping its changes, reverting a pushed commit or saving work from a detached HEAD.
+<p align="center"><sub>Git kept the test code without its filename. The <code>2d</code> folder comes from the object ID. Check the preview and choose a name when you save the file.</sub></p>
 
 ## Make Oxbow yours
 
-Open **Settings** and search for `font size` to find the controls for code and terminal text. Oxbow highlights matching words. Click a result heading to jump to that group, then use **Back** and **Forward** to return to your place in each section.
-
-A dot marks a setting or group saved in `settings.json`, even if the file explicitly lists the default value. Select **Changed** to see just those settings. You can narrow the list further by typing in the search field.
+Open **Settings → Appearance → Fonts & Spacing** or search for `font size` to adjust code and terminal text. Choose **Diff → Text Filters** to manage custom filters. Choose **Changed** to see settings you’ve saved. Use the gear beside a setting to check its default or choose **Reset Setting**.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-general-dark.png">
-    <img src="docs/images/settings-general-light.png" width="940" alt="General settings with grouped sidebar navigation, the Changed filter and a dot beside Show Open in Editor button">
-  </picture>
+  <img src="docs/images/settings-general.png" width="940" alt="General settings with grouped sidebar navigation, the Changed filter, startup options and repository tabs">
 </p>
-
-**General** covers startup, repository tabs, updates and Git tips. Under **Git & Accounts**, manage sign-ins, branch defaults, confirmations and recovery. **Tools** lets you choose an editor and terminal and add custom commands. Under **This Repository**, select the repository name to configure its production branch, protected branches and commit checks.
 
 ### Color themes
 
-Open **Settings → Appearance → Theme** or run **Color Theme** from the command palette. The shortcut is Command+K then Command+T on macOS or Ctrl+K then Ctrl+T on Windows and Linux. Search the 20 built-in VS Code themes and your installed themes by name. Use the arrow keys to preview a theme across open windows. Press Enter to apply it or Escape to return to your saved colors.
+The screenshots in this guide use **WebStorm Darker**. Open **Settings → Appearance → Theme** or run **Color Theme** from the command palette. Use the arrow keys to preview a theme, Enter to apply it or Escape to cancel. **Detect system color mode** lets you choose separate light and dark themes.
 
-Choose **Browse Additional Color Themes…** to search [Open VSX](https://open-vsx.org/) and preview individual variants before installing a package. **Import Theme…** accepts a VSIX package, a JSON or JSONC theme file, or an installed VS Code extension. Oxbow copies the theme data without running extension code. If a theme defines borders for insertions or deletions, Oxbow draws them around changed lines and text fragments.
-
-Click the gear beside an installed theme. For an Open VSX package, choose **Check for Updates**. If a newer stable version is available, choose **Update…** to preview it before confirming. For a local package, choose **Reimport…**. If a change removes a theme you use, Oxbow shows which theme will replace it. **Uninstall…** removes only Oxbow’s copy.
-
-Keep **Detect system color mode** on to remember a theme for each system mode. The defaults are Light 2026 and Dark 2026. Turn detection off to use one theme in both modes. Click **Preview** next to **Theme** to see a sample diff, or next to **Notifications** to try the current style and position. The swatches beside **Branch palette** reflect your theme and background. **Repository Tab Tags → Customize…** lets you rename tags and change their colors.
+Choose **Browse Additional Color Themes…** to find themes on [Open VSX](https://open-vsx.org/). **Import Theme…** accepts a VSIX package, a JSON or JSONC theme file, or an installed VS Code extension. Oxbow imports colors without running extension code.
 
 ### Backgrounds
 
-In **Settings → Appearance → Background**, choose **Horizon**, **Oxbow**, **Dunes**, **Contours**, **Aurora** or **Prism**. Each design takes its colors from your theme and varies slightly by repository. **Echo repository & tab tag** blends in the color of the tab or project. If you previously selected a built-in seasonal photo, Oxbow switches to Horizon.
+In **Settings → Appearance → Background**, choose a design or use **Choose Image…** for your own JPEG, PNG or WebP file. Adjust **Intensity** and **Sidebar transparency**, or select **None** for a plain window.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-appearance-dark.png">
-    <img src="docs/images/settings-appearance-light.png" width="940" alt="Appearance settings with Horizon selected, six background previews, repository tag colors and separate intensity and sidebar transparency sliders">
-  </picture>
+  <img src="docs/images/settings-appearance.png" width="940" alt="Appearance settings with WebStorm Darker and Horizon selected, six background previews, repository tag colors and separate intensity and sidebar transparency sliders">
 </p>
-
-Use **Intensity** to adjust the background across the window and **Sidebar transparency** to control how much shows through the sidebar. Select **Choose Image…** to use your own JPEG, PNG or WebP file, or **None** for a plain window.
-
-### Editing preferences
-
-Choose the diff layout and code font in **Diff & Text**. Diffs, Browse Files, Blame and code editors use your theme’s syntax colors. In **Keyboard Shortcuts**, search by command name or use **Record Keys** to find the command assigned to a key combination.
-
-Open the gear menu beside an Oxbow setting or group to see its default. Choose **Reset Setting** to restore it. Oxbow asks before resetting a customized list such as branch prefixes or keyboard shortcuts.
-
-If `settings.json` changes on disk while you edit it in Oxbow, **Save** reports the conflict and keeps your edits in the editor. **Save** stays off while the JSON has an error.
 
 ## Downloads and updates
 
-Choose a package from the **Download** table in the [latest Release](https://github.com/MrFreeZZZ/oxbow/releases/latest).
+Install Git and choose a package from the **Download** table in the [latest release](https://github.com/MrFreeZZZ/oxbow/releases/latest). Oxbow uses your existing Git credentials and SSH setup.
 
 - **macOS:** `.zip` for Apple Silicon (`aarch64`) or Intel (`x86_64`). The app uses ad-hoc signing and ships without notarization.
 - **Linux x64:** `.AppImage` or `.deb`.
 - **Windows x64:** `-setup.exe`. The installer ships without an Authenticode signature.
 
-In **Settings → General → Updates**, select **Check Now**. If the update includes **Release Notes**, expand them to see what changed. The **Download** table links to packages for each platform.
+In **Settings → General → Updates**, select **Check Now**. On macOS and Windows, or if you use the Linux AppImage, choose **Download Update** to update in the app. For a Linux `.deb` installation, download the new package from the release page.
 
-On macOS and Windows, or if you use the Linux AppImage, choose **Download Update** to update in the app. Oxbow verifies the download against the signature in `latest.json`. For a Linux `.deb` installation, download the new package from the release page.
-
-On macOS Apple Silicon, choose Release or Preview in **Update channel**. **Switch to Release** or **Switch to Preview** installs the latest build from the selected channel after confirmation, even when its version is older than the installed one.
+On macOS Apple Silicon, **Update channel** lets you switch between Release and Preview. Confirming a switch installs the latest build from that channel, even if it’s older than your current version.
 
 ## Security
 
+If Oxbow asks whether you trust a repository, choose **Open Restricted** to disable the listed hooks and settings. Your own Git settings still apply. By default, Oxbow shows the Git command before a risky operation so you can review it before confirming.
+
 Report vulnerabilities privately using the process in the [security policy](SECURITY.md).
-
-## Development and releases
-
-Development branches start from `preview` and target it with pull requests. `main` is reserved
-for releases. Merge a validated `preview`, `release/*` or `hotfix/*` branch through a pull
-request. Run `git fetch origin` and check out the merged commit. Authenticate the GitHub CLI (`gh`)
-and run `node scripts/release.mjs prepare planned` or `node scripts/release.mjs prepare hotfix`
-to calculate the next `vYYYY.N.P` tag from the latest published Release. Tag the merged commit
-with the calculated version.
-The version calculation treats the last `v0.1.N` release, `v0.1.750`, as `2026.8.0`.
-Urgent `hotfix/*` branches start from `main`. Merge their fixes back into `preview` as well.
-Keep release merges as merge commits so both long-lived branches retain their shared history.
-Keep the generated **Download** table at the top when editing the draft. The English release notes
-and changelog require approval before publication. The full approved text, including the table,
-goes in both the GitHub release body and `latest.json`’s `notes` field.
-
-CI checks pull requests and pushes to `main` on Linux. A manual run also builds packages for all
-four release targets and runs the macOS tests. Pushes to `preview` run Preview, which checks Linux
-and tests macOS before building and publishing a signed macOS Apple Silicon update.
-A `vYYYY.N.P` tag runs a separate release workflow that checks the tagged commit, builds macOS
-Apple Silicon and Intel, Linux x64 and Windows x64, and prepares a draft release for review.
-Release commits must belong to `main`.
-
-## Build from source
-
-You need Rust 1.100.1 (pinned in `rust-toolchain.toml`), Node.js 26.15.0 or newer, npm 12.2.3 or newer, a system `git` and the
-[Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your system.
-
-```sh
-cd app
-npm ci
-npm run tauri dev -- -- /path/to/repo   # omit the path to use the saved startup preference
-```
-
-From `app/`, run `npm run tauri build` to build the application bundle. On macOS, use `npm run tauri build -- --bundles app` to build just the `.app`.
-
-From the repository root, create a demo repository in a fresh temporary directory or run the checks. The full check requires `actionlint`.
-
-```sh
-demo_dir=$(mktemp -d) && scripts/make-demo-repo.sh "$demo_dir/oxbow-demo"
-scripts/check.sh       # checks for changes since preview, excluding documentation
-scripts/check.sh docs  # Markdown links, tool versions and dependency pins
-scripts/check.sh all   # documentation, formatting, lint, type, unit, mockup and distribution checks
-```
-
-## Architecture
-
-- `crates/oxbow-core/` — UI-independent Rust library for Git operations
-- `app/src-tauri/` — Tauri 2 desktop shell, native windows and system integration
-- `app/src/` — Svelte 5 and TypeScript interface
-- `app/mockups/` — interactive previews built from Oxbow components. Run `node scripts/mockups.mjs --help` from the repository root.
-- `app/tests/` and `app/e2e/` — frontend unit tests and application acceptance scenarios
-
-History and diffs use [gitoxide](https://github.com/GitoxideLabs/gitoxide). Oxbow uses the system
-Git CLI to read refs in reftable repositories and to run operations such as commit, merge and rebase.
-Custom commands run only when invoked and show live output in a resizable native window that
-remembers its size and position.
 
 Third-party credits are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
 

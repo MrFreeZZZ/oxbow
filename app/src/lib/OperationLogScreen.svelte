@@ -552,7 +552,7 @@
       }}>
         <LucideIcon name="arrow-up" size={16} /> Jump to Latest
       </button>
-      <button class="retention" data-tooltip="Open Undo history in Settings. Untracked files over 50 MB and files git ignores are not in snapshots."
+      <button class="retention" data-tooltip="Open Recovery in Settings. Untracked files over 50 MB and files git ignores are not in snapshots."
         onclick={() => api.openSettings("undo-history").catch(error => confirm.fail(error))}>
         <LucideIcon name="settings" size={16} />
         {keepDays}-day retention

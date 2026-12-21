@@ -30,7 +30,7 @@
   data-group={group} oncontextmenu={events.menu}>
   <ChangesCheckbox on={all} some={n > 0 && !all} placement="heading"
     label={changelist ? `Select every file of ${changelist.name}` : `Select every ${group} file`}
-    title={all ? "Select none" : "Select all"} disabled={!files.length}
+    title={all ? "Clear selection" : `Select files for ${verb}`} disabled={!files.length}
     onclick={(e) => { keysTo(e, ".gname"); events.selectAll(); }} />
   <button class="chev" aria-expanded={expanded} aria-label={foldLabel}
     data-tooltip={foldDisabled ? "Shown while the filter is on" : foldLabel} disabled={foldDisabled} onclick={events.toggle}>
@@ -51,12 +51,12 @@
         <LucideIcon name="trash-2" size={14} />
       </button>
     {/if}
-    <button class="button mini primary" disabled={blocked} onclick={events.picked}>
-      {#if feedback}{feedback}{:else if picked.length === 1}{verb} File{:else}{verb} {picked.length}<span class="word"> Files</span>{/if}
+    <button class="button mini primary" disabled={blocked} onclick={events.picked} aria-label={`${verb} Selected (${picked.length})`}>
+      {#if feedback}{feedback}{:else}{verb} <span class="word">Selected</span> ({picked.length}){/if}
     </button>
   {:else if changelist ? total > 0 : files.length > 0}
     <button class="button mini" disabled={blocked} onclick={events.all} data-tooltip={changelist ? `Commit the changes of ${name}, and only those` : undefined}>
-      {feedback ?? (changelist ? "Commit…" : filtering && files.length < total ? `${verb} Shown` : `${verb} All`)}
+      {feedback ?? (changelist ? "Commit…" : filtering ? `${verb} Shown` : `${verb} All`)}
     </button>
   {/if}
   {#if changelist}
@@ -194,10 +194,12 @@
   .discard.held:focus-visible {
     background: var(--changes-action-bg, var(--win));
   }
-  @container (max-width: 300px) {
+  @container (max-width: 260px) {
     .ghead .word {
       display: none;
     }
+  }
+  @container (max-width: 300px) {
     /* No list mark, and Active as a dot: the list's name keeps the room. */
     .clmark {
       display: none;

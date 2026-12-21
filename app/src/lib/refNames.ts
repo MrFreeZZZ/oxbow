@@ -2,6 +2,12 @@
 // the end they all look alike. The start a name shares with another one in the same list gives
 // way first, so the part that tells them apart stays in sight.
 
+/** Color only the first path segment, even when the truncation boundary falls inside it. */
+export function refNamePart(name: string, start: number, end: number) {
+  const split = Math.max(start, Math.min(end, name.indexOf("/") + 1));
+  return { prefix: name.slice(start, split), text: name.slice(split, end) };
+}
+
 /** Characters a name shares with its nearest neighbor in the list, cut back to just after a
  *  `/`, `-`, `_` or `.`, so the part kept starts a word. 0 when it shares nothing worth hiding. */
 export function sharedLeads(names: string[]): Map<string, number> {

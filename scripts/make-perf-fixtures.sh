@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Creates the repositories Oxbow's reads are measured on (see docs/performance/measuring-reads.md):
-#   history-100k    100,000 commits, 30 side branches (half merged back), 20 tags
+#   history-100k    100,099 commits (100,000 on main's first-parent chain), 33 side branches (17 merged), 20 tags
 #   history-100k-clone  a clone of it, with origin's branches and a commit not pushed
 #   worktrees-20    a repository with 20 more worktrees, every third with uncommitted changes
 #   worktrees-50    the same with 50

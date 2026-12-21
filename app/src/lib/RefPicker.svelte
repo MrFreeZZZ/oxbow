@@ -4,6 +4,7 @@
 
   import type { History } from "./types";
   import { compareLabel, compareRef, isCompareSha } from "./compareRefs";
+  import { comparisonTip } from "./customComparison";
   import { lane } from "./format";
 
   const subjectId = $props.id();
@@ -12,7 +13,6 @@
     value,
     subject,
     other,
-    otherId,
     history,
     colorOf,
     onPick,
@@ -21,22 +21,16 @@
     value: string;
     subject?: string;
     other: string;
-    otherId?: string;
     history: History;
     colorOf: (name: string) => number;
-    onPick: (name: string) => void;
+    onPick: (name: string, summary?: string) => void;
   } = $props();
 
   let open = $state(false);
   let trigger = $state<HTMLButtonElement>();
   const isTag = $derived(value.startsWith(compareRef("tag", "")));
-  // The comparison may still be loading when the picker opens.
-  const opposite = $derived.by(() => {
-    if (otherId) return otherId;
-    if (other === "HEAD") return history.head.commit ?? other;
-    return history.refs.find(r => (r.kind === "local" || r.kind === "remote" || r.kind === "tag")
-      && compareRef(r.kind, r.name) === other)?.target ?? other;
-  });
+  // Picking starts a fresh comparison even when the displayed one is paused.
+  const opposite = $derived(comparisonTip(other, history) ?? other);
 
   function dismiss() {
     open = false;
@@ -44,7 +38,7 @@
   }
 </script>
 
-<div class="picker" class:commit={!!subject}>
+<div class="picker" class:commit={isCompareSha(value)}>
   <button bind:this={trigger} class="toolbar-control toolbar-picker field" aria-label={label + " " + compareLabel(value)}
     aria-describedby={subject ? subjectId : undefined} data-tooltip={subject ? value + " · " + subject : value}
     onclick={() => open = !open} aria-haspopup="dialog" aria-expanded={open}>
@@ -62,7 +56,7 @@
   </button>
   {#if open && trigger}
     <CompareSearch {history} anchor={trigger} otherId={opposite} field={{ label, value, other }}
-      onPick={next => { dismiss(); if (next !== value) onPick(next); }} onClose={dismiss} />
+      onPick={(next, summary) => { dismiss(); if (next !== value) onPick(next, summary); }} onClose={dismiss} />
   {/if}
 </div>
 
@@ -75,6 +69,10 @@
   }
   .picker.commit {
     flex-grow: 1;
+    max-width: max-content;
+  }
+  .commit .field {
+    max-width: 420px;
   }
   .subject {
     min-width: 0;
@@ -116,7 +114,7 @@
     .field { padding: 0 6px; gap: 4px; }
     .text { gap: 4px; }
   }
-  @container comparison (min-width: 691px) and (max-width: 789px) {
+  @container comparison (min-width: 691px) and (max-width: 920px) {
     .commit .label { display: none; }
   }
   @container comparison (max-width: 510px) {

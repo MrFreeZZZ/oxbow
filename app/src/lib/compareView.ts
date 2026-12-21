@@ -4,6 +4,14 @@ import type { CompareCommit, CompareFile, Comparison, FileChange, FileDiff, File
 export type CompareSelection = { id: string; path: string | null };
 export const summarySelection: CompareSelection = { id: "", path: null };
 
+type SnapshotIds = Pick<Comparison, "baseId" | "targetId">;
+
+// Excluded conflicts can change without altering the staged tree.
+export function workingSnapshotChanged(shown: SnapshotIds, excluded: string[], next: SnapshotIds, unmerged: string[]) {
+  return shown.baseId !== next.baseId || shown.targetId !== next.targetId ||
+    excluded.length !== unmerged.length || excluded.some((path, i) => path !== unmerged[i]);
+}
+
 export const showCommitSearch = (count: number) => count >= 5;
 
 // The comparison runs Base → Compare. A rename undone in this direction
@@ -35,6 +43,56 @@ export function lineTotals(files: FileChange[]) {
   return files.reduce((total, f) => ({ add: total.add + f.additions, del: total.del + f.deletions }), { add: 0, del: 0 });
 }
 
+/** Keep eight recent pages plus any additional ones still displayed by DiffView. */
+export function comparisonPages(cache: Map<string, FileDiff>) {
+  const pages = new Set<Set<string>>();
+  const owner = new Map<string, Set<string>>();
+
+  function trim(showing: readonly FileChange[]) {
+    if (showing.length === 1) {
+      const current = owner.get(showing[0].path);
+      if (current) {
+        pages.delete(current);
+        pages.add(current);
+      }
+    }
+    if (pages.size <= 8) return;
+    const displayed = new Set(showing.map(file => owner.get(file.path)));
+    for (const page of pages) {
+      if (pages.size <= 8) break;
+      if (displayed.has(page)) continue;
+      pages.delete(page);
+      for (const path of page) {
+        owner.delete(path);
+        cache.delete(path);
+      }
+    }
+  }
+
+  return {
+    add(diffs: FileDiff[], showing: readonly FileChange[]) {
+      const page = new Set<string>();
+      for (const diff of diffs) {
+        // Filtered ranges may overlap earlier pages. Transfer the path to its newest page.
+        const { path } = diff.file;
+        const previous = owner.get(path);
+        if (previous?.delete(path) && !previous.size) pages.delete(previous);
+        page.add(path);
+        owner.set(path, page);
+        cache.set(path, diff);
+      }
+      if (page.size) pages.add(page);
+      trim(showing);
+    },
+    trim,
+    clear() {
+      owner.clear();
+      cache.clear();
+      pages.clear();
+    },
+  };
+}
+
 export function compareSections(files: FileChange[], loaded: ReadonlyMap<string, FileDiff>) {
   const groups = new Map<FileStatus, { status: FileStatus; paths: string[]; diffs: FileDiff[]; next: string | null }>();
   for (const { status, path } of files) {
@@ -58,4 +116,11 @@ export function originalChange(files: FileChange[], path: string) {
   if (exact) return exact;
   const renamed = files.filter(f => f.status === "renamed" && f.oldPath === path);
   return renamed.length === 1 ? renamed[0] : undefined;
+}
+
+/** Prepare replacement pages before switching a live working comparison to a new tree. */
+export type PreparedDiff = { counts: FileChange[]; diffs: Map<string, FileDiff>; settings: string };
+
+export function workingFileOrigin(file: FileChange, base: string) {
+  return file.status === "added" || file.status === "untracked" ? null : { path: file.oldPath ?? file.path, commit: base };
 }

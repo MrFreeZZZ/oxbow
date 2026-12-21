@@ -19,6 +19,7 @@ pub struct Repo {
     /// Lines counted in new files, shared by every clone, so a refresh reads only the new
     /// files that changed.
     pub(crate) untracked: crate::worktree::UntrackedCounts,
+    pub(crate) lines: crate::commit::LineCache,
     pub(crate) comparisons: crate::compare::ComparisonCache,
     pub(crate) pair_changes: crate::commit::PairChangesCache,
     pub(crate) unpushed: crate::history::UnpushedAnswers,
@@ -86,6 +87,9 @@ pub struct RefInfo {
     pub kind: RefKind,
     /// Commit the ref points at (tags are peeled).
     pub target: String,
+    /// Committer time of the peeled tip when supplied with History.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tip_time: Option<i64>,
     /// For remote branches, the remote's name.
     pub remote: Option<String>,
     /// For local branches, the upstream and how far apart the two are.
@@ -110,6 +114,8 @@ pub(crate) fn branch_label(reference: &str) -> &str {
         .or_else(|| reference.strip_prefix("refs/remotes/"))
         .unwrap_or(reference)
 }
+
+pub(crate) const OBJECT_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
 impl Repo {
     pub(crate) fn has_ref(&self, name: &str) -> bool {
@@ -160,6 +166,7 @@ impl Repo {
             diff: DiffOptions::default(),
             changes: Default::default(),
             untracked: Default::default(),
+            lines: Default::default(),
             comparisons: Default::default(),
             pair_changes: Default::default(),
             unpushed: Default::default(),
@@ -186,6 +193,7 @@ impl Repo {
             fresh.unpushed = self.unpushed.clone();
             fresh.diff = self.diff;
             if fresh.shared.git_dir() == self.shared.git_dir() {
+                fresh.lines = self.lines.clone();
                 fresh.comparisons = self.comparisons.clone();
                 fresh.reflog_cache = self.reflog_cache.clone();
                 fresh.remote_tags = self.remote_tags.clone();
@@ -225,7 +233,7 @@ impl Repo {
 
     pub(crate) fn local(&self) -> gix::Repository {
         let mut repo = self.shared.to_thread_local();
-        repo.object_cache_size_if_unset(64 * 1024 * 1024);
+        repo.object_cache_size_if_unset(OBJECT_CACHE_BYTES);
         repo
     }
 
@@ -317,6 +325,7 @@ impl Repo {
                 name,
                 kind,
                 target: id.to_string(),
+                tip_time: None,
                 remote,
                 tracking: None,
             });

@@ -61,7 +61,7 @@ test("script previews bound repeated highlights and still find matches near the 
 });
 
 test("shortcut overrides keep their reset heading but only changed commands appear", () => {
-  const keys: Group = { title: "Shortcut overrides", setting: { kind: "prefGroup", keys: ["oxbow.keyboard.shortcuts"] }, rows: [] };
+  const keys: Group = { title: "Shortcut Overrides", setting: { kind: "prefGroup", keys: ["oxbow.keyboard.shortcuts"] }, rows: [] };
   const git: Group = { title: "Git", rows: [
     { id: "keys:push", label: "Push", changed: () => true },
     { id: "keys:pull", label: "Pull", changed: () => false },
@@ -84,4 +84,35 @@ test("Changed excludes Git config and includes a stored fallback even with no vi
     kind: "git", scope: "local", keys: ["user.name"], commands: () => [], reset: async () => {},
   } };
   assert.deepEqual(filterGroup("Git", { rows: [identity, row] }, [], () => true)?.rows, [row]);
+});
+
+test("former Settings paths still find moved rows", () => {
+  for (const [section, title, query, id] of [
+    ["Updates", "Version", "General Check Now", "update-check"],
+    ["External Tools", "Open In", "General Windows", "oxbow.windows.showOpenInEditor"],
+    ["Appearance", "History & Branch Graph", "Interface"],
+    ["Appearance", "History & Branch Graph", "Branches & graph"],
+    ["Diff", "Layout", "Diff display"],
+    ["Diff", "Display", "Diff & Text"],
+    ["Text Filters", "Custom Filters", "Diff & Text"],
+    ["Fonts & Spacing", "Code Text", "Diff & Text"],
+    ["Branches", "Creating a Branch", "Where a new branch starts"],
+    ["Safety & Recovery", "Recovery", "Undo history"],
+    ["Safety & Recovery", "Recovery", "Local History"],
+  ]) {
+    const row = { id: id ?? "test", label: "Setting" };
+    assert.deepEqual(filterGroup(section, { title, rows: [row] }, searchTerms(query))?.rows, [row], query);
+  }
+});
+
+test("Secrets Check keeps its switch independent from the Secret Patterns list in Changed", () => {
+  const toggle = pref("oxbow.commit.checkSecrets", "Check for secrets before committing");
+  const pattern = { id: "pattern", label: "Example" };
+  const secrets: Group = {
+    title: "Secrets Check", resetLabel: "Secret Patterns",
+    setting: { kind: "prefGroup", keys: ["oxbow.secrets.patterns"] },
+    rows: [toggle, pattern],
+  };
+  assert.deepEqual(find(secrets, "secret patterns", "oxbow.secrets.patterns")?.rows, [pattern]);
+  assert.deepEqual(find(secrets, "", "oxbow.commit.checkSecrets")?.rows, [toggle]);
 });

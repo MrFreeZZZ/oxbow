@@ -19,17 +19,14 @@ import {
 } from "../src/lib/background.ts";
 import { CODE_THEMES } from "../src/lib/themes.ts";
 
-test("README background examples use available presets and a matching screenshot pair", () => {
+test("README shows an available background in the Appearance screenshot", () => {
   const readme = fs.readFileSync(new URL("../../README.md", import.meta.url), "utf8");
   for (const id of LEGACY_BACKGROUND_SOURCES) {
     assert.doesNotMatch(readme, new RegExp(`\\b${id} background|docs/images/${id}-`, "i"));
   }
-  const preset = ABSTRACT_PRESETS.find(p => readme.includes(`the ${p.name} background`));
-  assert.ok(preset);
-  for (const look of ["light", "dark"]) {
-    const path = `docs/images/${preset.id}-${look}.png`;
-    assert.ok(readme.includes(path) && fs.existsSync(new URL("../../" + path, import.meta.url)), path);
-  }
+  const shot = readme.match(/<img src="(docs\/images\/settings-appearance\.png)"[^>]*alt="([^"]+)"/);
+  assert.ok(shot && fs.existsSync(new URL("../../" + shot[1], import.meta.url)));
+  assert.ok(ABSTRACT_PRESETS.some(p => shot[2].includes(p.name + " selected")));
 });
 
 test("all 6 abstract presets render valid SVG data URLs across all 20 built-in themes", () => {

@@ -35,6 +35,7 @@ fn pushed_main() -> (Fixture, Remote, [String; 3]) {
 
 fn force_push(branch: &str) -> Action {
     Action::Push {
+        expected_head: None,
         remote: "origin".into(),
         branch: branch.into(),
         upstream: branch.into(),
@@ -121,6 +122,7 @@ fn a_protected_branch_is_never_force_pushed() {
     assert!(repo.plan(&plain).is_ok());
 
     let replay = Action::ReplayAndPush {
+        expected_head: None,
         remote: "origin".into(),
         branch: "main".into(),
         upstream: "main".into(),

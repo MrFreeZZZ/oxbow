@@ -35,7 +35,7 @@
   import { newWorktreeRequest as newWorktreeRequestInRepo } from "./lib/worktrees";
   import StashesView from "./lib/StashesView.svelte";
   import { ancestors, cherryPickRequest } from "./lib/commits";
-  import { lockedCommit } from "./lib/protect";
+  import { amendPublished, lockedCommit } from "./lib/protect";
   import type { Operation } from "./lib/types";
   import MainMenu from "./lib/MainMenu.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./lib/Menu.svelte";
@@ -49,8 +49,9 @@
   import { autoFetchScheduled, repoWorkOnFocus } from "./lib/tabWork";
   import type { OpenFrom, OpenTab } from "./lib/repoTabs";
 
-  let { openedTab, launched, openPath, closeTab, lostTab, tabStrip, showHome, stepRepoTab, jumpRepoTab, folderEditorName, sideHidden: savedSideHidden = $bindable() }: {
+  let { openedTab, cold = false, launched, openPath, closeTab, lostTab, tabStrip, showHome, stepRepoTab, jumpRepoTab, folderEditorName, sideHidden: savedSideHidden = $bindable() }: {
     openedTab?: OpenTab;
+    cold?: boolean;
     launched: boolean;
     openPath?: (path: string, from: OpenFrom) => Promise<void>;
     closeTab?: () => Promise<void>;
@@ -116,6 +117,9 @@
   import { KEPT_CONFLICTS } from "./lib/conflicts";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { compareRef } from "./lib/compareRefs";
+  import { commitSubject, locationOf, type ComparisonQuery, type CompareLocation, type Revision } from "./lib/customComparison";
+  import { RecentComparisons } from "./lib/recentComparisons.svelte";
+  import CustomComparison from "./lib/CustomComparison.svelte";
   import type { CompareMode } from "./lib/types";
   import { startPublish as startPublishInRepo, startPublishGitLab as startPublishGitLabInRepo } from "./lib/publish";
   import OperationLog from "./lib/OperationLog.svelte";
@@ -308,10 +312,14 @@
   const refresh = () => loader.refresh();
   const refreshQuietly = () => loader.refreshQuietly();
   let reviewRefresh = $state(0);
-  const reload = () => {
+  const reload = async () => {
     reviewRefresh++;
     if (view === "ci") void ci.refresh();
-    return loader.reload();
+    const screen = compareScreen;
+    const request = compareRequest;
+    await loader.reload();
+    // Reload also refreshes the comparison once, even while paused.
+    if (screen && screen === compareScreen && request === compareRequest) screen.refreshAfterReload();
   };
   const retryRead = (part: ReadPart) => loader.retryRead(part);
   const loadOlder = (until: string | null = null) => loader.loadOlder(until);
@@ -342,6 +350,14 @@
     showDetails();
     select(id);
     historyRestore = { id, selection: id === WORKTREE_ID ? { overview: true } : null };
+  }
+
+  /** Reopening the form only returns focus to Summary. Keep the file and graph selection. */
+  async function commitFromHistory() {
+    if (onChanges) showDetails();
+    else showHistoryChanges(WORKTREE_ID);
+    await tick();
+    changesPanel?.openCommit();
   }
 
   function toggleHistoryFiles(id: string, activate: boolean) {
@@ -478,13 +494,29 @@
 
   const updateInMore = $derived(narrow && !tabStrip ? updates.actionLabel : null);
   const openUpdates = () => api.openSettings("updates").catch((error) => confirm.fail(error));
-  /** New Branch, Console and Settings, which a narrow window's toolbar has no room for. */
+  let compareButton = $state<HTMLButtonElement>();
+  let moreButton = $state<HTMLButtonElement>();
+  let buildingComparison = $state(false);
+  const comparisonAnchor = $derived(narrow ? mac ? moreButton : mainMenu?.trigger() : compareButton);
+  $effect(() => {
+    if (buildingComparison && (!comparisonAnchor || !scope.isActive())) buildingComparison = false;
+  });
+  const recents = new RecentComparisons(api);
+  const comparisonPath = $derived(repo?.canonicalPath);
+  $effect(() => recents.open(comparisonPath));
+  function closeBuilder() {
+    buildingComparison = false;
+    void tick().then(() => comparisonAnchor?.focus({ preventScroll: true }));
+  }
+
+  /** New Branch, Custom Comparison, Console and Settings, which a narrow window's toolbar has no room for. */
   function moreEntries(): MenuEntry[] {
     const entries: MenuEntry[] = [];
     const icon = (name: LucideName) => mac ? name : undefined;
     if (updateInMore) entries.push({ kind: "item", label: `${updateInMore}…`, detail: updates.notice.title, icon: icon("settings"), run: openUpdates });
     if ((view !== "file" && view !== "browse") || showConflicts) entries.push({ kind: "item", label: history?.head.branch ? "New Branch…" : "Create a Branch at HEAD…", icon: icon(menuIcons.newBranch), run: newBranch });
-    if ((compactHistoryToolbar || logToolbar) && history?.head.branch && history.head.commit && !history.remotes.length) {
+    if (showBranchPicker) entries.push({ kind: "item", label: "Custom Comparison…", icon: icon(menuIcons.compare), run: () => { buildingComparison = true; } });
+    if (compactSync && history?.head.branch && history.head.commit && !history.remotes.length) {
       entries.push({ kind: "item", label: "Publish to GitHub…", icon: icon(menuIcons.push), run: publishToGitHub });
       if (labSignedIn) entries.push({ kind: "item", label: "Publish to GitLab…", icon: icon(menuIcons.push), run: publishToGitLab });
     }
@@ -553,9 +585,11 @@
   let view = $state<"history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "series" | "reviews" | "ci" | "browse">("history");
   const graphLabel = $derived(view === "stashes" ? (expanded ? "Show Stash List" : "Hide Stash List") : expanded ? "Show Graph" : "Hide Graph");
   // Without tabs the repository picker shares this row with the extra menu button.
-  const compactHistoryToolbar = $derived(!tabStrip && (narrow || (!mac && contentWidth < 1000)) && view === "history" && !showConflicts);
+  const compactHistoryToolbar = $derived(view === "history" && !showConflicts &&
+    (windowWidth < 700 || (!tabStrip && (narrow || (!mac && contentWidth < 1000)))));
   const recoveryFiles = $derived(oplog.screen.tab === "deep" && oplog.screen.deep.category === "files");
   const logToolbar = $derived(view === "oplog" && !showConflicts);
+  const compactSync = $derived(compactHistoryToolbar || logToolbar || (narrow && windowWidth < 700));
   const showBranchPicker = $derived(!logToolbar && ((view !== "file" && view !== "browse") || showConflicts));
   /** The branch whose stack Edit Stack shows; the checked-out one when null. */
   let stackBranch = $state<string | null>(null);
@@ -921,7 +955,8 @@
         view = "local";
         break;
       case "compare":
-        comparing = { base: p.base, target: p.target, mode: p.mode };
+        pendingComparison = null;
+        comparing = { base: p.base, target: p.target, mode: p.mode, custom: p.custom };
         view = "compare";
         break;
       case "series":
@@ -966,6 +1001,9 @@
 
   /** Another repository starts a trail of its own, and what its screens kept is let go. */
   function forgetPlaces() {
+    buildingComparison = false;
+    lastComparison = null;
+    pendingComparison = null;
     resetNavigationTrail(navigation);
     openFiles.clear();
     graphPick = null;
@@ -974,7 +1012,42 @@
   }
 
   /** What Compare shows: `target` against `base`. */
-  let comparing = $state<{ base: string; target: string; mode: CompareMode }>({ base: "", target: "", mode: "tips" });
+  let comparing = $state.raw<CompareLocation>({ base: "", target: "", mode: "tips" });
+  let lastComparison = $state.raw<ComparisonQuery | null>(null);
+  let pendingComparison: ComparisonQuery | null = null;
+  let compareRequest = $state(0);
+
+  function submitComparison(query: ComparisonQuery) {
+    closeBuilder();
+    const next = locationOf(query);
+    openCompare(next.base, next.target, next.mode, query);
+    pendingComparison = query;
+    compareRequest++;
+  }
+
+  function changeComparison(next: CompareLocation, selected?: { id: string; text: string }) {
+    const previous = comparing.custom;
+    if (!previous) {
+      comparing = next;
+      return;
+    }
+    const revision = (value: string): Revision => {
+      if (value.startsWith("refs/")) return { kind: "reference", ref: value };
+      return { kind: "commit", id: value, summary: selected?.id === value ? selected.text : rowsById.get(value)?.summary ?? commitSubject(previous, value) ?? "" };
+    };
+    pendingComparison = { base: revision(next.base), mode: next.mode,
+      target: typeof next.target === "string" ? revision(next.target) : next.target };
+    comparing = locationOf(pendingComparison);
+    compareRequest++;
+  }
+
+  // Only an explicit successful launch updates history. Back and refresh keep its order.
+  function comparisonReady(mode: CompareMode) {
+    if (!pendingComparison) return;
+    lastComparison = { ...pendingComparison, mode };
+    pendingComparison = null;
+    void recents.remember(lastComparison);
+  }
 
   let compareLayout = $state<"both" | "diff" | "list">("both");
   function toggleComparePane(pane: "details" | "expand") {
@@ -982,12 +1055,13 @@
     compareLayout = compareLayout === "both" ? hide : "both";
   }
 
-  function openCompare(base: string, target: string, mode: CompareMode = "tips") {
+  function openCompare(base: string, target: CompareLocation["target"], mode: CompareMode = "tips", custom?: ComparisonQuery) {
+    pendingComparison = null;
     submoduleSel = null;
     oplog.compare = null;
     oplog.lost = null;
     compareLayout = "both";
-    comparing = { base, target, mode };
+    comparing = { base, target, mode, custom };
     view = "compare";
     resolving = false;
   }
@@ -2180,6 +2254,8 @@
     }
   }
 
+  const publishedHead = $derived(history ? amendPublished(history, headRow) : false);
+  const unpushed = $derived(history?.rows.filter((r) => r.unpushed && !r.worktree && r.graph.branch === history!.head.branch) ?? []);
   const remoteCtx = $derived<RemoteContext | null>(
     history && {
       branch: history.head.branch,
@@ -2187,11 +2263,11 @@
       tracking: history.tracking,
       remote: history.tracking?.remote ?? history.defaultRemote,
       remotes: history.remotes,
-      unpushed: history.rows.filter((r) => r.unpushed && !r.worktree && r.graph.branch === history!.head.branch),
+      unpushed,
       operation: history.operation,
       bisect: history.bisect,
       protected: history.protected,
-      unread: reads?.tracking.phase === "failed" || (reads?.tracking.phase === "loading" && reads.tracking.at === null) ? reads.tracking.error : null,
+      unread: reads?.tracking.phase === "ready" ? null : reads?.tracking.error || "Waiting for the upstream to be read.",
     },
   );
   const pullBlock = $derived(remoteCtx && syncBlock(remoteCtx, "pull"));
@@ -2217,7 +2293,7 @@
     if (!repo || !history?.head.branch) return;
     if (!(await api.githubAccount().catch(() => null))) {
       confirm.say("Sign in to GitHub in Settings › Accounts first.", "warn");
-      api.openSettings();
+      api.openSettings("accounts");
       return;
     }
     await run(startPublish(repo.path, repo.name, history.head.branch, headColor));
@@ -2237,7 +2313,7 @@
     const request = await startPublishGitLab(repo.path, repo.name, history.head.branch, headColor);
     if (!request) {
       confirm.say("Sign in to GitLab in Settings › Accounts first, or check that its server answers.", "warn");
-      api.openSettings();
+      api.openSettings("accounts");
       return;
     }
     await run(request);
@@ -2252,14 +2328,28 @@
     } });
   }
 
+  /** Never queue the second step of Commit & Push on another checkout. */
+  async function pushAfterCommit(path: string, branch: string, previous: string | null) {
+    if (repo?.path !== path) return;
+    if (!scope.isActive() || activity.hasFetch || activity.queued.length || remoteCtx?.branch !== branch) {
+      await refresh();
+      if (repo?.path === path) confirm.say("Committed locally. Review the current branch before pushing.");
+      return;
+    }
+    await sync("push", undefined, undefined, branch, { previous });
+  }
+
   /** `mode` picks merge or rebase for this one pull, over Settings › Git. */
-  async function sync(kind: "fetch" | "pull" | "push", mode?: "merge" | "rebase", queuedId?: number, expectedBranch?: string) {
+  async function sync(kind: "fetch" | "pull" | "push", mode?: "merge" | "rebase", queuedId?: number, expectedBranch?: string, afterCommit?: { previous: string | null }) {
     // A branch menu must not follow HEAD across a checkout or queue work for a different tab.
-    const stillCurrent = () => expectedBranch === undefined || (scope.isActive() && remoteCtx?.branch === expectedBranch && !!remoteCtx.tracking && !remoteCtx.tracking.gone);
-    if (!stillCurrent()) return;
+    const stillCurrent = () => expectedBranch === undefined || (scope.isActive() && remoteCtx?.branch === expectedBranch && (!!afterCommit || !!remoteCtx.tracking && !remoteCtx.tracking.gone));
+    const interrupted = () => {
+      if (afterCommit) confirm.say("Committed locally. Review the current branch before pushing.");
+    };
+    if (!stillCurrent()) return interrupted();
     if (expectedBranch && (activity.hasFetch || activity.queued.length)) {
       activity.open = true;
-      return;
+      return interrupted();
     }
     // While a fetch runs, Fetch shows its progress, and Pull or Push waits for it in line.
     if (kind === "fetch" && (activity.running || activity.problem)) {
@@ -2283,11 +2373,12 @@
     if (queuedId !== undefined && !activity.queuedReady(queuedId)) return;
     if (!opened || repo !== opened || !remoteCtx || !stillCurrent()) {
       if (queuedId !== undefined) activity.unqueue(queuedId);
-      return;
+      return interrupted();
     }
     // Pull or Push that can't run says why under its button, as the grey button does.
     if (kind !== "fetch" && syncBlock(remoteCtx, kind)) {
       if (queuedId !== undefined) activity.unqueue(queuedId);
+      if (afterCommit) return interrupted();
       why = kind;
       return;
     }
@@ -2319,11 +2410,16 @@
         return;
       }
     }
-    if (repo !== opened || !remoteCtx || !stillCurrent()) return;
-    const request = kind === "pull" ? pullRequest(remoteCtx, setup) : pushRequest(remoteCtx, unpushedSubs);
+    if (repo !== opened || !remoteCtx || !stillCurrent()) return interrupted();
+    if (afterCommit && (!headRow || headRow.id === afterCommit.previous || (headRow.parents[0] ?? null) !== afterCommit.previous ||
+        activity.hasFetch || activity.queued.length || syncBlock(remoteCtx, "push"))) {
+      return interrupted();
+    }
+    const request = kind === "pull" ? pullRequest(remoteCtx, setup)
+      : pushRequest(afterCommit ? { ...remoteCtx, expectedHead: headRow!.id } : remoteCtx, unpushedSubs);
     const opBefore = history?.operation ?? null;
     let started = false;
-    await confirm.run(request, () => { started = true; });
+    await confirm.run(afterCommit ? { ...request, always: true } : request, () => { started = true; });
     if (repo !== opened || kind === "pull" && !started) return;
     // Even a failed pull or push may have fetched, so the counts are worth reloading either way.
     await (kind === "pull" ? loader.refreshForSync(true) : refresh());
@@ -2845,8 +2941,9 @@
       />
     {/if}
   {/snippet}
-{:else}
-  <div class="window" bind:this={repoWindow} class:narrow class:mac class:side-shown={sideShown} class:side-hidden={sideHidden && !narrow} class:sliding class:with-repo-tabs={!!tabStrip}
+{:else if !cold || view !== "history" || onChanges || showConflicts || fixing || splitting || searching || !canSwitch() || activity.running}
+  <!-- Release idle history DOM while keeping navigation, reads and the tab session alive. -->
+  <div class="window" inert={buildingComparison && !!comparisonAnchor} bind:this={repoWindow} class:narrow class:mac class:side-shown={sideShown} class:side-hidden={sideHidden && !narrow} class:sliding class:with-repo-tabs={!!tabStrip}
     style:--sidebar-width={`${sidebarWidth}px`}>
     <button class="toolbar-control side-toggle" onclick={toggleSidebar} aria-label={sideOut ? "Hide sidebar" : "Show sidebar"} aria-expanded={sideOut} data-tooltip={withKeys(sideOut ? "Hide Sidebar" : "Show Sidebar", combo("sidebar"))}>
       <LucideIcon name="panel-left" size={16} />
@@ -2978,6 +3075,11 @@
                   <button class="toolbar-control" onclick={newBranch} aria-label="New branch" data-tooltip={history.head.branch ? "New Branch…" : "Create a branch at HEAD…"}>
                     <LucideIcon name="git-branch-plus" />
                   </button>
+                  <button class="toolbar-control" bind:this={compareButton} aria-label="Custom Comparison"
+                    aria-haspopup="dialog" aria-expanded={buildingComparison} data-tooltip="Custom Comparison…"
+                    onclick={() => buildingComparison = true}>
+                    <LucideIcon name="git-compare-arrows" />
+                  </button>
                 {/if}
               {/if}
             </div>
@@ -3051,7 +3153,7 @@
             <SyncButtons
               {history}
               bind:fetchButton
-              compact={compactHistoryToolbar || logToolbar}
+              compact={compactSync}
               color={headColor}
               remote={remoteCtx}
               {pullBlock}
@@ -3067,7 +3169,7 @@
             <button class="toolbar-control" aria-label="Reload" data-tooltip={withKeys("Reload", combo("reload"))} onclick={() => reload()}>
               <LucideIcon name="refresh-cw" />
             </button>
-          {:else if history.head.branch && history.head.commit && !compactHistoryToolbar}
+          {:else if history.head.branch && history.head.commit && !compactSync}
             <button class="toolbar-control" onclick={publishToGitHub} data-tooltip="Make a repository on GitHub and push {history.head.branch} there">
               <LucideIcon name="upload" />
               Publish to GitHub
@@ -3090,7 +3192,7 @@
               Open on {lab ? "GitLab" : "GitHub"}
             </button>
           {/if}
-          {#if logToolbar || (history.remotes.length && remoteCtx) || (history.head.branch && history.head.commit && !compactHistoryToolbar) || (view === "pull" && shownPull && !showConflicts)}
+          {#if logToolbar || (history.remotes.length && remoteCtx) || (history.head.branch && history.head.commit && !compactSync) || (view === "pull" && shownPull && !showConflicts)}
             <span class="divider"></span>
           {/if}
           <!-- Undo and Fix a Mistake: the two ways back, side by side. -->
@@ -3113,6 +3215,7 @@
           {#if narrow && mac}
             <button
               class="toolbar-control"
+              bind:this={moreButton}
               class:update-available={!!updateInMore}
               onclick={(event) => {
                 const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
@@ -3122,7 +3225,7 @@
               aria-haspopup="menu"
               aria-expanded={!!moreMenu}
               data-tooltip={updateInMore ? updates.notice.title
-                : (view !== "file" && view !== "browse") || showConflicts ? "New Branch, Console, Settings" : "Console, Settings"}
+                : showBranchPicker ? "New Branch, Custom Comparison, Console, Settings" : logToolbar ? "New Branch, Console, Settings" : "Console, Settings"}
             >
               <LucideIcon name="ellipsis" />
             </button>
@@ -3245,7 +3348,9 @@
             lookup={(id) => rowsById.get(id)}
             canSplit={(id) => !operation && headStack.has(id) && rowsById.get(id)?.parents.length === 1}
             onSplit={(row, path) => openSplit(row, path)}
-            onChange={(next) => (comparing = next)}
+            request={compareRequest} onReady={comparisonReady} onFailed={() => pendingComparison = null}
+            workingVersion={typeof comparing.target === "string" ? 0 : loader.comparisonRevision(comparing.target.scope)}
+            custom={comparing.custom} onChange={changeComparison}
             copy={(text) => copyText(text, "Copied the command.")}
             panelWidth={shownPanelWidth}
             onGrip={startResize}
@@ -3384,6 +3489,7 @@
               onSelect={select}
               onToggle={toggleHistoryFiles}
               onOpenChanges={showHistoryChanges}
+              onCommit={commitFromHistory}
               onNewChangelist={createChangelist}
               expandedIds={openFiles}
               {filterTriggers}
@@ -3474,12 +3580,16 @@
                 head={headRow}
                 onSelect={chainJump}
                 historyOpen={openFiles.has(WORKTREE_ID)}
+                graphHidden={expanded}
                 showDetails={onChanges}
                 onActivate={() => activateHistoryFile(WORKTREE_ID)}
                 bind:filesInHistory={worktreeFiles}
                 bind:filterTrigger={() => filterTriggers.get(WORKTREE_ID), (trigger) => setFilterTrigger(WORKTREE_ID, trigger)}
                 restoreFile={onChanges && historyRestore?.id === WORKTREE_ID ? historyRestore : null}
                 onFileSelection={(selection) => { historyFile = { id: WORKTREE_ID, selection }; }}
+                pushed={publishedHead}
+                pushBlocked={pushBlock?.title ?? null}
+                onPush={pushAfterCommit}
                 locked={headRow && lockedCommit(history, headRow) ? history.head.branch : null}
                 changes={history.changes}
                 snapshot={history.snapshot}
@@ -3528,6 +3638,10 @@
       {/if}
     </div>
   </div>
+  {#if buildingComparison && comparisonAnchor}
+    <CustomComparison anchor={comparisonAnchor} {history} name={repo.name} last={lastComparison} recent={recents}
+      onCompare={submitComparison} onClose={closeBuilder} />
+  {/if}
   {#if moreMenu && narrow}
     <Menu x={moreMenu.x} y={moreMenu.y} label="More" entries={moreEntries()} onClose={() => (moreMenu = null)} />
   {/if}
@@ -3768,6 +3882,11 @@
     min-width: 200px;
     justify-content: center;
   }
+  /* Screens without a search field can give that space to the More menu. */
+  .window.narrow .center:not(:has(> *)) {
+    min-width: 0;
+    flex-basis: 0;
+  }
   .window.narrow .trail {
     flex: 0 0 auto;
   }
@@ -3961,6 +4080,12 @@
   header.history-search .trail {
     order: 1;
   }
+  @media (max-width: 699px) {
+    .window.narrow header.history-search .center,
+    .window.narrow header.history-search .center > :global(.field) {
+      min-width: 0;
+    }
+  }
   /* Without tabs, the window controls and repository picker share the narrow toolbar. */
   .window.narrow:not(.with-repo-tabs) header.history-search .lead {
     gap: var(--space-1);
@@ -3981,17 +4106,15 @@
   .window header.tight.history-search .joined.branch {
     min-width: min-content;
   }
-  .window:not(.mac) header.history-search:not(.tight) .branch :global(.picker) {
-    /* Keep a short branch name visible beside Main Menu. Let search give up space first. */
-    min-width: 90px;
-    contain: inline-size;
-    flex: 1 1 0;
+  .window:not(.mac) header.history-search .branch :global(.picker),
+  .window header.tight.history-search .branch :global(.picker) {
+    /* Width reserves space in the group's min-content size. Size the picker itself
+       to its label so New Branch stays beside it and extra space follows both. */
+    width: 90px;
+    flex-basis: max-content;
   }
   .window header.tight.history-search .branch :global(.picker) {
-    /* Reserve the icon and chevron without letting the branch name set the minimum. */
-    flex: 1 1 0;
-    min-width: 60px;
-    contain: inline-size;
+    width: 60px;
   }
   .joined.steps > button {
     min-width: 32px;

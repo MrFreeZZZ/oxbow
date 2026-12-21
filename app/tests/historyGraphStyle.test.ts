@@ -148,8 +148,11 @@ test("Pearl surfaces stay unified across tabs and selected files", () => {
   assert.match(historyList, /return GRAPH_FIRST_LANE_X - PAD_LEFT \+ LANE \* lanes \+ 13;/);
   assert.match(historyList, /class="day-divider"/);
   assert.match(historyList, /class="time-col meta-time"/);
-  assert.match(historyList, /compact \|\| row.worktree \? undefined : fileCounts.get\(row.id\)/);
-  assert.match(historyList, /class="file-count"[^>]*>\s*\{count\}<LucideIcon name="file" size=\{12\}/);
+  assert.ok(historyList.includes("compact || row.worktree?.unknown ? undefined : row.worktree?.files ?? fileCounts.get(row.id)"));
+  const action = historyList.match(/<button [^>]*class="open-changes bar-button"[\s\S]*?<\/button>/)?.[0] ?? "";
+  assert.match(historyList, /<LucideIcon name="file" symbolId=\{fileIcon\}/);
+  assert.match(action, /class="file-count"[\s\S]*?\{count\}[\s\S]*?<use href=\{"#" \+ fileIcon\}/);
+  assert.match(action, /class="diff-symbol"/);
   assert.match(historyList, /class:auto-tag=\{isAutoTag\(label\.name\)\}/);
   assert.match(historyList, /function isMilestone\(/);
   assert.match(historyList, /\{#if d\.maskR > 0\}/);

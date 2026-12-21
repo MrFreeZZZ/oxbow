@@ -137,14 +137,16 @@ fn settings_file(app: &AppHandle) -> CommandResult<PathBuf> {
 /// The settings, or none when settings.json can't be read.
 pub(crate) fn read_settings(app: &AppHandle) -> serde_json::Map<String, serde_json::Value> {
     settings_file(app)
-        .and_then(|file| settings::read(&file))
+        .and_then(|file| settings::cached(&file))
         .map(migrate_theme_settings)
         .unwrap_or_default()
 }
 
 #[tauri::command]
-pub(crate) fn get_setting(app: AppHandle, key: String) -> Option<Value> {
-    read_settings(&app).remove(&key)
+pub(crate) async fn get_setting(app: AppHandle, key: String) -> Option<Value> {
+    tauri::async_runtime::spawn_blocking(move || read_settings(&app).remove(&key))
+        .await
+        .unwrap_or_default()
 }
 
 #[derive(Serialize)]
@@ -973,16 +975,38 @@ fn settings_window_reads_native_appearance_from_the_latest_file() {
     });
 }
 
+fn settings_section(section: Option<&str>) -> Option<&str> {
+    section.filter(|section| {
+        matches!(
+            *section,
+            "commands"
+                | "keys"
+                | "diff"
+                | "diff-limits"
+                | "accounts"
+                | "updates"
+                | "repository-tab-tags"
+                | "repository-identity"
+                | "undo-history"
+        )
+    })
+}
+
+#[test]
+fn settings_sections_are_allowlisted() {
+    for name in ["diff-limits", "accounts", "repository-identity", "undo-history"] {
+        assert_eq!(settings_section(Some(name)), Some(name));
+    }
+    for section in [None, Some(""), Some("accounts/other"), Some("diff-limits?x")] {
+        assert_eq!(settings_section(section), None);
+    }
+}
+
 /// Open the Settings window, or bring it to the front.
 pub(crate) async fn show_settings_at(app: &AppHandle, section: Option<&str>) -> CommandResult<()> {
     const WIDTH: f64 = 940.0;
     const MIN_HEIGHT: f64 = 520.0;
-    let section = section.filter(|section| {
-        matches!(
-            *section,
-            "commands" | "keys" | "diff" | "updates" | "repository-tab-tags" | "repository-identity" | "undo-history"
-        )
-    });
+    let section = settings_section(section);
     let focus = |window: tauri::WebviewWindow| {
         if let Some(section) = section {
             let _ = window.emit("settings-section", section);
@@ -1011,7 +1035,7 @@ pub(crate) async fn show_settings_at(app: &AppHandle, section: Option<&str>) -> 
     let builder = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App(url.into()))
         .initialization_script(format!("window.__OXBOW_SETTINGS_VERSION__ = {version};"))
         .title("Settings")
-        .inner_size(WIDTH, 720.0)
+        .inner_size(WIDTH, 800.0)
         .min_inner_size(760.0, MIN_HEIGHT)
         .minimizable(false)
         .theme(theme);
@@ -1074,7 +1098,7 @@ pub(crate) async fn set_settings_key(app: AppHandle, accelerator: Option<String>
     Ok(())
 }
 
-/// The monospaced font families installed on this computer, sorted, for Settings › Diff & Text.
+/// The monospaced font families installed on this computer, sorted, for Settings › Appearance › Fonts & Spacing.
 #[tauri::command]
 pub(crate) async fn monospace_fonts() -> Vec<String> {
     tauri::async_runtime::spawn_blocking(|| {
@@ -1098,8 +1122,10 @@ pub(crate) async fn monospace_fonts() -> Vec<String> {
 
 /// settings.json as it is on disk, for editing it as text.
 #[tauri::command]
-pub(crate) fn settings_text(app: AppHandle) -> CommandResult<Option<String>> {
-    settings::read_text(&settings_file(&app)?)
+pub(crate) async fn settings_text(app: AppHandle) -> CommandResult<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move || settings::read_text(&settings_file(&app)?))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Save settings.json edited as text. It must be a JSON object; every window takes the new
@@ -1277,8 +1303,11 @@ fn settings_backup(file: &Path) -> PathBuf {
 }
 
 /// Rename `from` over `to` without removing the destination before the write succeeds.
-fn move_file(from: &Path, to: &Path) -> CommandResult<()> {
-    std::fs::rename(from, to).map_err(|err| err.to_string())
+fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)?;
+    settings::invalidate(from);
+    settings::invalidate(to);
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -1319,7 +1348,7 @@ pub(crate) async fn restore_default_settings(app: AppHandle, session: State<'_, 
             .map_err(|err| err.to_string())?
     };
     tab_settings::persist(&app, &session, true, move || {
-        Ok(move || match std::fs::rename(&file, settings_backup(&file)) {
+        Ok(move || match move_file(&file, &settings_backup(&file)) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             result => result.map_err(|err| err.to_string()),
         })
@@ -1338,7 +1367,8 @@ pub(crate) async fn restore_settings_backup(app: AppHandle, session: State<'_, S
     let file = settings_file(&app)?;
     let backup = settings_backup(&file);
     let (file, backup, before, text, after) = tokio::task::spawn_blocking(move || {
-        let text = std::fs::read_to_string(&backup).map_err(|_| "There is no copy of the old settings.".to_owned())?;
+        let text = settings::read_limited(&backup, settings::MAX_SETTINGS)
+            .map_err(|_| "There is no copy of the old settings.".to_owned())?;
         let after = serde_json::from_str(&text).map_err(|err| err.to_string())?;
         let before = settings::read(&file).ok();
         Ok::<_, String>((file, backup, before, text, after))
@@ -1346,10 +1376,10 @@ pub(crate) async fn restore_settings_backup(app: AppHandle, session: State<'_, S
     .await
     .map_err(|err| err.to_string())??;
     tab_settings::persist(&app, &session, tab_settings::enabled(&after), move || {
-        if std::fs::read_to_string(&backup).as_deref().ok() != Some(text.as_str()) {
+        if settings::read_limited(&backup, settings::MAX_SETTINGS).as_deref().ok() != Some(text.as_str()) {
             return Err("The settings backup changed on disk. Try again.".into());
         }
-        Ok(move || move_file(&backup, &file))
+        Ok(move || move_file(&backup, &file).map_err(|err| err.to_string()))
     })
     .await?;
     settings_replaced(&app, &session, before.as_ref(), after);

@@ -909,7 +909,7 @@ function draftStore(storage = new Map<string, string>()) {
   const compiled = compileModule(js, { filename: "commitDrafts.svelte.js", generate: "client" }).js.code
     .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
   let full = false;
-  const api = Function("$", "localStorage", "splitMessage", `${compiled}; return { draftFor, saveDraft, keepCommitMessage, initializeTemplate, unchangedTemplate };`)(runtime, {
+  const api = Function("$", "localStorage", "splitMessage", `${compiled}; return { draftFor, saveDraft, keepCommitMessage, initializeTemplate, unchangedTemplate, rememberCommitForm, commitFormOpen, releaseDraft, moveMessage };`)(runtime, {
     getItem: (key: string) => storage.get(key),
     removeItem: (key: string) => storage.delete(key),
     setItem: (key: string, value: string) => {
@@ -919,6 +919,52 @@ function draftStore(storage = new Map<string, string>()) {
   }, splitMessage) as typeof Drafts;
   return { ...api, storage, fill: (value: boolean) => { full = value; } };
 }
+
+test("the commit form remembers expansion separately from drafts and worktrees", () => {
+  const store = draftStore();
+  assert.equal(store.commitFormOpen("/repo"), false);
+  store.rememberCommitForm("/repo", true);
+  store.saveDraft("/repo", store.draftFor("/repo"));
+  const restored = draftStore(store.storage);
+  assert.equal(restored.commitFormOpen("/repo"), true);
+  assert.equal(restored.commitFormOpen("/other"), false);
+  restored.rememberCommitForm("/repo", false);
+  assert.equal(store.commitFormOpen("/repo"), false);
+  store.fill(true);
+  assert.doesNotThrow(() => store.rememberCommitForm("/other", true));
+});
+
+test("moving an open form needs no message and closing drops only a persisted draft", () => {
+  const store = draftStore();
+  store.rememberCommitForm("/old", true);
+  assert.equal(store.moveMessage("/old", "/new"), false);
+  assert.equal(store.commitFormOpen("/old"), false);
+  assert.equal(store.commitFormOpen("/new"), true);
+  const draft = store.draftFor("/new");
+  draft.summary = "Keep this";
+  store.fill(true);
+  store.releaseDraft("/new");
+  assert.equal(store.draftFor("/new"), draft);
+  store.fill(false);
+  store.releaseDraft("/new");
+  assert.notEqual(store.draftFor("/new"), draft);
+  assert.equal(store.draftFor("/new").summary, "Keep this");
+});
+
+test("a move into an existing draft releases the old draft only after saving it", () => {
+  const store = draftStore();
+  const old = store.draftFor("/old");
+  old.summary = "Original";
+  store.draftFor("/new").summary = "Destination";
+  store.fill(true);
+  assert.equal(store.moveMessage("/old", "/new"), false);
+  assert.equal(store.draftFor("/old"), old);
+  store.fill(false);
+  assert.equal(store.moveMessage("/old", "/new"), false);
+  assert.notEqual(store.draftFor("/old"), old);
+  assert.equal(store.draftFor("/old").summary, "Original");
+  assert.equal(store.draftFor("/new").summary, "Destination");
+});
 
 test("different worktrees keep separate commit drafts even after their panels return", () => {
   const { draftFor, saveDraft, keepCommitMessage, storage, fill } = draftStore();

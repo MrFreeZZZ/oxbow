@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
-  import { compareRef, isCompareSha } from "./compareRefs";
+  import { compareRef, isCompareSha, newestRefFirst, refWindow } from "./compareRefs";
   import { shortId, relativeTime, lane } from "./format";
   import { keys } from "./keys";
   import { popoverEscape } from "./popoverEscape";
@@ -17,7 +17,7 @@
     otherId: string;
     summary?: string;
     field?: { label: "Base" | "Compare"; value: string; other: string };
-    onPick: (revision: string) => void;
+    onPick: (revision: string, summary?: string) => void;
     onClose: () => void;
   } = $props();
 
@@ -38,6 +38,7 @@
   let busy = $state(false);
   let problem = $state("");
   let matches = $state.raw<Candidate[]>([]);
+  const sortedRefs = $derived([...history.refs].sort(newestRefFirst));
   const words = $derived(query.trim().toLowerCase().split(/\s+/).filter(Boolean));
   const sha = $derived(words.length === 1 && isCompareSha(words[0]) ? words[0] : null);
 
@@ -60,7 +61,7 @@
         const prefix = sha;
         if (submitSha && prefix && query.trim() === text && document.activeElement === input) {
           const exact = result.filter(row => row.id.startsWith(prefix));
-          if (exact.length === 1 && exact[0].id !== otherId) onPick(exact[0].id);
+          if (exact.length === 1 && exact[0].id !== otherId) onPick(exact[0].id, exact[0].summary);
         }
       } catch (error) {
         if (live && !stopped(error)) problem = String(error);
@@ -79,7 +80,7 @@
   const groups = $derived.by(() => {
     const result: { title: string; items: Item[] }[] = [];
     for (const [kind, title, icon] of [["local", "Branches", "git-branch"], ["remote", "Remote", "cloud"], ["tag", "Tags", "tag"]] as const) {
-      const items = history.refs.filter(r => r.kind === kind && (kind !== "remote" || !r.name.endsWith("/HEAD"))
+      const items = sortedRefs.filter(r => r.kind === kind && (kind !== "remote" || !r.name.endsWith("/HEAD"))
         && words.every(w => r.name.toLowerCase().includes(w)))
         .map(r => {
           const value = compareRef(kind, r.name);
@@ -105,6 +106,19 @@
     // A disabled SHA must not silently select another commit that mentions it.
     const hit = matches.find(row => row.id.startsWith(prefix));
     return hit ? options.find(o => o.value === hit.id) : options[0];
+  });
+
+  let scrollTop = $state(0);
+  const windowed = $derived.by(() => {
+    let top = scrollTop;
+    return groups.map(group => {
+      top -= 26;
+      const items = group.items;
+      const window = !items[0]?.row ? refWindow(items, top, current)
+        : { rows: items.map(item => ({ item, before: 0 })), after: 0 };
+      top -= items.length * 26;
+      return { group, window };
+    });
   });
 
   onMount(() => {
@@ -167,7 +181,7 @@
   function reset() {
     active = null;
     submitSha = false;
-    list.scrollTop = 0;
+    list.scrollTop = scrollTop = 0;
   }
 
   async function key(event: KeyboardEvent) {
@@ -178,7 +192,7 @@
     event.stopPropagation();
     if (k === "Enter") {
       if (busy && sha && !active) submitSha = true;
-      else if (current) onPick(current.value);
+      else if (current) onPick(current.value, current.row?.summary);
       return;
     }
     if (!options.length) return;
@@ -199,7 +213,7 @@
 
 <svelte:window onblur={onClose} />
 
-{#snippet mark(text: string)}{#each parts(text, words) as part}<span class:hit={part.hit}>{part.text}</span>{/each}{/snippet}
+{#snippet mark(text: string)}{#each parts(text, words) as part, i (i)}<span class:hit={part.hit}>{part.text}</span>{/each}{/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="catcher" onclick={onClose} oncontextmenu={event => { event.preventDefault(); onClose(); }}></div>
@@ -218,18 +232,19 @@
       {#if query}<button class="clear" tabindex="-1" aria-label="Clear the filter" data-tooltip="Clear the filter" onclick={() => { query = ""; reset(); input.focus(); }}><LucideIcon name="x" size={13} /></button>{/if}
     </div>
   </div>
-  <div class="list" id={listId} role="listbox" aria-label="Revisions" bind:this={list}>
-    {#each groups as group (group.title)}
+  <div class="list" id={listId} role="listbox" aria-label="Revisions" bind:this={list} onscroll={() => scrollTop = list.scrollTop}>
+    {#each windowed as { group, window } (group.title)}
       <div role="group" aria-label={group.title}>
         <div class="heading">{group.title}<span>{group.items.length}</span></div>
-        {#each group.items as item (item.value)}
+        {#each window.rows as { item, before } (item.value)}
+          {#if before}<div aria-hidden="true" style:height={before + "px"}></div>{/if}
           {@const row = item.row}
           {@const i = indices.get(item.value) ?? -1}
           <button role="option" aria-selected={current === item} aria-current={field?.value === item.value ? "true" : undefined}
             class:on={current === item} disabled={item.disabled}
             id={i >= 0 ? listId + "-" + i : undefined} tabindex="-1" class="item" class:commit={!!row}
             data-tooltip={row ? row.summary + " · " + row.authorEmail + " · " + new Date(row.time * 1000).toLocaleString() : item.title}
-            onmousemove={() => { if (i >= 0) { active = item.value; submitSha = false; } }} onmousedown={e => e.preventDefault()} onclick={() => onPick(item.value)}>
+            onmousemove={() => { if (i >= 0) { active = item.value; submitSha = false; } }} onmousedown={e => e.preventDefault()} onclick={() => onPick(item.value, item.row?.summary)}>
             <span class="icon" class:tag={item.icon === "tag"} style:color={item.icon === "git-branch" ? lane(0) : undefined}><LucideIcon name={item.icon} size={16} /></span>
             <span class="text">
               <span class="clip">{@render mark(item.title)}</span>
@@ -248,6 +263,7 @@
             {/if}
           </button>
         {/each}
+        {#if window.after}<div aria-hidden="true" style:height={window.after + "px"}></div>{/if}
       </div>
     {/each}
     {#if busy}
@@ -367,6 +383,7 @@
     color: var(--text2);
     white-space: nowrap;
   }
+  .item:not(.commit), .heading { height: 26px; }
   .item:disabled {
     opacity: .62;
     cursor: default;

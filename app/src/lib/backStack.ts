@@ -1,13 +1,12 @@
 // Back and Forward, as in a browser or VS Code: the places visited, each a screen with what was
 // picked on it, so a step back returns to where you were rather than to the commit graph.
 
-import { compareLabel } from "./compareRefs.ts";
+import { comparisonTitle, type CompareLocation } from "./customComparison.ts";
 import { browseTitle, type BrowseLocation } from "./browseTree.ts";
 import type { CiPosition } from "./ci/state.svelte";
 import type { FileMode } from "./nav.svelte";
 import type { Shown } from "./changesView";
 import type { SeriesQuery } from "./series";
-import type { CompareMode } from "./types";
 import { wordsOf, type ForgeKind } from "./forge.ts";
 
 export type HistoryPosition = { id: string; offset: number; inside?: { key?: string; offset: number } };
@@ -23,7 +22,7 @@ export type Place =
   | { view: "stashes"; stash: string | null }
   | { view: "oplog" }
   | { view: "local" }
-  | { view: "compare"; base: string; target: string; mode: CompareMode }
+  | ({ view: "compare" } & CompareLocation)
   | { view: "series"; query: SeriesQuery }
   /** A pull request: of a branch here, or by its number when it is another account's or a fork's;
    *  `forge` "gitlab": the branch's merge request. */
@@ -48,7 +47,7 @@ export function placeKey(p: Place): string {
     case "file":
       return `file\0${p.path}\0${p.base ?? ""}\0${p.line ?? ""}`;
     case "compare":
-      return `compare\0${p.base}\0${p.target}`;
+      return `compare\0${p.base}\0${typeof p.target === "string" ? p.target : "working:" + p.target.scope}`;
     case "series":
       return `series\0${p.query.branch}\0${p.query.old}\0${p.query.new}`;
     case "pull":
@@ -174,39 +173,61 @@ export function moveToPlace(
   else void loaded.then(finish, () => finish(false));
 }
 
+// A layout is immutable until the next history or file-height change. Index both the day
+// strips and expanded file blocks once, without attaching metadata to the caller's rows.
+const prefixes = new WeakMap<readonly HistoryGap[], number[]>();
+
+function prefix(rows: readonly HistoryGap[]) {
+  let sums = prefixes.get(rows);
+  if (!sums) {
+    sums = [0];
+    for (const row of rows) sums.push(sums.at(-1)! + row.height);
+    prefixes.set(rows, sums);
+  }
+  return sums;
+}
+
+export function throughRow(rows: readonly HistoryGap[], index: number) {
+  let low = 0, high = rows.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (rows[mid].index <= index) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
 export function historyRowTop(index: number, rowHeight: number, padding: number, gaps: readonly HistoryGap[] = [], headers: readonly HistoryGap[] = []): number {
-  let top = padding + index * rowHeight;
-  for (const gap of gaps) {
-    if (gap.index >= index) break;
-    top += gap.height;
-  }
-  for (const header of headers) {
-    if (header.index > index) break;
-    top += header.height;
-  }
-  return top;
+  return padding + index * rowHeight
+    + (gaps.length ? prefix(gaps)[throughRow(gaps, index - 1)] : 0)
+    + (headers.length ? prefix(headers)[throughRow(headers, index)] : 0);
 }
 
 export function historyIndexAt(top: number, rowHeight: number, padding: number, gaps: readonly HistoryGap[] = [], headers: readonly HistoryGap[] = []): number {
+  // Remove expanded file blocks first. A point inside one still belongs to its commit.
   let offset = top - padding;
-  let gi = 0;
-  let hi = 0;
-  while (gi < gaps.length || hi < headers.length) {
-    const nextG = gi < gaps.length ? gaps[gi].index : Infinity;
-    const nextH = hi < headers.length ? headers[hi].index : Infinity;
-    if (nextH <= nextG) {
-      const { index, height } = headers[hi++];
-      const start = index * rowHeight;
-      if (offset < start) break;
-      if (offset < start + height) return index;
-      offset -= height;
-    } else {
-      const { index, height } = gaps[gi++];
-      const end = (index + 1) * rowHeight;
-      if (offset < end) break;
-      if (offset < end + height) return index;
-      offset -= height;
+  if (gaps.length) {
+    let low = 0, high = gaps.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      const end = historyRowTop(gaps[mid].index, rowHeight, padding, gaps, headers) + rowHeight;
+      if (top < end) high = mid;
+      else if (top < end + gaps[mid].height) return gaps[mid].index;
+      else low = mid + 1;
     }
+    offset -= prefix(gaps)[low];
+  }
+  if (headers.length) {
+    const sums = prefix(headers);
+    let low = 0, high = headers.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      const start = headers[mid].index * rowHeight + sums[mid];
+      if (offset < start) high = mid;
+      else if (offset < start + headers[mid].height) return headers[mid].index;
+      else low = mid + 1;
+    }
+    offset -= sums[low];
   }
   return Math.max(0, Math.floor(offset / rowHeight));
 }
@@ -297,7 +318,7 @@ export function detailOfPlace(
     case "file":
       return `${p.path} · ${p.base ? `Through ${p.base.slice(0, 7)} · ` : ""}${p.line || p.mode === "blame" ? "Blame" : "Changes"}`;
     case "compare":
-      return `${compareLabel(p.target)} with ${compareLabel(p.base)}`;
+      return comparisonTitle(p.base, p.target);
     case "series":
       return p.query.branch;
     case "pull":

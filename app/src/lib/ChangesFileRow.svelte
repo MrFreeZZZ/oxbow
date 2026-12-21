@@ -36,7 +36,7 @@
   {#snippet checkbox()}
     {#if group !== "conflicted"}
       <ChangesCheckbox {on} label="{on ? 'Unselect' : 'Select'} {file.path}"
-        title="Select for {group === 'staged' ? 'Unstage' : 'Stage'} and the file menu · Shift-click selects a range"
+        title={group === "staged" ? "Select for Unstage. The checkbox alone leaves the file staged." : "Select files, then use Stage Selected to stage them. Shift-click selects a range."}
         onclick={(e) => { keysTo(e, ".name"); events.tick(e); }} />
     {/if}
   {/snippet}

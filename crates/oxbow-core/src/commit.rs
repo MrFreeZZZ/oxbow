@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use gix::ObjectId;
 use gix::bstr::{BStr, BString, ByteSlice};
@@ -265,6 +265,7 @@ pub struct DiffLine {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub no_eol: bool,
     /// For a removed line paired with an added line: the parts of the text, marking the changed words.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub words: Option<Vec<WordPart>>,
     /// An added line of the working copy that looks like it holds a secret: what it looks
     /// like, e.g. "GitHub token".
@@ -807,6 +808,12 @@ impl Repo {
     /// [`Repo::read_source`] of a side no bigger than `max` bytes, as a preview takes: a bigger
     /// one is not read, and the error says how big it is.
     pub fn read_source_within(&self, source: &Source, max: u64) -> Result<Vec<u8>> {
+        let _snapshots = self.pin_comparison_sources(std::slice::from_ref(source));
+        self.read_pinned_source(source, max)
+    }
+
+    /// The caller keeps comparison snapshots alive across this batch of reads.
+    pub(crate) fn read_pinned_source(&self, source: &Source, max: u64) -> Result<Vec<u8>> {
         if let Some(size) = self.source_size(source).filter(|&size| size > max) {
             return Err(Error::Git(format!(
                 "it is {} MB, too big to preview here; Open shows it in its own app",
@@ -831,10 +838,56 @@ impl Repo {
     /// Line counts for a batch of sources, in request order. An unreadable source leaves only
     /// its own count unknown, so other files can still unfold their unchanged lines.
     pub fn source_totals(&self, sources: &[Source]) -> Vec<Option<u32>> {
+        let _snapshots = self.pin_comparison_sources(sources);
         sources
             .iter()
-            .map(|source| self.read_lines(source, 1, 0).ok().map(|read| read.total))
+            .map(|source| {
+                self.line_index(source, MAX_LINES_BYTES)
+                    .ok()
+                    .map(|index| index.total as u32)
+            })
             .collect()
+    }
+
+    pub fn clear_line_cache(&self) {
+        if let Ok(mut kept) = self.lines.0.lock() {
+            kept.clear();
+        }
+    }
+
+    pub(crate) fn source_ending(&self, source: &Source, max: u64) -> Option<LineEnding> {
+        let _snapshots = self.pin_comparison_sources(std::slice::from_ref(source));
+        line_ending(&self.line_index(source, max.min(MAX_LINES_BYTES)).ok()?.data)
+    }
+
+    fn line_index(&self, source: &Source, max: u64) -> Result<Arc<LineIndex>> {
+        let stamp = match source {
+            Source::Blob { .. } => None,
+            Source::Worktree { path } => {
+                let full = self.workdir().join(path);
+                file_stamp(&full).map(|(key, time)| (full, key, time))
+            }
+        };
+        let key = match source {
+            Source::Blob { id } => Some(id),
+            Source::Worktree { .. } => stamp.as_ref().map(|(_, key, _)| key),
+        };
+        if let Some(index) = key.and_then(|key| self.lines.cached_lines(key))
+            && index.data.len() as u64 <= max
+        {
+            return Ok(index);
+        }
+        let index = Arc::new(LineIndex::new(self.read_pinned_source(source, max)?));
+        // Blobs are immutable. Keep a working file only once settled and unchanged over the read.
+        if let Some(key) = key
+            && stamp.as_ref().is_none_or(|(full, key, time)| {
+                time.elapsed().is_ok_and(|age| age > SETTLED)
+                    && file_stamp(full).is_some_and(|(again, _)| again == *key)
+            })
+        {
+            self.lines.keep_lines(key, &index);
+        }
+        Ok(index)
     }
 
     /// Lines `start` to `start + count - 1` (from 1) of one side of a file diff, and how many it
@@ -842,41 +895,10 @@ impl Repo {
     /// none, so a count of 0 only says how long it is.
     /// A side bigger than [`MAX_LINES_BYTES`] is not read.
     pub fn read_lines(&self, source: &Source, start: u32, count: u32) -> Result<SourceLines> {
-        let text = match source {
-            // An object never changes: its lines are found once, then each page is a slice.
-            Source::Blob { id } => match cached_lines(id) {
-                Some(text) => text,
-                None => {
-                    let text = Arc::new(LineIndex::new(self.read_source_within(source, MAX_LINES_BYTES)?));
-                    keep_lines(id, &text);
-                    text
-                }
-            },
-            // A file is kept by its size, time and inode: an edit saved since changes one of them,
-            // and the watch forgets the file as it sees it change anyway.
-            Source::Worktree { path } => {
-                let full = self.workdir().join(path);
-                let stamp = file_stamp(&full);
-                match stamp.as_ref().and_then(|(key, _)| cached_lines(key)) {
-                    Some(text) => text,
-                    None => {
-                        let text = Arc::new(LineIndex::new(self.read_source_within(source, MAX_LINES_BYTES)?));
-                        // Not when it was written to while it was read, nor just before: the
-                        // system's clock for files ticks in milliseconds, so an edit right after
-                        // may leave the size and time as they were.
-                        if let Some((key, time)) = stamp
-                            && file_stamp(&full).is_some_and(|(again, _)| again == key)
-                            && time.elapsed().is_ok_and(|age| age > SETTLED)
-                        {
-                            keep_lines(&key, &text);
-                        }
-                        text
-                    }
-                }
-            }
-        };
+        let _snapshots = self.pin_comparison_sources(std::slice::from_ref(source));
+        let text = self.line_index(source, MAX_LINES_BYTES)?;
         let first = start.saturating_sub(1) as usize;
-        let last = first.saturating_add(count as usize).min(text.starts.len());
+        let last = first.saturating_add(count as usize).min(text.total);
         let lines = (first.min(last)..last)
             .map(|i| {
                 let line = text.line(i);
@@ -895,7 +917,7 @@ impl Repo {
             .collect();
         Ok(SourceLines {
             lines,
-            total: text.starts.len() as u32,
+            total: text.total as u32,
         })
     }
 
@@ -946,32 +968,43 @@ impl Repo {
 /// A file's bytes and where each of its lines starts.
 struct LineIndex {
     data: Vec<u8>,
-    starts: Vec<usize>,
+    total: usize,
+    starts: OnceLock<Vec<u32>>,
 }
 
 impl LineIndex {
     fn new(data: Vec<u8>) -> Self {
-        let mut starts = Vec::new();
-        if !data.is_empty() {
-            starts.push(0);
+        let total =
+            data.iter().filter(|&&b| b == b'\n').count() + usize::from(!data.is_empty() && !data.ends_with(b"\n"));
+        LineIndex {
+            data,
+            total,
+            starts: OnceLock::new(),
         }
-        starts.extend(
-            data.iter()
-                .enumerate()
-                .filter(|&(i, &b)| b == b'\n' && i + 1 < data.len())
-                .map(|(i, _)| i + 1),
-        );
-        LineIndex { data, starts }
     }
 
-    /// Line `i` (from 0) with its line end.
+    /// Build offsets only when the user expands a fold. A badge or count needs no offsets.
     fn line(&self, i: usize) -> &[u8] {
-        let end = self.starts.get(i + 1).copied().unwrap_or(self.data.len());
-        &self.data[self.starts[i]..end]
+        let starts = self.starts.get_or_init(|| {
+            let mut offsets = Vec::with_capacity(self.total);
+            if self.total > 0 {
+                offsets.push(0);
+                offsets.extend(
+                    self.data
+                        .iter()
+                        .enumerate()
+                        .filter(|&(i, &b)| b == b'\n' && i + 1 < self.data.len())
+                        .map(|(i, _)| (i + 1) as u32),
+                );
+            }
+            offsets
+        });
+        let end = starts.get(i + 1).map_or(self.data.len(), |&at| at as usize);
+        &self.data[starts[i] as usize..end]
     }
 
     fn cost(&self) -> usize {
-        self.data.len() + self.starts.len() * std::mem::size_of::<usize>()
+        self.data.capacity() + self.total * std::mem::size_of::<u32>()
     }
 }
 
@@ -979,7 +1012,9 @@ impl LineIndex {
 /// [`MAX_LINES_KEPT`] bytes of them: the lines between hunks come a page at a time, and a big
 /// file would be read and split again for every page. A blob is kept by its id, a file by
 /// [`file_stamp`].
-static LINES_KEPT: Mutex<Vec<(String, Arc<LineIndex>)>> = Mutex::new(Vec::new());
+type KeptLines = Vec<(String, Arc<LineIndex>)>;
+#[derive(Clone, Default)]
+pub(crate) struct LineCache(Arc<Mutex<KeptLines>>);
 const MAX_LINES_KEPT: usize = 64 * 1024 * 1024;
 /// A side bigger than this has no lines read from it, as a preview reads no bigger file.
 pub const MAX_LINES_BYTES: u64 = 32 * 1024 * 1024;
@@ -1003,33 +1038,35 @@ fn file_stamp(full: &std::path::Path) -> Option<(String, std::time::SystemTime)>
     Some((format!("{}\0{}\0{nanos}\0{inode}", full.display(), meta.len()), time))
 }
 
-/// Forget the lines kept of the file at `full`, which changed.
-pub(crate) fn forget_file_lines(full: &std::path::Path) {
-    let prefix = format!("{}\0", full.display());
-    if let Ok(mut kept) = LINES_KEPT.lock() {
-        kept.retain(|(key, _)| !key.starts_with(&prefix));
+impl LineCache {
+    /// Forget the lines kept of the file at `full`, which changed.
+    pub(crate) fn forget_file_lines(&self, full: &std::path::Path) {
+        let prefix = format!("{}\0", full.display());
+        if let Ok(mut kept) = self.0.lock() {
+            kept.retain(|(key, _)| !key.starts_with(&prefix));
+        }
     }
-}
 
-fn cached_lines(id: &str) -> Option<Arc<LineIndex>> {
-    let mut kept = LINES_KEPT.lock().ok()?;
-    let at = kept.iter().position(|(kept, _)| kept == id)?;
-    let entry = kept.remove(at);
-    let text = entry.1.clone();
-    kept.push(entry);
-    Some(text)
-}
-
-fn keep_lines(id: &str, text: &Arc<LineIndex>) {
-    if text.cost() > MAX_LINES_KEPT / 2 {
-        return;
+    fn cached_lines(&self, id: &str) -> Option<Arc<LineIndex>> {
+        let mut kept = self.0.lock().ok()?;
+        let at = kept.iter().position(|(kept, _)| kept == id)?;
+        let entry = kept.remove(at);
+        let text = entry.1.clone();
+        kept.push(entry);
+        Some(text)
     }
-    let Ok(mut kept) = LINES_KEPT.lock() else { return };
-    kept.retain(|(kept, _)| kept != id);
-    kept.push((id.to_owned(), text.clone()));
-    let mut total: usize = kept.iter().map(|(_, t)| t.cost()).sum();
-    while total > MAX_LINES_KEPT && kept.len() > 1 {
-        total -= kept.remove(0).1.cost();
+
+    fn keep_lines(&self, id: &str, text: &Arc<LineIndex>) {
+        if text.cost() > MAX_LINES_KEPT / 2 {
+            return;
+        }
+        let Ok(mut kept) = self.0.lock() else { return };
+        kept.retain(|(kept, _)| kept != id);
+        kept.push((id.to_owned(), text.clone()));
+        let mut total: usize = kept.iter().map(|(_, t)| t.cost()).sum();
+        while total > MAX_LINES_KEPT || kept.len() > 512 {
+            total -= kept.remove(0).1.cost();
+        }
     }
 }
 
@@ -1346,7 +1383,7 @@ fn inspect(
     old: Option<ObjectId>,
     new: Option<ObjectId>,
     context: DiffContext,
-    with_words: bool,
+    show_diff: bool,
     ignore_whitespace: bool,
     max_lines: u32,
     cancel: &AtomicBool,
@@ -1422,7 +1459,7 @@ fn inspect(
         });
     }
     stop()?;
-    let line_endings = (with_words && file.lfs.is_none()).then(|| {
+    let line_endings = (show_diff && file.lfs.is_none()).then(|| {
         [
             old.and_then(|_| line_ending(&before)),
             new.and_then(|_| line_ending(&after)),
@@ -1435,19 +1472,28 @@ fn inspect(
     } else {
         MAX_SHOWN_LINES.min(max_lines as usize)
     };
-    let (hunks, too_large, limited) =
-        match diff_text_within(&before, &after, context, with_words, ignore_whitespace, budget) {
-            Ok(hunks) => {
+    let (hunks, too_large, limited) = match compute_diff(
+        &before,
+        &after,
+        context,
+        show_diff,
+        ignore_whitespace,
+        budget,
+        (!show_diff).then_some(file),
+    ) {
+        Ok(hunks) => {
+            if show_diff {
                 count_lines(file, &hunks);
                 file.eol = eol_change(&hunks);
-                (hunks, false, false)
             }
-            Err(Over { additions, deletions }) => {
-                file.additions = additions;
-                file.deletions = deletions;
-                (Vec::new(), !over_limit(file, max_lines), over_limit(file, max_lines))
-            }
-        };
+            (hunks, false, false)
+        }
+        Err(Over { additions, deletions }) => {
+            file.additions = additions;
+            file.deletions = deletions;
+            (Vec::new(), !over_limit(file, max_lines), over_limit(file, max_lines))
+        }
+    };
     if matches!(file.status, FileStatus::Renamed | FileStatus::Copied) {
         file.similarity = Some(similarity(&before, &after, file.deletions));
     }
@@ -1472,7 +1518,7 @@ fn similarity(before: &str, after: &str, deletions: u32) -> u32 {
 
 /// When every change in `hunks` only swaps line endings, which way and on how many lines.
 pub(crate) fn eol_change(hunks: &[Hunk]) -> Option<EolChange> {
-    let (mut from_cr, mut from_lf, mut to_cr, mut to_lf, mut lines) = (0u32, 0u32, 0u32, 0u32, 0u32);
+    let mut endings = Endings::default();
     for hunk in hunks {
         let mut i = 0;
         let l = &hunk.lines;
@@ -1491,34 +1537,46 @@ pub(crate) fn eol_change(hunks: &[Hunk]) -> Option<EolChange> {
             }
             for k in 0..removed {
                 let (r, a) = (&l[i + k], &l[i + removed + k]);
-                if r.text != a.text || r.cr == a.cr {
+                if r.text != a.text {
                     return None;
                 }
-                if r.cr {
-                    from_cr += 1
-                } else {
-                    from_lf += 1
-                }
-                if a.cr {
-                    to_cr += 1
-                } else {
-                    to_lf += 1
-                }
-                lines += 1;
+                endings.record(r.cr, a.cr)?;
             }
             i += removed + added;
         }
     }
-    let name = |cr: u32, lf: u32| match (cr, lf) {
-        (_, 0) => "CRLF",
-        (0, _) => "LF",
-        _ => "mixed",
-    };
-    (lines > 0).then(|| EolChange {
-        from: name(from_cr, from_lf).to_owned(),
-        to: name(to_cr, to_lf).to_owned(),
-        lines,
-    })
+    endings.finish()
+}
+
+#[derive(Default)]
+struct Endings {
+    from_cr: u32,
+    to_cr: u32,
+}
+
+impl Endings {
+    fn record(&mut self, old: bool, new: bool) -> Option<()> {
+        if old == new {
+            return None;
+        }
+        self.from_cr += u32::from(old);
+        self.to_cr += u32::from(new);
+        Some(())
+    }
+
+    fn finish(self) -> Option<EolChange> {
+        let lines = self.from_cr + self.to_cr;
+        let name = |cr: u32| match cr {
+            0 => "LF",
+            n if n == lines => "CRLF",
+            _ => "mixed",
+        };
+        (lines > 0).then(|| EolChange {
+            from: name(self.from_cr).to_owned(),
+            to: name(self.to_cr).to_owned(),
+            lines,
+        })
+    }
 }
 
 /// A tree entry mode as git prints it.
@@ -1586,6 +1644,18 @@ pub(crate) fn diff_text_within(
     ignore_whitespace: bool,
     budget: usize,
 ) -> std::result::Result<Vec<Hunk>, Over> {
+    compute_diff(before, after, context, with_words, ignore_whitespace, budget, None)
+}
+
+fn compute_diff(
+    before: &str,
+    after: &str,
+    context: DiffContext,
+    with_words: bool,
+    ignore_whitespace: bool,
+    budget: usize,
+    counts_only: Option<&mut FileChange>,
+) -> std::result::Result<Vec<Hunk>, Over> {
     // The squeezed texts have exactly one line per original line, so the diff's line numbers
     // point into the original lines as they are.
     let squeezed = ignore_whitespace.then(|| (squeeze_whitespace(before), squeeze_whitespace(after)));
@@ -1617,6 +1687,29 @@ pub(crate) fn diff_text_within(
             additions: additions as u32,
             deletions: deletions as u32,
         });
+    }
+    if let Some(file) = counts_only {
+        file.additions = additions as u32;
+        file.deletions = deletions as u32;
+        // A list still needs its line-ending badge, but no owned line text or context.
+        file.eol = (|| {
+            let mut endings = Endings::default();
+            for change in changes {
+                if change.before.len() != change.after.len() {
+                    return None;
+                }
+                for (o, n) in change.before.zip(change.after) {
+                    let old = input.interner[input.before[o as usize]].trim_end_matches('\n');
+                    let new = input.interner[input.after[n as usize]].trim_end_matches('\n');
+                    if old.trim_end_matches('\r') != new.trim_end_matches('\r') {
+                        return None;
+                    }
+                    endings.record(old.ends_with('\r'), new.ends_with('\r'))?;
+                }
+            }
+            endings.finish()
+        })();
+        return Ok(Vec::new());
     }
     drop(input);
     drop(squeezed);
@@ -1694,12 +1787,8 @@ pub(crate) fn diff_text_within(
                     secret: None,
                 })
                 .collect();
-            if with_words && removed.len() == added.len() {
-                for (r, a) in removed.iter_mut().zip(added.iter_mut()) {
-                    let (rw, aw) = word_diff(&r.text, &a.text);
-                    r.words = Some(rw);
-                    a.words = Some(aw);
-                }
+            if with_words {
+                mark_word_pairs(&mut removed, &mut added);
             }
             lines.append(&mut removed);
             lines.append(&mut added);
@@ -1735,8 +1824,24 @@ fn hunk_header(old_start: u32, old_lines: u32, new_start: u32, new_lines: u32) -
     )
 }
 
+/// Keep line-level changes for generated files and very large replacement blocks.
+pub(crate) fn mark_word_pairs(removed: &mut [DiffLine], added: &mut [DiffLine]) {
+    const MAX_PAIRS: usize = 512;
+    const MAX_LINE_BYTES: usize = 4096;
+    if removed.len() != added.len() || removed.len() > MAX_PAIRS {
+        return;
+    }
+    for (r, a) in removed.iter_mut().zip(added) {
+        if r.text.len().max(a.text.len()) <= MAX_LINE_BYTES {
+            let (rw, aw) = word_diff(&r.text, &a.text);
+            r.words = Some(rw);
+            a.words = Some(aw);
+        }
+    }
+}
+
 /// Split a removed/added line pair into unchanged and changed word runs.
-pub(crate) fn word_diff(before: &str, after: &str) -> (Vec<WordPart>, Vec<WordPart>) {
+fn word_diff(before: &str, after: &str) -> (Vec<WordPart>, Vec<WordPart>) {
     let input = InternedInput::new(
         gix::diff::blob::sources::words(before),
         gix::diff::blob::sources::words(after),
@@ -1772,8 +1877,9 @@ mod tests {
     fn lines_are_found_as_split_finds_them() {
         for text in ["", "a", "a\n", "a\nb", "\n\n", "one\r\ntwo\n\nfour"] {
             let index = LineIndex::new(text.as_bytes().to_vec());
+            assert!(index.starts.get().is_none());
             let split: Vec<&[u8]> = text.as_bytes().split_inclusive(|&b| b == b'\n').collect();
-            let found: Vec<&[u8]> = (0..index.starts.len()).map(|i| index.line(i)).collect();
+            let found: Vec<&[u8]> = (0..index.total).map(|i| index.line(i)).collect();
             assert_eq!(found, split, "{text:?}");
         }
     }
@@ -1842,6 +1948,18 @@ mod tests {
         assert_eq!(changed, ["30"]);
         let joined: String = parts.iter().map(|p| p.text.as_str()).collect();
         assert_eq!(joined, "let timeout = 30;");
+    }
+
+    #[test]
+    fn large_word_diffs_keep_whole_lines_without_serializing_empty_words() {
+        for (old, new) in [
+            ("x".repeat(4097), "y".to_string()),
+            ("before\n".repeat(513), "after\n".repeat(513)),
+        ] {
+            let hunks = diff_text(&old, &new, DiffContext::Compact, true);
+            assert!(hunks[0].lines.iter().all(|l| l.words.is_none()));
+            assert!(serde_json::to_value(&hunks[0].lines[0]).unwrap().get("words").is_none());
+        }
     }
 
     #[test]

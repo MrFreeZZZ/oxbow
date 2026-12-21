@@ -17,7 +17,7 @@ use crate::action::{Action, ActionEvent};
 use crate::cli::GitCommand;
 use crate::error::{Error, Result};
 use crate::operation::{MergeMethod, OperationKind};
-use crate::repo::Repo;
+use crate::repo::{HeadInfo, Repo};
 use crate::worktree::Side;
 
 /// What the Console calls the commands that take the snapshots an Undo goes back to.
@@ -27,7 +27,102 @@ pub(crate) const UNDO_SNAPSHOT: &str = "snapshot for Undo";
 pub(crate) const MAX_GITIGNORE_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const COMMIT_IDENTITY_CONFIG: &str = "user.useConfigOnly=true";
 
+struct CheckedList {
+    head: HeadInfo,
+    index: gix::index::File,
+}
+
 impl Repo {
+    fn list_index(&self, path: &Path) -> Result<gix::index::File> {
+        gix::index::File::at(path, self.local().object_hash(), false, Default::default()).map_err(Error::git)
+    }
+
+    // Compare paths, modes and staged object IDs directly, without writing any trees.
+    fn verify_list(&self, checked: &CheckedList, path: &Path) -> Result<()> {
+        let index = self.list_index(path)?;
+        let same = checked.index.entries().iter().zip(index.entries()).all(|(a, b)| {
+            a.id == b.id && a.mode == b.mode && a.stage() == b.stage() && a.path(&checked.index) == b.path(&index)
+        });
+        if !same || checked.index.entries().len() != index.entries().len() || self.head()? != checked.head {
+            return Err(Error::Changed(
+                "The changelist or HEAD changed during checks. Review the changes and commit again.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Fail before the Undo snapshot. A changelist's checks share a private index
+    /// even when the user has opted out of the secrets check.
+    fn check_commit_content(
+        &self,
+        action: &Action,
+        on_event: &mut dyn FnMut(ActionEvent),
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Option<CheckedList>> {
+        let (secrets, skip_checks, list) = match action {
+            Action::Commit {
+                allow_secrets,
+                empty,
+                skip_checks,
+                changelist,
+                ..
+            } => (!allow_secrets && !empty, *skip_checks, changelist.is_some()),
+            Action::AddToCommit {
+                allow_secrets,
+                skip_checks,
+                ..
+            } => (!allow_secrets, *skip_checks, false),
+            _ => unreachable!(),
+        };
+        let secrets = secrets && crate::secrets::check_secrets();
+        let stage = || {
+            crate::cli::stoppable(cancel, || {
+                self.changelist_check_index(&self.execution_plan(action, None)?.commands)
+            })
+        };
+        let prepare = |role| -> Result<_> {
+            if list {
+                let staged = crate::console::role(role, stage)?;
+                let checked = CheckedList {
+                    head: self.head()?,
+                    index: self.list_index(&staged.path())?,
+                };
+                return Ok((Some(staged), Some(checked)));
+            }
+            Ok((None, None))
+        };
+        let (mut scratch, mut checked) = (None, None);
+        if secrets {
+            (scratch, checked) = prepare("secrets check")?;
+            let found = crate::console::role("secrets check", || {
+                crate::cli::stoppable(cancel, || match &scratch {
+                    Some(index) => self.staged_secrets_with_index(index),
+                    None => self.staged_secrets(),
+                })
+            })?;
+            if !found.is_empty() {
+                return Err(Error::Secrets(found));
+            }
+        }
+        let checks = if skip_checks {
+            Vec::new()
+        } else {
+            self.enabled_commit_checks()?
+        };
+        if !checks.is_empty() {
+            if !secrets {
+                (scratch, checked) = prepare(crate::checks::CHECKS_ROLE)?;
+            }
+            self.run_commit_checks(checks, scratch.as_ref(), on_event, cancel)?;
+            // A formatter may change the list. Reject that before saving Undo.
+            if let Some(checked) = &checked {
+                let fresh = crate::console::role(crate::checks::CHECKS_ROLE, stage)?;
+                self.verify_list(checked, &fresh.path())?;
+            }
+        }
+        Ok(checked)
+    }
+
     /// Run `action`. Returns what the last command printed.
     pub fn perform(&self, action: &Action) -> Result<String> {
         self.perform_with(action, &mut |_| {}, &Arc::new(AtomicBool::new(false)))
@@ -70,6 +165,7 @@ impl Repo {
     ) -> Result<String> {
         // Nothing force pushes a protected branch or rewrites its pushed commits.
         self.check_protected(action)?;
+        self.check_push_source(action)?;
         // A fix planned for another state never starts: the sheet shows the new plan.
         if let Action::Fix { expect, .. } = action {
             self.check_fix(expect)?;
@@ -93,34 +189,12 @@ impl Repo {
         if let Action::Commit { amend, .. } = action {
             self.check_commit_identity(*amend, cancel)?;
         }
-        // A commit the secrets check stops never starts: nothing runs, nothing to undo.
-        if let Action::Commit {
-            allow_secrets: false,
-            empty: false,
-            ..
-        }
-        | Action::AddToCommit {
-            allow_secrets: false, ..
-        } = action
-            && crate::secrets::check_secrets()
-        {
-            let found = crate::console::role("secrets check", || {
-                crate::cli::stoppable(cancel, || match action {
-                    // A changelist's commit adds what the list holds, not what is staged.
-                    Action::Commit {
-                        changelist: Some(_), ..
-                    } => self.changelist_secrets(&self.execution_plan(action, None)?.commands),
-                    _ => self.staged_secrets(),
-                })
-            })?;
-            if !found.is_empty() {
-                return Err(Error::Secrets(found));
+        let checked = match action {
+            Action::Commit { .. } | Action::AddToCommit { .. } => {
+                self.check_commit_content(action, on_event, cancel)?
             }
-        }
-        // Then the checks before commit; one that fails stops it the same way.
-        if let Action::Commit { skip_checks: false, .. } | Action::AddToCommit { skip_checks: false, .. } = action {
-            self.run_commit_checks(on_event, cancel)?;
-        }
+            _ => None,
+        };
         if let Action::WorktreeAdd {
             path,
             branch,
@@ -128,7 +202,7 @@ impl Repo {
             ..
         } = action
         {
-            let added = self.perform_unlogged(action, on_event, cancel, None);
+            let added = self.perform_unlogged(action, on_event, cancel, None, None, &mut false);
             return self.copy_to_new_worktree(path, branch, copy, added, on_event, cancel);
         }
         // Loading a key or saving patches changes nothing in the repository. A worktree is a folder: undoing the
@@ -155,17 +229,17 @@ impl Repo {
             {
                 return self.update_submodules(paths, *latest, on_event, cancel);
             }
-            return self.perform_unlogged(action, on_event, cancel, None);
+            return self.perform_unlogged(action, on_event, cancel, None, None, &mut false);
         }
         // A bisect step only checks out a commit to test, and undoing one would not take back
         // git's notes on the answers; the stash made before it stays in the list until Finish.
         if let Action::BisectStart { .. } | Action::BisectMark { .. } | Action::BisectReset = action {
-            let result = self.perform_unlogged(action, on_event, cancel, None);
+            let result = self.perform_unlogged(action, on_event, cancel, None, None, &mut false);
             self.forget_bisect_stash();
             return result;
         }
         if let Action::ClearOperationLog = action {
-            let out = self.perform_unlogged(action, on_event, cancel, None)?;
+            let out = self.perform_unlogged(action, on_event, cancel, None, None, &mut false)?;
             self.clear_operation_log()?;
             return Ok(out);
         }
@@ -229,6 +303,7 @@ impl Repo {
             branch, base, lease, ..
         } = action
         {
+            self.check_push_source(action)?;
             let commits = self.missing_commits(&format!("refs/heads/{branch}"), base, lease)?;
             if !commits.is_empty() {
                 self.record_replay(branch, &commits)?;
@@ -253,10 +328,22 @@ impl Repo {
             }
         )
         .then(head);
-        let result = self.perform_unlogged(action, on_event, cancel, backup);
+        let mut started = false;
+        let result = self.perform_unlogged(action, on_event, cancel, backup, checked.as_ref(), &mut started);
+        if !started && matches!(result, Err(Error::Changed(_))) {
+            if let Action::Commit {
+                changelist: Some(id), ..
+            } = action
+            {
+                let _ = self.after_changelist_commit(id, false, false);
+            }
+            return result;
+        }
         // A list's commit made, then the index failed to follow: what the list held is in the
         // commit, while the index still has what it had before.
-        let list_committed = result.is_err() && list_head.is_some_and(|before| before != head());
+        let list_committed = result.is_err()
+            && !matches!(result, Err(Error::Changed(_)))
+            && list_head.is_some_and(|before| before != head());
         let result = result.map_err(|err| {
             if list_committed {
                 Error::Git(format!(
@@ -333,6 +420,8 @@ impl Repo {
         on_event: &mut dyn FnMut(ActionEvent),
         cancel: &Arc<AtomicBool>,
         backup: Option<&crate::plan::BackupBranch>,
+        checked: Option<&CheckedList>,
+        started: &mut bool,
     ) -> Result<String> {
         if let Action::Commit { message, .. } | Action::Reword { message, .. } = action
             && message.trim().is_empty()
@@ -451,7 +540,7 @@ impl Repo {
                             ..
                         } = action
                         {
-                            self.run_commit_checks(on_event, cancel)?;
+                            self.run_commit_checks(self.enabled_commit_checks()?, None, on_event, cancel)?;
                         }
                     }
                     self.write_todo(command)?;
@@ -467,6 +556,17 @@ impl Repo {
                         Some(tracking) => self.rebase_fetched_branch(tracking, pull_fork.as_deref(), command)?,
                         None => command.clone(),
                     };
+                    // A formatter may have changed a whole file or a run's list since the checks.
+                    // Compare the tree actually staged for commit, not just paths or patch text.
+                    if let Some(checked) = checked
+                        && command.subcommand() == Some("commit")
+                    {
+                        let index = command
+                            .path_env
+                            .get("GIT_INDEX_FILE")
+                            .ok_or_else(|| Error::Git("Missing changelist index".into()))?;
+                        self.verify_list(checked, index)?;
+                    }
                     let command = crate::ssh::interactive(command);
                     on_event(ActionEvent::Command {
                         display: command.display(),
@@ -484,6 +584,11 @@ impl Repo {
                     let git_dir = is_pull.then(|| self.git_dir());
                     let before_pull = git_dir.as_deref().map(crate::remote::fetch_head_diagnostics);
                     // Patches and path lists both go in on stdin and share the action's Stop.
+                    // Staging a list uses a disposable index. Its first user-visible
+                    // change is the commit, not the preceding read-tree/add/apply.
+                    if checked.is_none() || command.subcommand() == Some("commit") {
+                        *started = true;
+                    }
                     let ran = crate::console::main(|| {
                         if command.input.is_some() {
                             self.run_cancellable(&command, cancel)

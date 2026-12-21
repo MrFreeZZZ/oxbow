@@ -257,6 +257,7 @@
     const targetMenu = subEntry?.kind === "sub" && subEntry.entries && subBox?.contains(focused) ? subBox : box;
     if (!targetMenu?.contains(focused)) return;
     if (anchored && (event.key === "Tab" || event.code === "Tab")) {
+      event.preventDefault();
       onClose();
       return;
     }
@@ -338,7 +339,7 @@
         value={entry.value} maxlength={64} onchange={event => commitField(event.currentTarget, entry)} />
     {:else if entry.kind === "swatches"}
       <div class="swatches" role="group" aria-label={entry.label}>
-        {#each entry.choices as choice}
+        {#each entry.choices as choice (choice)}
           <button type="button" role="menuitemradio" aria-checked={choice.checked} aria-label={choice.label}
             data-tooltip={choice.label} tabindex={choice.checked ? 0 : -1} class="swatch" class:clear={"clear" in choice}
             style:--swatch={"color" in choice ? choice.color : undefined}
@@ -358,8 +359,8 @@
       <div class="details" style:background={tint(entry.color)} style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(entry.color)} 40%, transparent)`}>
         <div class="details-identity"><strong>{entry.label}</strong><span>{entry.path}</span></div>
         <div class="details-group"><span class="details-label">Branches</span><span class="details-value">{entry.branches}</span></div>
-        {#each entry.remotes as remote}
-          <div class="details-group remote"><span class="details-label">{remote.label}</span>{#each remote.lines as line}<span class="details-value">{line}</span>{/each}</div>
+        {#each entry.remotes as remote (remote)}
+          <div class="details-group remote"><span class="details-label">{remote.label}</span>{#each remote.lines as line, i (i)}<span class="details-value">{line}</span>{/each}</div>
         {/each}
       </div>
     {:else if entry.kind === "sub"}

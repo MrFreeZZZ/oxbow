@@ -10,6 +10,7 @@
   import { hunkRequest, linesRequest, stashMessageFor, type LinesKind } from "./changes";
   import { stashLinesRequest } from "./stashLines";
   import { sameShown, type Shown } from "./changesView";
+  import { lane, plate, tint } from "./format";
   import { type Request } from "./confirm.svelte";
   import DiffTools from "./DiffTools.svelte";
   import DiffSectionHeading from "./DiffSectionHeading.svelte";
@@ -71,6 +72,7 @@
     menuPath = null,
     listParts,
     fileFolds,
+    inCommit = false,
   }: {
     color: number;
     fullWidthOneSided?: boolean;
@@ -134,6 +136,8 @@
     menuPath?: string | null;
     listParts?: ReadonlyMap<string, FilePart>;
     fileFolds?: Map<string, boolean>;
+    /** Shows the muted "In commit" pill next to the section heading when this group is the commit target. */
+    inCommit?: boolean;
   } = $props();
 
   let diffView = $state<DiffView>();
@@ -315,7 +319,7 @@
     <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
   </div>
 {:else if !embedded && shown && shown.kind !== "file"}
-  {@const label = shown.kind === "files" ? "Selected files" : listTitle ? listTitle : shown.side === "staged" ? "Next commit" : shown.untracked ? "Untracked files" : "Unstaged changes"}
+  {@const label = shown.kind === "files" ? "Selected files" : listTitle ? listTitle : shown.side === "staged" ? "Staged" : shown.untracked ? "Untracked files" : "Unstaged changes"}
   {@const help = shown.side === "staged" ? "Only staged changes go into the commit" : listTitle ? "A changelist: its changes stay out of the commit until staged, or committed on their own with Commit…" : shown.untracked ? "New files git does not track yet stay out of the commit until staged" : "They stay out of the commit until staged"}
   {@const groupExpanded = diffView?.hasExpanded() ?? false}
   <div class="dhead group-head diff-toolbar">
@@ -333,6 +337,15 @@
           {#if sideFiles.length && !counted}<span class="mono" data-tooltip="Counting the changed lines…">…</span>{:else if sideFiles.length}<span class="mono add">+{sideTotals.add}</span><span class="mono del">−{sideTotals.del}</span>{/if}
         {/snippet}
       </DiffSectionHeading>
+      {#if inCommit}
+        <span
+          class="in-commit-pill"
+          style:color={plate(color)}
+          style:background={tint(color, "head")}
+          style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`}
+          data-tooltip="These changes will go into the commit"
+        >In commit</span>
+      {/if}
       <span id={summaryHelpId} hidden>{help}</span>
     </div>
     <div class="diff-actions">
@@ -455,8 +468,21 @@
   .group-title {
     display: flex;
     align-items: center;
+    gap: 8px;
     flex: 1 1 max-content;
     min-width: 0;
+  }
+  .in-commit-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 7px;
+    border-radius: var(--radius-pill);
+    font-size: var(--text-caption);
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .diff-actions {
     display: flex;

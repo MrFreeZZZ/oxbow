@@ -332,6 +332,8 @@ struct Node {
 struct Walked {
     /// The tips and where the history stops.
     key: u64,
+    /// Initial queue timestamps include tips not reached by the current page or graph filter.
+    tip_times: Arc<HashMap<ObjectId, i64>>,
     /// In pieces, one for each time the walk went on, so that a copy of the cache costs little.
     pieces: Vec<Arc<Vec<Node>>>,
     /// Where the walk goes on from: the parents of the commits walked that are not walked yet,
@@ -359,7 +361,7 @@ struct Resumed<'repo> {
 
 /// The commits waiting to be walked and those walked or waiting already.
 struct Walk {
-    waiting: BinaryHeap<(i64, ObjectId)>,
+    waiting: BinaryHeap<(i64, ObjectId, Option<Parents>)>,
     known: HashSet<ObjectId>,
     shallow: HashSet<ObjectId>,
     commits: CommitReader,
@@ -411,6 +413,7 @@ impl<'repo> Resumed<'repo> {
         } else {
             Walked {
                 key,
+                tip_times: Arc::new(HashMap::with_capacity(tips.len())),
                 pieces: Vec::new(),
                 next: Vec::new(),
                 ended: tips.is_empty(),
@@ -453,35 +456,40 @@ impl<'repo> Resumed<'repo> {
                 .map(|commits| commits.iter().copied().collect())
                 .unwrap_or_default();
             let mut walk = Walk {
-                waiting: BinaryHeap::new(),
+                waiting: BinaryHeap::with_capacity(self.walked.next.len()),
                 known,
                 commits: CommitReader::new(repo),
                 shallow,
             };
             for &(time, id) in &self.walked.next {
                 // A tip's time is read as it is taken.
-                let time = if time == i64::MAX {
-                    walk.commits.commit(repo, &id)?.1
+                let (time, parents) = if time == i64::MAX {
+                    let (parents, time) = walk.commits.commit(repo, &id)?;
+                    Arc::make_mut(&mut self.walked.tip_times).insert(id, time);
+                    (time, Some(parents))
                 } else {
-                    time
+                    (time, None)
                 };
-                walk.waiting.push((time, id));
+                walk.waiting.push((time, id, parents));
             }
             self.walk = Some(walk);
         }
         let repo = self.repo;
         let walk = self.walk.as_mut().expect("walk started");
-        let Some((time, id)) = walk.waiting.pop() else {
+        let Some((time, id, parents)) = walk.waiting.pop() else {
             self.walked.ended = true;
             return Ok(None);
         };
-        let (parents, _) = walk.commits.commit(repo, &id)?;
+        let parents = match parents {
+            Some(parents) => parents,
+            None => walk.commits.commit(repo, &id)?.0,
+        };
         // Past a shallow clone's boundary the parents aren't there to walk.
         if !walk.shallow.contains(&id) {
             for parent in &parents {
                 if walk.known.insert(*parent) {
-                    let (_, at) = walk.commits.commit(repo, parent)?;
-                    walk.waiting.push((at, *parent));
+                    let (ancestors, at) = walk.commits.commit(repo, parent)?;
+                    walk.waiting.push((at, *parent, Some(ancestors)));
                 }
             }
         }
@@ -497,7 +505,7 @@ impl<'repo> Resumed<'repo> {
             return self.walked;
         }
         self.walked.next = match (&self.walk, self.walked.ended) {
-            (Some(walk), false) => walk.waiting.iter().copied().collect(),
+            (Some(walk), false) => walk.waiting.iter().map(|(time, id, _)| (*time, *id)).collect(),
             _ => Vec::new(),
         };
         self.walked.pieces.push(Arc::new(self.fresh));
@@ -668,6 +676,7 @@ fn same_files(a: &WorkingTree, b: &WorkingTree) -> bool {
 /// The part of [`History`] that comes from walking the commits.
 #[derive(Debug)]
 struct Rows {
+    tip_times: Arc<HashMap<ObjectId, i64>>,
     /// With the row of uncommitted changes on top when there are any, its counts and summary
     /// filled in afresh each time by [`fill_worktree_row`].
     rows: Arc<Vec<HistoryRow>>,
@@ -1238,6 +1247,11 @@ impl Repo {
         };
         asked.comparison_base = comparison_base.clone();
         cache.asked = asked;
+        for reference in &mut refs {
+            reference.tip_time = ObjectId::from_hex(reference.target.as_bytes())
+                .ok()
+                .and_then(|id| built.tip_times.get(&id).copied());
+        }
         Ok(History {
             head,
             comparison_base,
@@ -1468,7 +1482,11 @@ impl Repo {
             .unwrap_or_default();
         use gix::prelude::FindExt;
         let mut buf = Vec::new();
-        let mut graph_input = Vec::with_capacity(nodes.len() + usize::from(dirty));
+        let offset = usize::from(dirty);
+        let mut graph_input = Vec::with_capacity(nodes.len() + offset);
+        if dirty {
+            graph_input.push(GraphCommit::default());
+        }
         let mut details = Vec::with_capacity(nodes.len());
         for (row, node) in nodes.iter().enumerate() {
             let id = node.id.to_string();
@@ -1495,7 +1513,11 @@ impl Repo {
             };
             let row_labels = labels.get(&node.id);
             graph_input.push(GraphCommit {
-                parents: node.parents.iter().map(|p| row_of.get(p).copied()).collect(),
+                parents: node
+                    .parents
+                    .iter()
+                    .map(|p| row_of.get(p).map(|row| row + offset))
+                    .collect(),
                 trunk: on_trunk[row],
                 tip_name: row_labels.and_then(|l| tip_name(l, remotes)),
                 merged_name: (node.parents.len() > 1)
@@ -1521,7 +1543,7 @@ impl Repo {
             .as_deref()
             .and_then(|h| ObjectId::from_hex(h.as_bytes()).ok());
         let head_row = head_id.and_then(|id| row_of.get(&id).copied());
-        let lay = |input: &mut Vec<GraphCommit>, head_row: Option<usize>| {
+        let lay = |input: &mut [GraphCommit], head_row: Option<usize>| {
             if !dirty {
                 return graph::layout(input, head_row);
             }
@@ -1531,22 +1553,14 @@ impl Repo {
                 Some(_) => None,
                 None => Some(head.branch.as_deref().map_or(graph::TRUNK_COLOR, graph::color_for_name)),
             };
-            for commit in input.iter_mut() {
-                for parent in commit.parents.iter_mut().flatten() {
-                    *parent += 1;
-                }
-            }
-            input.insert(
-                0,
-                GraphCommit {
-                    parents: smallvec::smallvec![head_row.map(|r| r + 1)],
-                    side: true,
-                    color,
-                    unpushed: true,
-                    worktree: true,
-                    ..Default::default()
-                },
-            );
+            input[0] = GraphCommit {
+                parents: smallvec::smallvec![head_row.map(|r| r + 1)],
+                side: true,
+                color,
+                unpushed: true,
+                worktree: true,
+                ..Default::default()
+            };
             graph::layout(input, head_row.map(|r| r + 1))
         };
         let focus = options.focus.then(|| {
@@ -1560,10 +1574,9 @@ impl Repo {
                 .and_then(|r| ObjectId::from_hex(r.target.as_bytes()).ok())
                 .and_then(|id| row_of.get(&id).copied());
             let shown = focus_rows(&nodes, &row_of, &on_trunk, &[head_row, upstream]);
-            let (mut input, head_at) = focus_input(&graph_input, &shown, head_row);
+            let (mut input, head_at) = focus_input(&graph_input, &shown, head_row, offset);
             let laid = lay(&mut input, head_at);
             let mut graph = laid.rows;
-            let offset = usize::from(dirty);
             let rows: Vec<usize> = (0..offset).chain(shown.iter().map(|&r| r + offset)).collect();
             let runs = graph::take_runs(graph.iter_mut());
             Focus {
@@ -1574,7 +1587,8 @@ impl Repo {
             }
         });
         let mut worktree_row = None;
-        let mut graph = lay(&mut graph_input, head_row);
+        let graph = lay(&mut graph_input, head_row);
+        let mut layouts = graph.rows.into_iter();
         if dirty {
             worktree_row = Some(HistoryRow {
                 id: WORKTREE_ID.to_owned(),
@@ -1586,7 +1600,7 @@ impl Repo {
                 labels: Vec::new(),
                 unpushed: true,
                 no_branch: false,
-                graph: graph.rows.remove(0),
+                graph: layouts.next().expect("worktree row"),
                 worktree: Some(WorktreeSummary {
                     files: 0,
                     staged: 0,
@@ -1604,7 +1618,7 @@ impl Repo {
         });
         let lead_ins = graph.lead_ins;
         let mut ids = graph_input.into_iter().skip(usize::from(dirty));
-        let rows = nodes.iter().zip(details).zip(graph.rows).enumerate().map(
+        let rows = nodes.iter().zip(details).zip(layouts).enumerate().map(
             |(row, ((node, (summary, author_name, author_email, time)), graph))| {
                 let mut labels = labels.remove(&node.id).unwrap_or_default();
                 // Labels take the color of the line they sit on.
@@ -1635,6 +1649,7 @@ impl Repo {
         let trunk_tip_row = trunk_tip_row.map(|r| r + usize::from(dirty));
 
         Ok(Rows {
+            tip_times: walked.tip_times.clone(),
             rows: Arc::new(rows),
             runs: Arc::new(runs),
             lead_ins: Arc::new(lead_ins),
@@ -1670,25 +1685,31 @@ fn focus_rows(
 
 /// The commits of `shown` alone, for the layout, and the row of `head_row` among them. Parents
 /// left out are cut, not taken for commits that weren't loaded.
-fn focus_input(all: &[GraphCommit], shown: &[usize], head_row: Option<usize>) -> (Vec<GraphCommit>, Option<usize>) {
+fn focus_input(
+    all: &[GraphCommit],
+    shown: &[usize],
+    head_row: Option<usize>,
+    offset: usize,
+) -> (Vec<GraphCommit>, Option<usize>) {
     let mut index = vec![None; all.len()];
     for (i, &row) in shown.iter().enumerate() {
-        index[row] = Some(i);
+        index[row + offset] = Some(i + offset);
     }
-    let input = shown
-        .iter()
-        .map(|&row| {
-            let mut commit = all[row].clone();
-            commit.cut = commit
-                .parents
-                .iter()
-                .map(|p| p.is_some_and(|p| index[p].is_none()))
-                .collect();
-            commit.parents = commit.parents.iter().map(|p| p.and_then(|p| index[p])).collect();
-            commit
-        })
-        .collect();
-    (input, head_row.and_then(|r| index[r]))
+    let mut input = Vec::with_capacity(shown.len() + offset);
+    input.extend_from_slice(&all[..offset]);
+    for &row in shown {
+        let mut commit = all[row + offset].clone();
+        commit.cut = commit
+            .parents
+            .iter()
+            .map(|p| p.is_some_and(|p| index[p].is_none()))
+            .collect();
+        for p in &mut commit.parents {
+            *p = p.and_then(|p| index[p]);
+        }
+        input.push(commit);
+    }
+    (input, head_row.and_then(|r| index[r + offset]).map(|r| r - offset))
 }
 
 /// `rows` as pieces of `before`, the rows the caller has, and of the rows it lacks, which come
@@ -2115,6 +2136,7 @@ mod tests {
             name: name.to_owned(),
             kind,
             target: String::new(),
+            tip_time: None,
             remote: (kind == RefKind::Remote).then(|| name.split('/').next().unwrap_or_default().to_owned()),
             tracking: None,
         }

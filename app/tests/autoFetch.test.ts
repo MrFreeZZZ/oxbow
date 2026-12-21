@@ -1,3 +1,4 @@
+import { workingChange } from "../src/lib/customComparison.ts";
 import { ReadLane } from "../src/lib/reads.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -439,7 +440,7 @@ const firstPage = {
 } as History & { remote: string };
 
 function historyLoader(
-  history: (limit: number, until: string | null, key: string | null, focus: boolean, quiet: boolean) => Promise<typeof firstPage>,
+  history: (limit: number, until: string | null, key: string | null, focus: boolean, quiet: boolean, snapshot?: number, reuse?: string) => Promise<typeof firstPage>,
   reloaded = (_next: typeof firstPage) => {},
   workingSnapshot?: () => Promise<Pick<History, "snapshot" | "changes" | "changesStamp">>,
 ) {
@@ -448,6 +449,7 @@ function historyLoader(
     .replace(/^import .*;\n/gm, "").replace(/export /g, "");
   const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
   const globals = {
+    workingChange,
     Reloads,
     $state: Object.assign((value: unknown) => value, { raw: (value: unknown) => value }),
     $derived: (value: unknown) => value,
@@ -473,6 +475,30 @@ function historyLoader(
   loader.opened(firstPage);
   return { loader, session, confirm: globals.confirm, document: globals.document, get oplogLoads() { return oplogLoads; } };
 }
+
+test("only paging and watcher reads request repository reuse, including in Current Branch Only", async () => {
+  const page = Promise.withResolvers<typeof firstPage>();
+  const calls: unknown[] = [];
+  const { loader, document } = historyLoader(async (_limit, _until, _key, focus, quiet, _snapshot, reuse) => {
+    calls.push([focus, quiet, reuse]);
+    return reuse === "page" ? page.promise : firstPage;
+  });
+  loader.focusOnly = true;
+  const paging = loader.loadOlder();
+  loader.cameBack();
+  page.resolve(firstPage);
+  await paging;
+  await loader.refresh();
+  await loader.outsideChanged({ at: Date.now() + 1, git: false, files: true, window: null });
+  document.visibilityState = "hidden";
+  await loader.outsideChanged({ at: 1, git: false, files: true, window: null });
+  document.visibilityState = "visible";
+  loader.cameBack();
+  assert.deepEqual(calls, [
+    [true, false, "page"], [true, true, undefined], [true, false, undefined],
+    [true, true, "watch"], [true, true, undefined],
+  ]);
+});
 
 test("a remote refs notification keeps the status ready while refreshing History", async () => {
   const next = Promise.withResolvers<typeof firstPage>();
@@ -715,9 +741,9 @@ for (const switchDuringPage of [false, true]) {
   test(switchDuringPage ? "switching repositories drops a deferred post-Pull reload" :
     "a started Pull waits for one fresh reload and opens conflicts while the next page is still pending", async () => {
     const reads: { limit: number; full: boolean; reply: ReturnType<typeof Promise.withResolvers<typeof firstPage>> }[] = [];
-    const { loader, session } = historyLoader((limit, _until, _key, _focus, quiet) => {
+    const { loader, session } = historyLoader((limit, _until, _key, _focus, quiet, _snapshot, reuse) => {
       const reply = Promise.withResolvers<typeof firstPage>();
-      reads.push({ limit, full: quiet === false, reply });
+      reads.push({ limit, full: quiet === false && reuse !== "page", reply });
       return reply.promise;
     });
     const { sync, confirmed, confirmation, completed, switchRepo } = setup(async () => ({ retryAfterMs: null }), performance.timeOrigin, loader);
@@ -1108,4 +1134,26 @@ test("auto-fetch replaces the next interval for a timed retry and keeps it for a
   globals.activity.hasFetch = false;
   t.mock.timers.tick(60_000);
   assert.equal(calls.length, 4);
+});
+
+test("Working comparisons refresh for repeated saves even with unchanged status, staged only for index updates", async () => {
+  const { loader } = historyLoader(async () => ({ ...firstPage, unchanged: true }));
+  const stamps = () => [loader.comparisonRevision("allChanges"), loader.comparisonRevision("stagedOnly")];
+  const at = Date.now() + 100;
+  for (let i = 1; i <= 2; i++) {
+    await loader.outsideChanged({ at: at + i, git: false, files: true, window: null });
+    assert.deepEqual(stamps(), [i, 0]);
+  }
+  await loader.outsideChanged({ at: at + 3, git: true, files: false, window: null });
+  assert.deepEqual(stamps(), [3, 1]);
+  await loader.outsideChanged({ at: at + 4, git: true, files: false, refsOnly: true, window: null });
+  assert.deepEqual(stamps(), [3, 1]);
+});
+
+test("A quiet history read does not swallow an earlier disk event for a working comparison", async () => {
+  const { loader } = historyLoader(async () => ({ ...firstPage, unchanged: true }));
+  await loader.refreshQuietly();
+  const previous = loader.comparisonRevision("allChanges");
+  await loader.outsideChanged({ at: 1, git: false, files: true, window: null });
+  assert.equal(loader.comparisonRevision("allChanges"), previous + 1);
 });

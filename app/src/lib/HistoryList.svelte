@@ -15,7 +15,7 @@
   import { split, type Found } from "./search.svelte";
   import { bisectPills, bisectRange, type BisectPill } from "./bisect";
   import { GRAPH_FIRST_LANE_X, historyLabels, maxPassingColumn, segmentsAt, type HistoryLabel } from "./graph";
-  import { historyIndexAt, historyPosition, historyRowTop, historyScrollTop, type HistoryPosition } from "./backStack";
+  import { throughRow, historyIndexAt, historyPosition, historyRowTop, historyScrollTop, type HistoryPosition } from "./backStack";
   import { fileListDefaults } from "./fileListSettings";
   import { HISTORY_FILE_ROW, HISTORY_TITLE_GAP, historyTitleVisible, type HistoryFileTitle, historyFileGeometry, historyFileAt, historyFileTop, registerHistoryFiles, type HistoryFilesViewport } from "./historyFiles";
   import { fileFocusDirection, fileFocusOrigin, focusFileRow, focusHistoryFileEdge } from "./diffFileNavigation";
@@ -23,6 +23,7 @@
 
   const scope = useRepoScope();
   const rowId = $props.id();
+  const fileIcon = rowId + "-file";
   const openChangesIcon = `${rowId}-open-changes`;
   const maskId = `${rowId}-dot-mask`;
 
@@ -34,6 +35,7 @@
     onSelect,
     onToggle,
     onOpenChanges,
+    onCommit,
     onNewChangelist,
     expandedIds,
     filterTriggers,
@@ -57,6 +59,7 @@
     onSelect: (id: string) => void;
     onToggle: (id: string, select: boolean) => void;
     onOpenChanges: (id: string) => void;
+    onCommit: () => void;
     onNewChangelist: () => void;
     filterTriggers?: ReadonlyMap<string, Snippet>;
     expandedIds?: ReadonlySet<string>;
@@ -263,7 +266,8 @@
   });
   const dayLayout = $derived(historyDayLayout(rows, !!outsideMatch, found?.mode === "author", today));
   function dayInset(index: number) {
-    return dayLayout.headers.some(h => h.index <= index && index < h.end) ? HISTORY_DAY_HEIGHT : 0;
+    const header = dayLayout.headers[throughRow(dayLayout.headers, index) - 1];
+    return header && index < header.end ? HISTORY_DAY_HEIGHT : 0;
   }
   const gaps = $derived(openRows.map(({ row, index }) => ({ index, height: heights.get(row.id) ?? 0 })));
   const rowTop = (index: number) => historyRowTop(index, ROW, PAD_TOP, gaps, dayLayout.headers);
@@ -378,13 +382,15 @@
     layoutRevision++;
   }
 
+  const graphTop = $derived(Math.max(0, scrollTop - OVERSCAN * ROW));
+  const graphHeight = $derived(Math.max(0, Math.min(height + 2 * OVERSCAN * ROW, rowTop(rows.length) + PAD_TOP - graphTop)));
   const first = $derived(Math.max(0, historyIndexAt(scrollTop, ROW, PAD_TOP, gaps, dayLayout.headers) - OVERSCAN));
   const last = $derived(Math.min(rows.length, historyIndexAt(scrollTop + height, ROW, PAD_TOP, gaps, dayLayout.headers) + 1 + OVERSCAN));
   // Keep the whole day containing the first virtual row, even when its first commit is offscreen.
   const visibleDays = $derived.by(() => {
     const { headers } = dayLayout;
     const days = [];
-    for (let i = 0; i < headers.length && headers[i].index < last; i++) {
+    for (let i = Math.max(0, throughRow(headers, first) - 1); i < headers.length && headers[i].index < last; i++) {
       const next = headers[i + 1];
       const { index, key, label, height, end: limit } = headers[i];
       if (limit <= first) continue;
@@ -395,6 +401,8 @@
     return days;
   });
   const fileCounts = new SvelteMap<string, number>();
+  // Recency changes on every scroll, but only new and evicted counts affect the rows.
+  const countOrder = new Set<string>();
   const countLane = new ReadLane(() => scope.api.stopReads(["history-file-counts"]));
   const visible = $derived(rows.slice(first, last).map((row, k) => ({ row, index: first + k })));
 
@@ -405,12 +413,22 @@
     const windowRows = visible;
     // Skip transient windows during fast scrolling. Unknown counts can be retried after a fetch.
     const timer = setTimeout(() => {
+      for (const { row } of windowRows) {
+        if (countOrder.delete(row.id)) countOrder.add(row.id);
+      }
       const ids = windowRows.filter(({ row }) => !row.worktree && !fileCounts.has(row.id)).map(({ row }) => row.id);
       if (!ids.length) return;
       void countLane.run(() => scope.api.commitFileCounts(ids), counts => {
         counts.forEach((count, i) => {
-          if (count != null) fileCounts.set(ids[i], count);
+          if (count == null) return;
+          fileCounts.set(ids[i], count);
+          countOrder.add(ids[i]);
         });
+        while (countOrder.size > 2048) {
+          const oldest = countOrder.values().next().value!;
+          countOrder.delete(oldest);
+          fileCounts.delete(oldest);
+        }
       }, () => {});
     }, 60);
     return () => {
@@ -676,6 +694,7 @@
     if (rows[0]) onSelect(rows[0].id);
   }
 
+  const rowActions = ".new-list, .commit-link, .open-changes";
   function onKey(event: KeyboardEvent) {
     if (event.defaultPrevented) return;
     const target = event.target;
@@ -683,23 +702,20 @@
     if (target instanceof HTMLButtonElement) {
       if (!tab) return;
       const row = target.closest(".row");
-      if (target.matches(".new-list") && !event.shiftKey) {
-        const open = row?.querySelector<HTMLButtonElement>(".open-changes");
-        if (open) {
-          event.preventDefault();
-          keyFocus(open, true);
-        }
-      } else if (event.shiftKey && target.matches(".open-changes, .new-list")) {
+      const actions = Array.from(row?.querySelectorAll<HTMLButtonElement>(rowActions) ?? []);
+      const at = actions.indexOf(target);
+      if (at < 0) return;
+      const next = at + (event.shiftKey ? -1 : 1);
+      if (next < actions.length) {
         event.preventDefault();
-        const add = target.matches(".open-changes") && row?.querySelector<HTMLButtonElement>(".new-list");
-        if (add) keyFocus(add, true);
-        else graph?.focus({ preventScroll: true });
+        if (next < 0) graph?.focus({ preventScroll: true });
+        else keyFocus(actions[next], true);
       }
       return;
     }
     cancelRestore();
     if (tab && !event.shiftKey && focusedIndex !== undefined) {
-      const action = document.getElementById(`${rowId}-history-option-${focusedIndex}`)?.querySelector<HTMLButtonElement>(".new-list, .open-changes");
+      const action = document.getElementById(`${rowId}-history-option-${focusedIndex}`)?.querySelector<HTMLButtonElement>(rowActions);
       if (action) {
         keyFocus(action, true);
         if (document.activeElement === action) event.preventDefault();
@@ -833,7 +849,7 @@
       // The filter button only takes space from the title.
       const count = fileCounts.get(row.id);
       const timeWidth = Math.ceil(textWidth(timeText, 400, META_SIZE));
-      const countWidth = count === undefined ? 0 : Math.ceil(textWidth("0".repeat(String(count).length), 400, META_SIZE)) + 15;
+      const countWidth = count === undefined ? 0 : Math.ceil(textWidth("0".repeat(String(count).length), 700, META_SIZE)) + 17;
       room -= Math.max(timeWidth, countWidth) + 10;
     }
     if (pill && pill !== "testing") room -= pillWidth(PILL[pill], 600) + PILL_GAP;
@@ -972,9 +988,11 @@
       <div class="graph" role="tree" tabindex="0" aria-label="Commits" bind:this={graph}
         onkeydown={onKey}
         aria-activedescendant={focusedIndex !== undefined && focusedIndex >= first && focusedIndex < last ? `${rowId}-history-option-${focusedIndex}` : undefined}>
+        <LucideIcon name="file" symbolId={fileIcon} />
         <LucideIcon name="file-diff" symbolId={openChangesIcon} />
         {#each visible as { row, index } (row.id)}
-          {@const count = compact || row.worktree ? undefined : fileCounts.get(row.id)}
+          {@const count = compact || row.worktree?.unknown ? undefined : row.worktree?.files ?? fileCounts.get(row.id)}
+          {@const description = count === undefined ? undefined : count === 1 ? "1 changed file" : `${count} changed files`}
           {@const picked = row.id === pickedCommit}
           {@const expanded = isExpanded(row.id)}
           {@const pill = pills.get(row.id)}
@@ -983,7 +1001,7 @@
           <div
             class="row"
             class:compact
-            class:two-lines={!compact && !row.worktree}
+            class:two-lines={!compact}
             class:worktree={!!row.worktree}
             class:expanded-head={expanded}
             class:faded={faded(row)}
@@ -1083,7 +1101,7 @@
                 {#if row.worktree.unknown}
                   <span class="byline warn">{worktreeLine(row.worktree)}</span>
                 {:else}
-                  <span class="wt-chips" aria-label={worktreeLine(row.worktree)}>
+                  <span class="wt-chips" data-tooltip={worktreeLine(row.worktree)} aria-label={worktreeLine(row.worktree)}>
                     {#if row.worktree.conflicted}<span class="wt-chip conflicted">{row.worktree.conflicted} conflicted</span>{/if}
                     {#if row.worktree.staged}<span class="wt-chip staged">{row.worktree.staged} staged</span>{/if}
                     {#if row.worktree.unstaged > row.worktree.untracked}<span class="wt-chip unstaged">{row.worktree.unstaged - row.worktree.untracked} unstaged</span>{/if}
@@ -1109,12 +1127,6 @@
                 {/if}
               {/if}
             </span>
-            {#if count !== undefined}
-              {@const description = count === 1 ? "1 changed file" : `${count} changed files`}
-              <span class="file-count" role="img" data-tooltip={description} aria-label={description}>
-                {count}<LucideIcon name="file" size={12} />
-              </span>
-            {/if}
             {#if !row.worktree}
               {#if compact}
                 <span class="time-col compact-time">{historyRowTime(row.time)}</span>
@@ -1123,13 +1135,23 @@
               {/if}
             {/if}
             {#if expanded}{@render filterTriggers?.get(row.id)?.()}{/if}
-            <button type="button" class="open-changes bar-button" tabindex="-1"
-              aria-label="Open Changes" data-tooltip="Open Changes"
+            {#if row.worktree?.staged && !row.worktree.conflicted}
+              <button type="button" class="button small commit-link" tabindex="-1" data-tooltip="Open commit form"
+                onclick={(event) => { event.stopPropagation(); onCommit(); }}>Commit…</button>
+            {/if}
+            <button type="button" class="open-changes bar-button" class:counted={count !== undefined} tabindex="-1"
+              aria-label="Open Changes" aria-describedby={description ? `${rowId}-count-${index}` : undefined}
+              data-tooltip={description ? `Open Changes · ${description}` : "Open Changes"}
               onclick={(event) => {
                 event.stopPropagation();
                 onOpenChanges(row.id);
               }}>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              {#if count !== undefined}
+                <span hidden id={`${rowId}-count-${index}`}>{description}</span>
+                <span class="file-count" data-count={count}><span>{count}</span></span>
+                <span class="plain-file"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href={"#" + fileIcon} /></svg></span>
+              {/if}
+              <svg class="diff-symbol" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <use href={`#${openChangesIcon}`} />
               </svg>
             </button>
@@ -1215,10 +1237,11 @@
           {/if}
         {/each}
       {:else}
-      <svg class="lines" class:faded={!!found} width="100%" height={rowTop(rows.length) + PAD_TOP} aria-hidden="true">
+      <svg class="lines" class:faded={!!found} width="100%" height={graphHeight} style:top={graphTop + "px"} aria-hidden="true">
+        <g transform={"translate(0 " + -graphTop + ")"}>
         <defs>
-          <mask id={maskId} maskUnits="userSpaceOnUse">
-            <rect width="100%" height="100%" fill="white" />
+          <mask id={maskId} maskUnits="userSpaceOnUse" y={graphTop} height={graphHeight}>
+            <rect y={graphTop} width="100%" height={graphHeight} fill="white" />
             {#each visible as { row, index } (row.id)}
               {@const d = dotSpec(row, index)}
               {#if d.maskR > 0}
@@ -1322,6 +1345,7 @@
             </g>
           {/if}
         {/each}
+        </g>
       </svg>
       {/if}
 
@@ -1703,11 +1727,13 @@
   }
   .row.worktree:not(.picked):not(.expanded-head) {
     background: color-mix(in srgb, var(--text) 2.5%, transparent);
-    border: 1px dashed color-mix(in srgb, var(--lane-0) 28%, transparent);
+    /* A border would shift Commit and Open Changes when the row becomes selected. */
+    outline: 1px dashed color-mix(in srgb, var(--lane-0) 28%, transparent);
+    outline-offset: -1px;
   }
   .row.worktree:hover:not(.picked):not(.expanded-head) {
     background: color-mix(in srgb, var(--lane-0) 6%, transparent);
-    border-color: color-mix(in srgb, var(--lane-0) 40%, transparent);
+    outline-color: color-mix(in srgb, var(--lane-0) 40%, transparent);
   }
   /* Only the message and labels give way to actions. Keep the last column fixed. */
   .row.two-lines {
@@ -1720,7 +1746,12 @@
   }
   .two-lines .top-line { grid-area: 1 / 1; margin-right: 5px; }
   .two-lines .meta { grid-area: 2 / 1 / 3 / 4; margin-right: 5px; }
-  .file-count { grid-area: 1 / 4; justify-self: end; }
+  .two-lines.worktree {
+    grid-template-rows: 24px 17px;
+    row-gap: 0;
+  }
+  .two-lines.worktree .meta { grid-column: 1 / -1; margin-right: 0; }
+  .two-lines.worktree .commit-link { grid-area: 1 / 2; margin-right: 10px; }
   .meta-time { grid-area: 2 / 4; justify-self: end; }
   .two-lines :global(.show-file-filter),
   .two-lines .open-changes {
@@ -1732,14 +1763,39 @@
     width: 22px;
     margin-right: 0;
   }
-  .two-lines .open-changes { grid-column: 2; }
-  .two-lines :global(.show-file-filter) { margin-left: 4px; }
-  .two-lines:not(:hover, :focus-within) .open-changes {
-    width: 0;
-    padding: 0;
-    border: 0;
-    margin: 0;
-    overflow: hidden;
+  .two-lines :global(.show-file-filter) { margin: 0 5px 0 4px; }
+  .two-lines .open-changes { grid-column: 4; margin-right: -5px; }
+  .two-lines .open-changes.counted {
+    opacity: 1;
+    pointer-events: auto;
+    cursor: pointer;
+    display: inline-grid;
+    grid-template-columns: auto 12px;
+    column-gap: 5px;
+    padding: 0 5px;
+    margin-left: -5px;
+    width: auto;
+    color: color-mix(in srgb, var(--text2) 78%, transparent);
+  }
+  .counted .plain-file, .counted .diff-symbol {
+    grid-area: 1 / 2;
+    display: flex;
+    place-self: center;
+  }
+  .counted .diff-symbol { opacity: 0; }
+  .two-lines:is(:hover, :focus-within) .plain-file { opacity: 0; }
+  .two-lines:is(:hover, :focus-within) .diff-symbol { opacity: 1; }
+  .two-lines:is(:hover, :focus-within) .open-changes.counted,
+  .two-lines:is(:hover, :focus-within) .file-count {
+    color: var(--accent-text);
+    font-weight: 700;
+  }
+  .file-count { display: inline-grid; justify-items: end; }
+  .file-count span, .file-count::before { grid-area: 1 / 1; }
+  .file-count::before {
+    content: attr(data-count);
+    visibility: hidden;
+    font-weight: 700;
   }
   .two-lines:focus-within .open-changes {
     opacity: 1;
@@ -1768,6 +1824,42 @@
     top: 50%;
     transform: translateY(-50%);
     transition: opacity 110ms ease;
+  }
+  .row.worktree.compact:has(.commit-link) { padding-right: 106px; gap: 4px; }
+  .row.worktree.compact:has(.commit-link):has(:global(.show-file-filter)) { padding-right: 132px; }
+  .row.worktree.compact:has(.commit-link) :global(.show-file-filter) { right: 106px; }
+  .row.worktree.compact:has(.commit-link) .top-line { gap: 1px; }
+  .row.worktree.compact:has(.commit-link) .meta { max-width: 55%; }
+  .row.worktree.compact:has(.commit-link) .wt-chips { flex-wrap: wrap; max-height: 17px; }
+  .row .button.small.commit-link {
+    height: 24px;
+    padding: 0 6px;
+  }
+  .row.compact .commit-link {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    right: 37px;
+  }
+  .row .bar-button.open-changes:not(.counted),
+  .row .bar-button.open-changes:hover:not(:disabled) {
+    color: var(--accent-text);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .file-count { transition: color 90ms ease-out; }
+    .plain-file, .counted .diff-symbol {
+      transition: opacity 90ms ease-out;
+    }
+    .row:hover .open-changes .diff-symbol,
+    .row .open-changes:focus .diff-symbol,
+    .two-lines:focus-within .open-changes .diff-symbol {
+      animation: reveal-changes 160ms ease-out;
+    }
+  }
+  @keyframes reveal-changes {
+    0% { transform: scale(0.82); }
+    62% { transform: scale(1.12); }
+    100% { transform: scale(1); }
   }
   .row.picked {
     background: var(--flash);
@@ -2034,11 +2126,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .file-count {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-  }
   .file-count, .time-col {
     flex-shrink: 0;
     font-size: var(--text-small);
@@ -2135,7 +2222,7 @@
     left: 0;
     top: 0;
     pointer-events: none;
-    overflow: visible;
+    overflow: hidden;
     z-index: 3;
   }
 </style>

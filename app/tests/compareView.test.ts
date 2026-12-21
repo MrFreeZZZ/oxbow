@@ -1,10 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compareFiles, compareGroups, compareOrigin, compareSections, lineTotals, originalChange } from "../src/lib/compareView.ts";
+import { comparisonPages, workingSnapshotChanged, workingFileOrigin, compareFiles, compareGroups, compareOrigin, compareSections, lineTotals, originalChange } from "../src/lib/compareView.ts";
 import type { Comparison, FileChange, FileDiff } from "../src/lib/types.ts";
 
 const file = (path: string, status: FileChange["status"], oldPath: string | null = null): FileChange =>
   ({ path, oldPath, status, additions: 2, deletions: 1, binary: false });
+
+test("A paused comparison signals actual tree, base and conflict changes, not repeated notifications", () => {
+  const shown = { baseId: "main-1", targetId: "tree-1" };
+  assert.equal(workingSnapshotChanged(shown, [], { ...shown }, []), false);
+  assert.equal(workingSnapshotChanged(shown, [], { ...shown, targetId: "tree-2" }, []), true);
+  assert.equal(workingSnapshotChanged(shown, [], { ...shown, baseId: "main-2" }, []), true);
+  assert.equal(workingSnapshotChanged(shown, ["a"], shown, ["a"]), false);
+  assert.equal(workingSnapshotChanged(shown, ["a"], shown, ["b"]), true);
+  assert.equal(workingSnapshotChanged(shown, ["a"], shown, []), true);
+});
 
 test("Compare keeps Git offsets, groups visible paths and can find a rename by its earlier path", () => {
   const files = [file("new", "added"), file("edit", "modified"), file("renamed", "renamed", "old"), file("edit2", "modified")];
@@ -84,4 +94,32 @@ test("late working copy replies cannot read a closed panel's file or replace a n
   reads[2].reject("closed");
   await Promise.resolve();
   assert.deepEqual(panel.state(), { result: "new", error: null });
+});
+
+test("Working file history follows the base path and never opens a tree as a commit", () => {
+  assert.deepEqual(workingFileOrigin(file("after", "renamed", "before"), "0123456"), { path: "before", commit: "0123456" });
+  assert.equal(workingFileOrigin(file("new", "added"), "0123456"), null);
+  assert.deepEqual(workingFileOrigin(file("gone", "deleted"), "0123456"), { path: "gone", commit: "0123456" });
+});
+
+test("comparison pages keep rendered diffs, then evict the least recently visited ranges", () => {
+  const cache = new Map<string, FileDiff>();
+  const pages = comparisonPages(cache);
+  const items = Array.from({ length: 11 }, (_, i) => file(String(i), "added"));
+  const diff = (i: number) => ({ file: items[i] }) as FileDiff;
+  pages.add([diff(0), diff(1)], items);
+  const replacement = diff(1);
+  pages.add([replacement, diff(2)], items);
+  for (let i = 3; i < items.length; i++) pages.add([diff(i)], items);
+  assert.equal(cache.size, 11);
+  pages.trim([items[2]]);
+  assert.equal(cache.size, 9);
+  assert.equal(cache.get("1"), replacement);
+  assert.equal(cache.has("0"), false);
+  assert.equal(cache.has("3"), false);
+  pages.add([diff(3)], [items[3]]);
+  assert.equal(cache.has("4"), false);
+  assert.equal(cache.get("1"), replacement);
+  pages.clear();
+  assert.equal(cache.size, 0);
 });

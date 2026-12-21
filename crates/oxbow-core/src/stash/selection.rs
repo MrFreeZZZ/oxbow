@@ -113,7 +113,7 @@ impl Repo {
         let scratch = |args: &[&str]| {
             store
                 .command(GitCommand::new(args.iter().copied()))
-                .env("GIT_INDEX_FILE", index.to_string_lossy())
+                .env_path("GIT_INDEX_FILE", &index)
         };
         self.run_with_input(&scratch(args), Some(input.as_bytes()))?;
         Ok(self.run(&scratch(&["write-tree"]))?.stdout.trim().to_owned())
@@ -179,7 +179,7 @@ impl Repo {
         let saved = self.saved_tree(&store, &selection.saved)?;
         let now = self.selected_tree(&store, &["update-index", "--add", "--remove", "-z", "--stdin"], &input)?;
         let command = GitCommand::new(["diff", &saved, &now]).display();
-        self.stash_comparison(saved, now, command, store)
+        self.snapshot_comparison(saved, now, command, store)
     }
 
     /// Never replace a folder (possibly full of other files) or traverse a

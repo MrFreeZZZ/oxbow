@@ -116,10 +116,10 @@ export const repoFilesSection: Section = {
   groups: () => [
     {
       title: "Git",
-      rows: (["gitignore", "gitattributes", "mailmap", "blameIgnoreRevs", "lfsconfig", "gitmodules"] as RepoFileKind[]).map(fileRow),
+      rows: (["gitignore", "gitattributes", "gitmodules", "lfsconfig", "mailmap", "blameIgnoreRevs"] as RepoFileKind[]).map(fileRow),
     },
     {
-      title: repoFiles.list?.gitlab ? "GitLab and editors" : "GitHub and editors",
+      title: repoFiles.list?.gitlab ? "GitLab and Editors" : "GitHub and Editors",
       rows: (["codeowners", "editorconfig"] as RepoFileKind[]).map(fileRow),
     },
   ],

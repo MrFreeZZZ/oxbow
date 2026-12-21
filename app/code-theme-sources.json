@@ -4,7 +4,7 @@
     "look": "light",
     "label": "Light 2026",
     "repository": "https://github.com/microsoft/vscode",
-    "commit": "c1c08d4bc39acf595a956a93846b9cd257d466af",
+    "commit": "5333c1dd678257d8b3d71cbd683e0923ad2d3d0d",
     "themePath": "extensions/theme-defaults/themes/2026-light.json",
     "licensePath": "LICENSE.txt",
     "sourcePaths": [
@@ -25,7 +25,7 @@
     "look": "dark",
     "label": "Dark 2026",
     "repository": "https://github.com/microsoft/vscode",
-    "commit": "c1c08d4bc39acf595a956a93846b9cd257d466af",
+    "commit": "5333c1dd678257d8b3d71cbd683e0923ad2d3d0d",
     "themePath": "extensions/theme-defaults/themes/2026-dark.json",
     "licensePath": "LICENSE.txt",
     "sourcePaths": [
@@ -48,7 +48,7 @@
     "look": "light",
     "label": "GitHub Light Default",
     "repository": "https://github.com/primer/github-vscode-theme",
-    "commit": "3f0b0bfc9bd5cf28e011a84373bb861ec0e0c3d4",
+    "commit": "62134a7423a0931648708f7062412128fd9fc097",
     "themePath": "src/theme.js",
     "licensePath": "LICENSE",
     "dependencies": [
@@ -65,10 +65,10 @@
       },
       {
         "package": "chroma-js",
-        "version": "2.6.0",
-        "commit": "ba0c0d7281ac81a4fa2eb61f92b349193c2b01f6",
+        "version": "3.3.0",
+        "commit": "c6f893a6e3bb83b3b03d397ceffd326cf818cd02",
         "paths": [
-          "index.js"
+          "dist/chroma.cjs"
         ],
         "licensePath": "LICENSE",
         "use": "Build-time color conversion"
@@ -77,6 +77,8 @@
     "sourcePaths": [
       "src/index.js",
       "src/colors.js",
+      "src/theme-ui.js",
+      "src/theme-syntax.js",
       "package.json",
       "package-lock.json"
     ],
@@ -98,7 +100,7 @@
     "look": "dark",
     "label": "GitHub Dark Default",
     "repository": "https://github.com/primer/github-vscode-theme",
-    "commit": "3f0b0bfc9bd5cf28e011a84373bb861ec0e0c3d4",
+    "commit": "62134a7423a0931648708f7062412128fd9fc097",
     "themePath": "src/theme.js",
     "licensePath": "LICENSE",
     "dependencies": [
@@ -115,10 +117,10 @@
       },
       {
         "package": "chroma-js",
-        "version": "2.6.0",
-        "commit": "ba0c0d7281ac81a4fa2eb61f92b349193c2b01f6",
+        "version": "3.3.0",
+        "commit": "c6f893a6e3bb83b3b03d397ceffd326cf818cd02",
         "paths": [
-          "index.js"
+          "dist/chroma.cjs"
         ],
         "licensePath": "LICENSE",
         "use": "Build-time color conversion"
@@ -127,6 +129,8 @@
     "sourcePaths": [
       "src/index.js",
       "src/colors.js",
+      "src/theme-ui.js",
+      "src/theme-syntax.js",
       "package.json",
       "package-lock.json"
     ],
@@ -459,7 +463,7 @@
     "look": "light",
     "label": "Quiet Light",
     "repository": "https://github.com/microsoft/vscode",
-    "commit": "c1c08d4bc39acf595a956a93846b9cd257d466af",
+    "commit": "5333c1dd678257d8b3d71cbd683e0923ad2d3d0d",
     "themePath": "extensions/theme-quietlight/themes/quietlight-color-theme.json",
     "licensePath": "LICENSE.txt",
     "diffColors": {

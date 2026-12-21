@@ -1,7 +1,7 @@
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { diffWasmForBuild } from "./src/lib/diffSyntaxEngine.ts";
-import { materialIconSources } from "./src/lib/historyIcons.ts";
+import { materialIconSources, materialThemeForBuild } from "./src/lib/historyIcons.ts";
 
 const iconAssetsId = "virtual:history-icon-assets";
 
@@ -31,6 +31,9 @@ export default defineConfig(({ mode }) => ({
       if (id === iconAssetsId) return "\0" + id;
     },
     load(id) {
+      if (id.split("?", 1)[0].endsWith("/material-icon-theme/dist/material-icons.json")) {
+        return JSON.stringify(materialThemeForBuild());
+      }
       if (id !== "\0" + iconAssetsId) return;
       const sources = materialIconSources();
       const imports = sources.map((source, i) =>

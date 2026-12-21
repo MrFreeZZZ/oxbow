@@ -29,7 +29,7 @@ export function wordRuns(pieces: Piece[]) {
   return runs;
 }
 
-export function paintWithSyntax(text: string, words: WordPart[] | null, ranges: readonly CodeRange[], find: string | null, matchCase: boolean): Piece[] {
+export function paintWithSyntax(text: string, words: WordPart[] | null | undefined, ranges: readonly CodeRange[], find: string | null, matchCase: boolean): Piece[] {
   if (!ranges.length && !words && !find) return [{ text, role: null, style: undefined, changed: false }];
 
   const pieces: Piece[] = [];

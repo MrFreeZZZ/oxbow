@@ -12,7 +12,7 @@
   import type { History, HistoryRow, RefInfo, RepoSummary } from "./types";
   import type { ForgeKind } from "./forge";
   import { lane, NO_BRANCH_COLOR, shortTime, tint } from "./format";
-  import { sharedLeads } from "./refNames";
+  import { refNamePart, sharedLeads } from "./refNames";
   import { branchAccessibleName, branchTracking } from "./branchAccessibility";
   import BranchTrackingCounts from "./BranchTrackingCounts.svelte";
   import type { Request } from "./confirm.svelte";
@@ -799,8 +799,13 @@
 
 <!-- A branch's name: a start it shares with others in the list gives way first, so what tells
      it apart stays in sight; the whole name is in the row's tooltip. -->
+{#snippet namePart(name: string, start: number, end: number, lead: boolean)}
+  {@const { prefix, text } = refNamePart(name, start, end)}
+  <span class:lead class:rest={!lead} class:prefix={!text}>{#if prefix}<span class="prefix">{prefix}</span>{/if}{text}</span>
+{/snippet}
+
 {#snippet refName(name: string, lead: number, bold = false)}
-  <span class="grow ref-name" class:bold>{#if lead}<span class="lead">{name.slice(0, lead)}</span>{/if}<span class="rest">{name.slice(lead)}</span></span>
+  <span class="grow ref-name" class:bold>{#if lead}{@render namePart(name, 0, lead, true)}{/if}{@render namePart(name, lead, name.length, false)}</span>
 {/snippet}
 
 {#snippet more(key: string, items: { ref: RefInfo }[])}
@@ -1347,6 +1352,8 @@
     margin-right: 1px;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .prefix {
     color: var(--text2);
   }
   .rest {

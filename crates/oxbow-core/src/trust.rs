@@ -190,28 +190,65 @@ fn scan_one(repo: &crate::Repo) -> Result<Vec<TrustFinding>> {
     Ok(found)
 }
 
+/// Disable hooks and external filters and return the disabled filter keys.
+pub(crate) fn passive_git(dir: &Path) -> Result<(GitCommand, Vec<String>)> {
+    let mut command = GitCommand::new(["-c", "core.fsmonitor=false"]).env("GIT_NO_LAZY_FETCH", "1");
+    command
+        .passive_config
+        .push(("core.hooksPath".into(), no_hooks_folder()?.into_os_string()));
+    let entries = scoped_entries(dir)?;
+    // Only the settings appended by apply() are artificial. Git also reports
+    // inherited resets in the command scope, before these overrides.
+    let restricted = restriction_for(dir);
+    let injected = restricted.as_ref().and_then(|r| {
+        let start = entries.windows(r.config.len()).rposition(|window| {
+            window.iter().zip(&r.config).all(|((scope, entry), (key, value))| {
+                scope == "command" && entry.key.eq_ignore_ascii_case(key) && entry.value == *value
+            })
+        })?;
+        Some(start..start + r.config.len())
+    });
+    let mut settings = std::collections::BTreeMap::new();
+    for (i, (scope, entry)) in entries.into_iter().enumerate() {
+        let Some((driver, var)) = entry.key.rsplit_once('.') else {
+            continue;
+        };
+        if !driver.starts_with("filter.") || !matches!(var, "clean" | "smudge" | "process" | "required") {
+            continue;
+        }
+        // Never pass a lossy name back to git: it would disable a different driver.
+        if driver.contains(char::REPLACEMENT_CHARACTER) {
+            return Err(Error::Git("Cannot safely disable a non-UTF-8 Git filter.".into()));
+        }
+        settings.insert(format!("{driver}.required"), false);
+        if var != "required" {
+            // A restriction hides the actual filter from git, but it still affects
+            // whether the unfiltered working content is safe to compare.
+            let enabled = !entry.value.is_empty();
+            if injected.as_ref().is_some_and(|range| range.contains(&i)) {
+                settings.entry(entry.key).or_insert(false);
+            } else if enabled || restricted.is_none() || scope != "command" || injected.is_some() {
+                settings.insert(entry.key, enabled);
+            }
+        }
+    }
+    let mut filters = Vec::new();
+    for (key, enabled) in settings {
+        if enabled {
+            filters.push(key.clone());
+        }
+        // Git splits -c at the first '=' even when it belongs to a driver name.
+        let value = if key.ends_with(".required") { "false" } else { "" };
+        command.passive_config.push((key, value.into()));
+    }
+    Ok((command, filters))
+}
+
 /// A status for a multi-repository overview runs no helpers, even in trusted repositories.
 /// Per-command overrides never change the restrictions of an already open window.
 pub(crate) fn passive_status(dir: &Path) -> Result<(GitCommand, bool)> {
-    let all = entries(dir, &["system", "global", "local", "worktree", "command"])?;
-    let mut args = vec![
-        "-c".to_owned(),
-        "core.fsmonitor=false".to_owned(),
-        "-c".to_owned(),
-        format!("core.hooksPath={}", no_hooks_folder()?.display()),
-    ];
-    let mut filters = false;
-    for entry in all
-        .iter()
-        .filter(|e| kind_of(&e.key, &e.value) == Some(TrustKind::Filter))
-    {
-        filters = true;
-        args.extend(["-c".to_owned(), format!("{}=", entry.key)]);
-        if let Some((driver, _)) = entry.key.rsplit_once('.') {
-            args.extend(["-c".to_owned(), format!("{driver}.required=false")]);
-        }
-    }
-    args.extend(
+    let (mut command, filters) = passive_git(dir)?;
+    command.args.extend(
         [
             "--no-optional-locks",
             "status",
@@ -224,7 +261,7 @@ pub(crate) fn passive_status(dir: &Path) -> Result<(GitCommand, bool)> {
         ]
         .map(str::to_owned),
     );
-    Ok((GitCommand::new(args).env("GIT_NO_LAZY_FETCH", "1"), filters))
+    Ok((command, !filters.is_empty()))
 }
 
 /// What a setting makes git run, if anything.
@@ -473,21 +510,27 @@ fn restriction_for(dir: &Path) -> Option<Arc<Restriction>> {
     find(dir).or_else(|| find(&real(dir)))
 }
 
+/// Preserve both inherited and per-command options, including Restricted settings.
+pub(crate) fn append_config(git: &mut Command, config: &[(String, impl AsRef<std::ffi::OsStr>)]) {
+    let count = git
+        .get_envs()
+        .find(|(k, _)| *k == "GIT_CONFIG_COUNT")
+        .map(|(_, v)| v.map(ToOwned::to_owned))
+        .unwrap_or_else(|| std::env::var_os("GIT_CONFIG_COUNT"));
+    let start: usize = count.as_deref().and_then(|n| n.to_str()?.parse().ok()).unwrap_or(0);
+    for (i, (key, value)) in config.iter().enumerate() {
+        git.env(format!("GIT_CONFIG_KEY_{}", start + i), key)
+            .env(format!("GIT_CONFIG_VALUE_{}", start + i), value);
+    }
+    git.env("GIT_CONFIG_COUNT", (start + config.len()).to_string());
+}
+
 /// Give `git`, about to run in `dir`, the settings of its repository's restriction.
 pub(crate) fn apply(git: &mut Command, dir: &Path) {
     let Some(restriction) = restriction_for(dir) else {
         return;
     };
-    // Settings the user's environment already gives come first.
-    let start: usize = std::env::var("GIT_CONFIG_COUNT")
-        .ok()
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(0);
-    for (i, (key, value)) in restriction.config.iter().enumerate() {
-        git.env(format!("GIT_CONFIG_KEY_{}", start + i), key)
-            .env(format!("GIT_CONFIG_VALUE_{}", start + i), value);
-    }
-    git.env("GIT_CONFIG_COUNT", (start + restriction.config.len()).to_string());
+    append_config(git, &restriction.config);
     // `core.gitProxy` takes the first value it finds, the repository's; this comes before all.
     if std::env::var_os("GIT_PROXY_COMMAND").is_none() {
         git.env("GIT_PROXY_COMMAND", "");
@@ -628,6 +671,22 @@ fn linked_worktrees(dir: &Path) -> Result<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_overrides_append_to_the_commands_existing_settings() {
+        let mut git = Command::new("git");
+        git.env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "test.existing")
+            .env("GIT_CONFIG_VALUE_0", "keep");
+        append_config(&mut git, &[("core.fsmonitor".into(), "false")]);
+        append_config(&mut git, &[("filter.a=b.clean".into(), "")]);
+        let env = |name: &str| git.get_envs().find(|(k, _)| *k == name).unwrap().1.unwrap();
+        assert_eq!(env("GIT_CONFIG_COUNT"), "3");
+        assert_eq!(env("GIT_CONFIG_VALUE_0"), "keep");
+        assert_eq!(env("GIT_CONFIG_KEY_1"), "core.fsmonitor");
+        assert_eq!(env("GIT_CONFIG_KEY_2"), "filter.a=b.clean");
+        assert_eq!(env("GIT_CONFIG_VALUE_2"), "");
+    }
 
     #[test]
     fn cancelled_git_queries_do_not_count_as_empty_results() {

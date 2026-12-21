@@ -27,16 +27,34 @@ export function materialFileIcon(path: string, light: boolean): string {
 
 export function materialFolderIcon(path: string, open: boolean, light: boolean): string {
   const { name, qualified } = pathNames(path);
-  const base = open ? theme.folderNamesExpanded : theme.folderNames;
-  const overrides = light ? (open ? theme.light.folderNamesExpanded : theme.light.folderNames) : undefined;
-  return match(base, overrides, qualified) ?? match(base, overrides, name)
-    ?? (open ? theme.folderExpanded : theme.folder);
+  function lookup(key: string) {
+    if (!open) return match(theme.folderNames, light ? theme.light.folderNames : undefined, key);
+    const expanded = match(theme.folderNamesExpanded, light ? theme.light.folderNamesExpanded : undefined, key);
+    if (expanded) return expanded;
+    const closed = match(theme.folderNames, undefined, key);
+    return closed && closed + "-open";
+  }
+  return lookup(qualified) ?? lookup(name) ?? (open ? theme.folderExpanded : theme.folder);
 }
 
 const definitions: Record<string, { iconPath: string }> = theme.iconDefinitions;
 
 export function materialIconSource(icon: string): string {
-  return definitions[icon].iconPath.replace("./../icons/", "");
+  return definitions[icon]?.iconPath.replace("./../icons/", "") ?? icon + ".svg";
+}
+
+/** Vite keeps only exceptions to the default SVG path and expanded folder naming rules. */
+export function materialThemeForBuild() {
+  const { file, folder, folderExpanded, fileNames, fileExtensions, folderNames, light } = theme;
+  const expanded: Associations = theme.folderNamesExpanded;
+  const closed: Associations = folderNames;
+  const folderNamesExpanded = Object.fromEntries(Object.entries(expanded)
+    .filter(([name, icon]) => icon !== closed[name] + "-open"));
+  const iconDefinitions = Object.fromEntries(Object.entries(definitions)
+    .filter(([icon, value]) => value.iconPath !== "./../icons/" + icon + ".svg"));
+  return { file, folder, folderExpanded, fileNames, fileExtensions, folderNames, folderNamesExpanded, iconDefinitions,
+    light: { fileNames: light.fileNames, fileExtensions: light.fileExtensions,
+      folderNames: light.folderNames, folderNamesExpanded: light.folderNamesExpanded } };
 }
 
 /** Ship the path associations Oxbow uses in either theme. */

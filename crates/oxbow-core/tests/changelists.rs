@@ -709,6 +709,89 @@ fn an_empty_or_deleted_list_is_not_committed() {
     assert!(err.to_string().contains("gone"), "{err}");
 }
 
+fn split_login(check: &str) -> (Fixture, Repo, String) {
+    let (mut fx, repo) = setup();
+    fx.git(&["config", "oxbow.check", check]);
+    fx.write("c.txt", "outside  \n");
+    fx.git(&["add", "c.txt"]);
+    fx.write("a.txt", &both_changed().replace("for logging", "for logging  "));
+    let keys = run_keys(&repo, "a.txt");
+    let id = create(&repo, "Login", &["a.txt"]);
+    edit(
+        &repo,
+        ChangelistEdit::Create {
+            name: "Logging".into(),
+            moving: Some(Moving::Runs {
+                path: "a.txt".into(),
+                keys: vec![keys[1].clone()],
+            }),
+        },
+    );
+    (fx, repo, id)
+}
+
+#[test]
+fn custom_checks_read_only_the_changelist_index() {
+    let (mut fx, repo, id) = split_login("git diff --cached --check");
+    repo.perform(&commit_list(&id, "Login")).unwrap();
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "c.txt");
+    assert!(fx.git(&["show", "HEAD:a.txt"]).contains("for login"));
+    assert!(!fx.git(&["show", "HEAD:a.txt"]).contains("for logging"));
+}
+
+#[test]
+fn a_formatter_cannot_pull_another_lists_lines_into_the_commit() {
+    let copy = if cfg!(windows) { "copy /Y" } else { "cp" };
+    let (mut fx, repo, id) = split_login(&format!("{copy} formatted.txt a.txt && git add a.txt"));
+    fx.write("formatted.txt", &both_changed());
+    let head = fx.git(&["rev-parse", "HEAD"]);
+    let err = repo.perform(&commit_list(&id, "Login")).unwrap_err();
+    assert!(matches!(err, oxbow_core::error::Error::Changed(_)), "{err}");
+    assert!(repo.operation_log().unwrap().is_empty());
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "c.txt");
+    assert_eq!(paths_of(&read(&repo), &id), ["a.txt"]);
+}
+
+#[test]
+fn a_check_cannot_replace_the_contents_of_a_whole_file() {
+    let (mut fx, repo) = setup();
+    fx.git(&["config", "oxbow.check", "echo changed > b.txt"]);
+    fx.write("b.txt", "reviewed\n");
+    let id = create(&repo, "Login", &["b.txt"]);
+    let err = repo.perform(&commit_list(&id, "Login")).unwrap_err();
+    assert!(matches!(err, oxbow_core::error::Error::Changed(_)), "{err}");
+    assert!(repo.operation_log().unwrap().is_empty());
+    assert_eq!(fx.git(&["show", "HEAD:b.txt"]), "b");
+    assert_eq!(paths_of(&read(&repo), &id), ["b.txt"]);
+}
+
+#[test]
+fn a_check_rejects_bad_lines_in_the_list_even_when_nothing_is_staged() {
+    let (mut fx, repo) = setup();
+    fx.git(&["config", "oxbow.check", "git diff --cached --check"]);
+    fx.write("b.txt", "bad  \n");
+    let id = create(&repo, "Login", &["b.txt"]);
+    let head = fx.git(&["rev-parse", "HEAD"]);
+    let mut action = commit_list(&id, "Login");
+    if let Action::Commit { allow_secrets, .. } = &mut action {
+        *allow_secrets = true;
+    }
+    let err = repo.perform(&action).unwrap_err();
+    assert!(
+        matches!(err, oxbow_core::error::Error::Check(ref check) if check.output.contains("b.txt")),
+        "{err}"
+    );
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "");
+    assert_eq!(paths_of(&read(&repo), &id), ["b.txt"]);
+    if let Action::Commit { skip_checks, .. } = &mut action {
+        *skip_checks = true;
+    }
+    repo.perform(&action).unwrap();
+    assert_ne!(fx.git(&["rev-parse", "HEAD"]), head);
+}
+
 #[test]
 fn the_secrets_check_reads_the_list_not_the_staged_files() {
     let (mut fx, repo) = setup();
@@ -726,7 +809,7 @@ fn the_secrets_check_reads_the_list_not_the_staged_files() {
     let err = repo.perform(&commit_list(&id, "Keys")).unwrap_err();
     assert!(matches!(err, oxbow_core::error::Error::Secrets(_)), "{err}");
     assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
-    assert!(!fx.path().join(".git/oxbow/changelist-check-index").exists());
+    assert!(!fx.path().join(".git/oxbow/changelist-index").exists());
     assert_eq!(read(&repo).lists.iter().filter(|l| l.id == id).count(), 1);
 }
 
@@ -941,4 +1024,61 @@ fn discarding_a_mixed_list_warns_about_large_untracked_files() {
             .unwrap()
             .contains("top edit")
     );
+}
+
+#[test]
+fn a_restricted_list_commit_skips_custom_checks() {
+    let (mut fx, repo) = setup();
+    fx.write("b.txt", "changed\n");
+    let id = create(&repo, "Login", &["b.txt"]);
+    fx.git(&["config", "oxbow.check", "echo unsafe > marker"]);
+    let findings = oxbow_core::trust::scan(fx.path()).unwrap();
+    oxbow_core::trust::restrict(fx.path(), &findings).unwrap();
+    let result = repo.perform(&commit_list(&id, "Restricted"));
+    oxbow_core::trust::lift(fx.path());
+    result.unwrap();
+    assert!(!fx.path().join("marker").exists());
+    assert_eq!(fx.git(&["show", "HEAD:b.txt"]), "changed");
+}
+
+#[test]
+fn checks_see_the_first_changelist_on_an_unborn_branch() {
+    let mut fx = Fixture::new();
+    let repo = Repo::open(fx.path()).unwrap();
+    fx.write("file", "first\n");
+    let id = create(&repo, "First", &["file"]);
+    fx.git(&["config", "oxbow.check", "git show :file > checked"]);
+    repo.perform(&commit_list(&id, "Initial")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(fx.path().join("checked")).unwrap().trim(),
+        "first"
+    );
+    assert_eq!(fx.git(&["show", "HEAD:file"]), "first");
+}
+
+#[test]
+fn stopping_a_changelist_check_leaves_no_objects_or_log() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let (mut fx, repo) = setup();
+    fx.write("b.txt", "a unique value for a cancelled check\n");
+    let id = create(&repo, "Login", &["b.txt"]);
+    let oid = fx.git(&["hash-object", "b.txt"]);
+    let object = fx.path().join(".git/objects").join(&oid[..2]).join(&oid[2..]);
+    fx.git(&["config", "oxbow.check", "git diff --cached --check"]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let result = repo.perform_with(
+        &commit_list(&id, "Stop"),
+        &mut |event| {
+            if matches!(event, oxbow_core::ActionEvent::Command { .. }) {
+                stop.store(true, Ordering::Relaxed);
+            }
+        },
+        &stop,
+    );
+    assert!(matches!(result, Err(oxbow_core::Error::Cancelled)), "{result:?}");
+    assert!(!object.exists());
+    assert!(repo.operation_log().unwrap().is_empty());
 }

@@ -1,4 +1,4 @@
-import { dropsPushed, isProtected, lockedCommit, matches, matching, parseProtected, protectedHead, protectedProblem, protectedValue, type Protecting } from "../src/lib/protect.ts";
+import { amendPublished, dropsPushed, isProtected, lockedCommit, matches, matching, parseProtected, protectedHead, protectedProblem, protectedValue, type Protecting } from "../src/lib/protect.ts";
 import type { HistoryRow } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -35,6 +35,19 @@ test("the setting is names separated by spaces or commas, each once", () => {
   assert.deepEqual(parseProtected(""), []);
   assert.equal(protectedValue(["main", "release/*"]), "main release/*");
   assert.equal(protectedValue([]), "");
+});
+
+test("Amend keeps a known remote tip and distinguishes pending history from a local commit", () => {
+  const h = history("feature");
+  const [local, , published, ancestor] = h.rows;
+  const remote = { name: "origin/feature", kind: "remote" as const, target: published.id, remote: "origin", tracking: null };
+  const pending = { ...h, refs: [remote], unpushedPending: true };
+  assert.equal(amendPublished(pending, published), true);
+  assert.equal(amendPublished(pending, local), false);
+  assert.equal(amendPublished(pending, ancestor), null);
+  assert.equal(amendPublished({ ...pending, unpushedPending: false }, ancestor), true);
+  assert.equal(amendPublished({ ...pending, refs: [] }, published), false);
+  assert.equal(amendPublished({ ...pending, remotes: [] }, published), false);
 });
 
 test("only pushed commits of a protected checked-out branch are locked", () => {

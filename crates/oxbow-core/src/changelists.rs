@@ -24,10 +24,24 @@ use crate::worktree::{Side, WorkingTree, content_patch_header, fingerprint, part
 const STORE: &str = "oxbow/changelists.json";
 /// The staging area a list's commit is built in.
 pub(crate) const INDEX: &str = "oxbow/changelist-index";
-/// The one the secrets check builds it in first, to look at it before anything runs.
-const CHECK_INDEX: &str = "oxbow/changelist-check-index";
 /// Names that would read as the lists of the panel itself.
 const TAKEN: [&str; 4] = ["unstaged", "staged", "untracked", "conflicted"];
+
+/// A check may write blobs as well as an index. Neither belongs in the repository.
+pub(crate) struct CheckIndex {
+    dir: tempfile::TempDir,
+    objects: crate::compare::ScratchObjects,
+}
+
+impl CheckIndex {
+    pub(crate) fn path(&self) -> PathBuf {
+        self.dir.path().join("index")
+    }
+
+    pub(crate) fn command(&self, command: GitCommand) -> GitCommand {
+        self.objects.command(command).env_path("GIT_INDEX_FILE", self.path())
+    }
+}
 
 /// One reader or writer per working copy, including separately opened handles.
 fn list_lock(dir: &Path) -> Arc<Mutex<()>> {
@@ -760,8 +774,7 @@ impl Repo {
             std::fs::create_dir_all(dir)
                 .map_err(|err| Error::Git(format!("could not commit the changelist: {err}")))?;
         }
-        let index = index.to_string_lossy().into_owned();
-        let own = |cmd: GitCommand| cmd.env("GIT_INDEX_FILE", index.as_str());
+        let own = |cmd: GitCommand| cmd.env_path("GIT_INDEX_FILE", &index);
         let paths = |args: &[&str], paths: &[String]| {
             GitCommand::new(
                 args.iter()
@@ -881,25 +894,22 @@ impl Repo {
         Ok(commands)
     }
 
-    /// Before a list's commit runs: what the secrets check finds in the lines it adds, read
-    /// from a staging area built as the commit builds its own.
-    pub(crate) fn changelist_secrets(&self, commands: &[GitCommand]) -> Result<Vec<crate::secrets::SecretFinding>> {
-        let index = self.git_path(CHECK_INDEX)?;
-        let scratch = index.to_string_lossy().into_owned();
-        let result = (|| {
-            for command in commands {
-                let own = command.env.iter().any(|(k, _)| k == "GIT_INDEX_FILE");
-                if !own || command.subcommand() == Some("commit") {
-                    continue;
-                }
-                let mut command = command.clone();
-                command.env = vec![("GIT_INDEX_FILE".to_owned(), scratch.clone())];
-                self.run(&command)?;
+    /// Reproduce the list's staging steps for both kinds of check. Keep this index
+    /// separate from the user's and from the one used for the actual commit.
+    pub(crate) fn changelist_check_index(&self, commands: &[GitCommand]) -> Result<CheckIndex> {
+        let scratch = CheckIndex {
+            dir: crate::cli::private_temp_folder("oxbow-changelist-").map_err(Error::git)?,
+            objects: self.scratch_objects()?,
+        };
+        for command in commands {
+            if command.subcommand() == Some("commit") {
+                break;
             }
-            self.staged_secrets_with_index(&scratch)
-        })();
-        let _ = std::fs::remove_file(&index);
-        result
+            if command.path_env.contains_key("GIT_INDEX_FILE") {
+                self.run(&scratch.command(command.clone()))?;
+            }
+        }
+        Ok(scratch)
     }
 
     /// After list `id` was committed: the commit's staging area goes, and so does the list

@@ -292,7 +292,7 @@
               <button role="radio" aria-checked={branch === b} class:on={branch === b} onclick={() => (branch = b)}>{b}</button>
             {/each}
           </div>
-          {#if info?.defaultBranch}<span class="hint">From Settings → Git</span>{/if}
+          {#if info?.defaultBranch}<span class="hint">From Settings → Git → Branches</span>{/if}
         </div>
 
         <span class="label top">Start with</span>
@@ -355,7 +355,7 @@
               <span class="hint">On GitHub it is called {toPublish.name}.</span>
             {/if}
           {:else}
-            <span class="hint">Sign in to GitHub in Settings › Accounts to publish from here. <button class="link" onclick={() => api.openSettings()}>Open Settings</button></span>
+            <span class="hint">Sign in to GitHub in Settings › Accounts to publish from here. <button class="link" onclick={() => api.openSettings("accounts")}>Open Settings</button></span>
           {/if}
         </div>
 
