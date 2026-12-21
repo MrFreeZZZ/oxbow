@@ -27,12 +27,13 @@
     "vscode-textmate": "9.4.1"
   },
   "devDependencies": {
+    "@sveltejs/ts-content-mapper": "^0.2.1",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tauri-apps/cli": "~2.13.1",
     "@tsconfig/svelte": "^5.0.9",
     "svelte": "^5.63.0",
     "svelte-check": "^4.8.1",
-    "typescript": "^6.0.3",
+    "typescript": "^7.1.2",
     "vite": "^8.4.5"
   },
   "engines": {

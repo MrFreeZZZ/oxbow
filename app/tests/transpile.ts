@@ -1,8 +1,9 @@
-import ts from "typescript";
+import { API, ModuleKind, ScriptTarget, type TranspileOptions } from "typescript/sync";
 
-export const { ModuleKind, ScriptTarget } = ts;
+export { ModuleKind, ScriptTarget };
 
 /** Compile the actual source fragments that tests run with their own dependencies. */
-export function transpile(source: string, compilerOptions?: ts.CompilerOptions) {
-  return ts.transpileModule(source, { compilerOptions }).outputText;
+export function transpile(source: string, compilerOptions?: TranspileOptions["compilerOptions"]) {
+  using api = new API();
+  return api.transpileModule(source, { compilerOptions }).outputText;
 }
