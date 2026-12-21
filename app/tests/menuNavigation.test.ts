@@ -38,7 +38,7 @@ test("menu keyboard navigation handles missing focus, empty menus, and wrapping"
 
 test("entering a swatch group focuses the checked color or the first choice", async () => {
   const { readFileSync } = await import("node:fs");
-  const ts = await import("typescript");
+  const ts = await import("./transpile.ts");
   const source = readFileSync(new URL("../src/lib/Menu.svelte", import.meta.url), "utf8");
   const behavior = source.slice(source.indexOf("      const checkedSwatch ="), source.indexOf("      (checkedSwatch || item)?.focus();") + "      (checkedSwatch || item)?.focus();".length);
   const focus = Function("item", ts.transpile(behavior));
@@ -54,7 +54,7 @@ test("entering a swatch group focuses the checked color or the first choice", as
 
 test("Show More keeps an upward menu above its anchor when only height changes", async () => {
   const { readFileSync } = await import("node:fs");
-  const ts = await import("typescript");
+  const ts = await import("./transpile.ts");
   const source = readFileSync(new URL("../src/lib/Menu.svelte", import.meta.url), "utf8");
   const behavior = source.slice(source.indexOf("const element = box;"), source.indexOf("observer.observe(element"));
   const mount = Function("box", "anchor", "window", "ResizeObserver", "anchoredMenuPosition",

@@ -29,7 +29,7 @@ test("a second slider flush cannot erase the first failure when closing Settings
 });
 
 test("every Settings listener is released even when registration finishes after close", async () => {
-  const ts = await import("typescript");
+  const ts = await import("./transpile.ts");
   const cleanup = source.slice(source.indexOf("  function disposeOnClose"), source.indexOf("  let closingIntensity"));
   const close: (() => void)[] = [];
   const register = Function("onDestroy", ts.transpile(cleanup) + "; return disposeOnClose;")((fn: () => void) => close.push(fn));

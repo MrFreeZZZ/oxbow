@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import { discardPartRequest, shareOf } from "../src/lib/changelists.ts";
 import type { FileMenuActions } from "../src/lib/changesMenu.ts";
 import type { Request } from "../src/lib/confirm.svelte.ts";
@@ -15,7 +15,7 @@ function load<T>(module: string, exports: string, globals: Record<string, unknow
   const source = fs.readFileSync(new URL(`../src/lib/${module}.ts`, import.meta.url), "utf8")
     .replace(/^import .*;\n/gm, "")
     .replace(/^export /gm, "");
-  const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022 });
   return Function(...Object.keys(globals), `${js}; return { ${exports} };`)(...Object.values(globals));
 }
 

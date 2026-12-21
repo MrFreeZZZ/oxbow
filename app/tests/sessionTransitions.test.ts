@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import { Tickets } from "../src/lib/loads.ts";
 import { Latest } from "../src/lib/latest.ts";
 

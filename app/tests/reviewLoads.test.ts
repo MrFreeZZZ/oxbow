@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import { keepDetails, keepList } from "../src/lib/reviewLoads.ts";
 import { blockers, nextStep } from "../src/lib/nextStep.ts";
 import type { PullList, PullRequest, PullSummary } from "../src/lib/types.ts";

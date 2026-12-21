@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { test } from "node:test";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import { hasWork, makeDraft, readDraft, takeDraft, type DraftState } from "../src/lib/drafts.ts";
 import { pristine } from "../src/lib/conflictRows.ts";
 import { linesOf, workingText } from "../src/lib/conflicts.ts";

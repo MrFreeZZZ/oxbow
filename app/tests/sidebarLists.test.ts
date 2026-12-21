@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import type { MenuEntry } from "../src/lib/Menu.svelte";
 import { test } from "node:test";
 import { SIDEBAR_INITIAL_LIMIT, nextSidebarLimit, shownSidebarRefs } from "../src/lib/sidebarLists.ts";

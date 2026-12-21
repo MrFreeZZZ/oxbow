@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
 import { contextLines, pieces, rowsOf, splitFindLine, splitForFile, type Known, type Piece } from "../src/lib/diffRows.ts";

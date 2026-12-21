@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import { compileModule } from "svelte/compiler";
 import { SvelteSet } from "svelte/reactivity";
 import { LOOK_KEYS, THEME_SLOTS, writeLookCache } from "../src/lib/lookCache.ts";

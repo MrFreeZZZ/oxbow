@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import type { Request } from "../src/lib/confirm.svelte.ts";
 import { shortId, splitPath } from "../src/lib/format.ts";
 import type { MenuEntry } from "../src/lib/Menu.svelte";
@@ -19,7 +19,7 @@ const globals = {
   workingFileMenuItem: () => ({ kind: "item", label: "Editor" }), copyMenu: () => ({ kind: "sub", label: "Copy Path/Reference", entries: [] }),
   save: async () => "/tmp/test.patch",
 };
-const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022 });
 const { stashActions, stashFileActions, stashMenu } = Function(...Object.keys(globals),
   `${js}; return { stashActions, stashFileActions, stashMenu };`)(...Object.values(globals)) as
   typeof import("../src/lib/stashActions.ts") & typeof import("../src/lib/stash.ts");

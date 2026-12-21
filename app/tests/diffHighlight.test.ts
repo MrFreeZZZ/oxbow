@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import { createSyntaxWorker, type codeSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
 import { chooseDiffEngine, diffWasmForBuild } from "../src/lib/diffSyntaxEngine.ts";
 import { createDiffHighlight } from "../src/lib/diffHighlight.ts";

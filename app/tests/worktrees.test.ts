@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import { onlyPrefix } from "../src/lib/branchPrefixes.ts";
 import { tilde as tildeIn } from "../src/lib/term.ts";
 import type { BranchContext } from "../src/lib/branches.ts";

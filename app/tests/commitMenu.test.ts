@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { mock, test } from "node:test";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import type { CommitMenuApp } from "../src/lib/commitMenu.ts";
 import type { Request } from "../src/lib/confirm.svelte.ts";
 import type { PatchTarget } from "../src/lib/patches.ts";
