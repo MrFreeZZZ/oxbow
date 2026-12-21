@@ -980,7 +980,15 @@ pub(crate) async fn show_settings_at(app: &AppHandle, section: Option<&str>) -> 
     let section = section.filter(|section| {
         matches!(
             *section,
-            "commands" | "keys" | "diff" | "updates" | "repository-tab-tags" | "repository-identity" | "undo-history"
+            "commands"
+                | "keys"
+                | "diff"
+                | "diff-limits"
+                | "accounts"
+                | "updates"
+                | "repository-tab-tags"
+                | "repository-identity"
+                | "undo-history"
         )
     });
     let focus = |window: tauri::WebviewWindow| {
@@ -1011,7 +1019,7 @@ pub(crate) async fn show_settings_at(app: &AppHandle, section: Option<&str>) -> 
     let builder = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App(url.into()))
         .initialization_script(format!("window.__OXBOW_SETTINGS_VERSION__ = {version};"))
         .title("Settings")
-        .inner_size(WIDTH, 720.0)
+        .inner_size(WIDTH, 800.0)
         .min_inner_size(760.0, MIN_HEIGHT)
         .minimizable(false)
         .theme(theme);
@@ -1074,7 +1082,7 @@ pub(crate) async fn set_settings_key(app: AppHandle, accelerator: Option<String>
     Ok(())
 }
 
-/// The monospaced font families installed on this computer, sorted, for Settings › Diff & Text.
+/// The monospaced font families installed on this computer, sorted, for Settings › Appearance › Fonts & Spacing.
 #[tauri::command]
 pub(crate) async fn monospace_fonts() -> Vec<String> {
     tauri::async_runtime::spawn_blocking(|| {

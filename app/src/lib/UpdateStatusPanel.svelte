@@ -4,6 +4,7 @@
   import { updates } from "./updates.svelte";
   import { downloadProgress } from "./updates";
 
+  let { expanded = false }: { expanded?: boolean } = $props();
   const available = $derived(!!updates.available && updates.status?.state === "available");
 </script>
 
@@ -34,7 +35,7 @@
     <div class="footer" class:compact={available && !updates.switchLabel}>
       {#if updates.available?.notes?.trim()}
         {@const release = updates.available}
-        <details>
+        <details open={expanded}>
           <summary>Release Notes</summary>
           <div class="notes">
             {#await import("./ReleaseNotes.svelte")}

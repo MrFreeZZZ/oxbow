@@ -129,7 +129,7 @@
   let loadingMore = $state(false);
   let tab = $state<string | null>(null); // null = All Changes, otherwise a file path
   let whole = $state(wholeByDefault());
-  // Diff & Text's default view applies again when it changes.
+  // Diff's default view applies again when it changes.
   $effect(() => {
     whole = wholeByDefault();
   });

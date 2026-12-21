@@ -568,7 +568,7 @@ export interface FileDiff {
   file: FileChange;
   hunks: Hunk[];
   tooLarge: boolean;
-  /** More changed lines than Settings › Diff & Text allows: left out until Show Diff Anyway. */
+  /** More changed lines than Settings › Diff allows: left out until Show Diff Anyway. */
   limited: boolean;
   old: Source | null;
   new: Source | null;

@@ -253,7 +253,7 @@
 
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
   --mono: "SF Mono", ui-monospace, Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
-  /* Code views follow Diff & Text in Settings. */
+  /* Code views follow Fonts & Spacing in Settings. */
   --code-font: var(--mono);
   --code-size: 12px;
   --code-line: 20px;

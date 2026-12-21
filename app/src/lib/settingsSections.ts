@@ -1,5 +1,5 @@
 // The Settings window's sections for Oxbow's own settings, which save at once to settings.json
-// and reach the main window through prefs: General, Appearance, Diff & Text and External Tools.
+// and reach the main window through prefs: General, Appearance, Diff and External Tools.
 
 import { builtInFiltersGroup, textFiltersGroup } from "./settingsTextFilters";
 import { ABSTRACT_PRESETS, isAbstractBackground, resolveBackgroundSource } from "./abstractBackgrounds";
@@ -74,7 +74,7 @@ export const generalSection: Section = {
       rows: [prefRow("oxbow.startup.reopenRepository", "Reopen the repository from the last session", "switch", { sub: "Otherwise Oxbow starts on the Welcome window" })],
     },
     {
-      title: "Windows",
+      title: "Windows & Tabs",
       rows: [
         prefRow("oxbow.windows.repositoryTabs", "Show repository tabs", "switch", {
           off: () => prefs.pending("oxbow.windows.repositoryTabs"),
@@ -85,30 +85,6 @@ export const generalSection: Section = {
             { value: "hold", label: mac ? "Hold ⌘" : "Hold Ctrl" },
           ],
           off: () => !prefs.get("oxbow.windows.repositoryTabs"),
-        }),
-        prefRow("oxbow.windows.showOpenInEditor", "Show Open in Editor button", "switch"),
-      ],
-    },
-    {
-      title: "Updates",
-      detail: "updates",
-      rows: [
-        {
-          id: "update-check",
-          label: "Current version",
-          sub: () => updates.problem && !updates.info ? "Couldn’t read the installed version" : installedVersion(updates.info),
-          off: () => updates.loading || updates.busy || (!updates.problem && !updates.canCheck),
-          control: { type: "button", label: () => updates.status?.state === "checking" ? "Checking…" : updates.problem ? "Retry" : "Check Now", run: () => updates.check() },
-        },
-        prefRow("oxbow.updates.channel", "Update channel", "popup", {
-          options: () => updateChannels(updates.info, updates.choice),
-          sub: () => channelDescription(updates.info, updates.choice),
-          subTone: () => updates.unsupported ? "warn" : undefined,
-          off: () => !updates.info || updates.busy || updates.installed,
-        }),
-        prefRow("oxbow.updates.autoCheck", "Check automatically", "switch", {
-          sub: "At startup and every 6 hours. Downloads and installation are up to you.",
-          off: () => updates.restarting,
         }),
       ],
     },
@@ -124,6 +100,42 @@ export const generalSection: Section = {
           control: { type: "button", label: "Show Again", run: () => tips.again() },
           off: () => !prefs.get("oxbow.tips.show") || !tips.closed,
         },
+      ],
+    },
+  ],
+};
+
+export const updatesSection: Section = {
+  id: "updates",
+  label: "Updates",
+  child: true,
+  groups: () => [
+    {
+      title: "Version",
+      detail: "updates",
+      rows: [
+        {
+          id: "update-check",
+          label: "Current version",
+          sub: () => updates.problem && !updates.info ? "Couldn’t read the installed version" : installedVersion(updates.info),
+          off: () => updates.loading || updates.busy || (!updates.problem && !updates.canCheck),
+          control: { type: "button", label: () => updates.status?.state === "checking" ? "Checking…" : updates.problem ? "Retry" : "Check Now", run: () => updates.check() },
+        },
+      ],
+    },
+    {
+      title: "Update Preferences",
+      rows: [
+        prefRow("oxbow.updates.autoCheck", "Check automatically", "switch", {
+          sub: "At startup and every 6 hours. Downloads and installation are up to you.",
+          off: () => updates.restarting,
+        }),
+        prefRow("oxbow.updates.channel", "Update channel", "popup", {
+          options: () => updateChannels(updates.info, updates.choice),
+          sub: () => channelDescription(updates.info, updates.choice),
+          subTone: () => updates.unsupported ? "warn" : undefined,
+          off: () => !updates.info || updates.busy || updates.installed,
+        }),
       ],
     },
   ],
@@ -148,35 +160,28 @@ export const confirmationGroup = (): Group => ({
   ],
 });
 
-export const recoveryGroups = (): Group[] => [
-  {
-    id: UNDO_HISTORY_GROUP,
-    title: "Undo history",
-    rows: [
-      prefRow("oxbow.undo.keepDays", "Keep undo history for", "seg", {
-        sub: "Snapshots kept for undoable actions in the Operation Log",
-        options: () => [
-          { value: 7, label: "7 days" },
-          { value: 30, label: "30 days" },
-          { value: 90, label: "90 days" },
-        ],
-      }),
-    ],
-  },
-  {
-    title: "Local History",
-    rows: [
-      prefRow("oxbow.localHistory.keepDays", "Keep local history for", "seg", {
-        sub: "Each version of a file saved between commits, by any editor, to compare or restore; up to 256 MB a repository",
-        options: () => [
-          { value: 0, label: "Off" },
-          { value: 3, label: "3 days" },
-          { value: 7, label: "7 days" },
-        ],
-      }),
-    ],
-  },
-];
+export const recoveryGroup = (): Group => ({
+  id: UNDO_HISTORY_GROUP,
+  title: "Recovery",
+  rows: [
+    prefRow("oxbow.undo.keepDays", "Keep undo history for", "seg", {
+      sub: "Snapshots kept for undoable actions in the Operation Log",
+      options: () => [
+        { value: 7, label: "7 days" },
+        { value: 30, label: "30 days" },
+        { value: 90, label: "90 days" },
+      ],
+    }),
+    prefRow("oxbow.localHistory.keepDays", "Keep local history for", "seg", {
+      sub: "Each version of a file saved between commits, by any editor, to compare or restore; up to 256 MB a repository",
+      options: () => [
+        { value: 0, label: "Off" },
+        { value: 3, label: "3 days" },
+        { value: 7, label: "7 days" },
+      ],
+    }),
+  ],
+});
 
 const branchSwatches = BRANCH_PALETTES[0].light.lines.map((_, i) => ({ color: "var(--lane-" + i + ")" }));
 const branchPaletteOptions = BRANCH_PALETTES
@@ -228,19 +233,8 @@ export const themeSection = (openThemePicker: () => void): Section => ({
         ],
       },
       {
-        title: "Branches & graph",
+        title: "History & Branch Graph",
         foot: "Branch names pick their color. Set the production branch per repository in This Repository.",
-        rows: [
-          prefRow("oxbow.branchPalette", "Branch palette", "popup", {
-            stepPopupWithArrows: true,
-            swatches: branchSwatches,
-            sub: () => branchPaletteById(prefs.get("oxbow.branchPalette")).note,
-            options: () => branchPaletteOptions,
-          }),
-        ],
-      },
-      {
-        title: "Interface",
         rows: [
           prefRow("oxbow.history.rowStyle", "History rows", "seg", {
             sub: "Two lines show branch labels, author and time under the message",
@@ -248,6 +242,12 @@ export const themeSection = (openThemePicker: () => void): Section => ({
               { value: "twoLines", label: "Two lines" },
               { value: "compact", label: "Compact" },
             ],
+          }),
+          prefRow("oxbow.branchPalette", "Branch palette", "popup", {
+            stepPopupWithArrows: true,
+            swatches: branchSwatches,
+            sub: () => branchPaletteById(prefs.get("oxbow.branchPalette")).note,
+            options: () => branchPaletteOptions,
           }),
         ],
       },
@@ -358,20 +358,52 @@ export const themeSection = (openThemePicker: () => void): Section => ({
   },
 });
 
-export const diffSection: Section = {
-  id: "diff",
-  label: "Diff & Text",
+export const fontsSection: Section = {
+  id: "fonts",
+  label: "Fonts & Spacing",
+  child: true,
   groups: () => [
     {
-      title: "Diff display",
+      title: "Code Text",
+      preview: "diff",
       rows: [
-        prefRow("oxbow.diff.view", "Show", "seg", {
-          sub: "The default for History, Changes and Stashes",
-          options: () => [
-            { value: "changes", label: "Changes only" },
-            { value: "full", label: "Full file" },
-          ],
+        prefRow("oxbow.text.font", "Font", "popup", {
+          sub: "Monospaced fonts installed on this computer",
+          options: () => opts(...new Set(["SF Mono", ...model.fonts])),
         }),
+        prefRow("oxbow.text.fontSize", "Size", "popup", { options: () => opts(10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 24) }),
+        prefRow("oxbow.text.lineHeight", "Line height", "popup", {
+          sub: () => `${Math.round(prefs.get("oxbow.text.fontSize") * prefs.get("oxbow.text.lineHeight"))} px per line at size ${prefs.get("oxbow.text.fontSize")}`,
+          options: () => opts(1.2, 1.4, 1.5, 1.6, 1.8, 2),
+        }),
+        prefRow("oxbow.text.tabWidth", "Tab width", "popup", { options: () => opts(2, 4, 8) }),
+      ],
+    },
+    {
+      title: "Console & Activity",
+      preview: "console",
+      rows: [
+        prefRow("oxbow.console.font", "Font", "popup", {
+          sub: "Of git commands and their output, also in the sheets",
+          options: () => [{ value: "", label: "Same as Code Text" }, ...opts(...new Set(["SF Mono", ...model.fonts]))],
+        }),
+        prefRow("oxbow.console.fontSize", "Size", "popup", { options: () => opts(10, 11, 12, 13, 14, 15, 16, 17, 18) }),
+        prefRow("oxbow.console.lineHeight", "Line height", "popup", {
+          sub: () => `${Math.round(prefs.get("oxbow.console.fontSize") * prefs.get("oxbow.console.lineHeight"))} px per line at size ${prefs.get("oxbow.console.fontSize")}`,
+          options: () => opts(1.2, 1.4, 1.5, 1.6, 1.8, 2),
+        }),
+      ],
+    },
+  ],
+};
+
+export const diffSection: Section = {
+  id: "diff",
+  label: "Diff",
+  groups: () => [
+    {
+      title: "Layout",
+      rows: [
         prefRow("oxbow.diff.layout", "Layout", "seg", {
           sub: "Side by Side puts the old lines next to the new ones",
           options: () => [
@@ -379,19 +411,30 @@ export const diffSection: Section = {
             { value: "split", label: "Side by Side" },
           ],
         }),
+        prefRow("oxbow.diff.view", "Show", "seg", {
+          sub: "The default for History, Changes and Stashes",
+          options: () => [
+            { value: "changes", label: "Changes only" },
+            { value: "full", label: "Full file" },
+          ],
+        }),
         prefRow("oxbow.diff.contextLines", "Context lines", "popup", { sub: "Unchanged lines kept around each change", options: () => opts(1, 3, 5, 10) }),
+      ],
+    },
+    {
+      title: "Display",
+      rows: [
+        prefRow("oxbow.diff.wrap", "Wrap long lines", "switch", { sub: () => `Off, long lines run on and scroll sideways${shortcut("wrap") ? ` · ${shortcut("wrap")}` : ""}` }),
         prefRow("oxbow.diff.wordHighlight", "Highlight changed words", "switch"),
         prefRow("oxbow.diff.renderIndicators", "Show + and − markers", "switch"),
-        prefRow("oxbow.diff.wrap", "Wrap long lines", "switch", { sub: () => `Off, long lines run on and scroll sideways${shortcut("wrap") ? ` · ${shortcut("wrap")}` : ""}` }),
         prefRow("oxbow.diff.boldFileNames", "Bold file names", "switch", {
           sub: "In diff file headers; folder paths stay regular",
         }),
       ],
     },
-    builtInFiltersGroup(),
-    textFiltersGroup(),
     {
-      title: "File folding & large diffs",
+      id: "diff-limits",
+      title: "File Folding & Large Diffs",
       rows: [
         prefRow("oxbow.diff.files", "Files of a commit", "seg", {
           sub: "Smart folds long, generated, deleted and binary files",
@@ -425,47 +468,22 @@ export const diffSection: Section = {
         }),
       ],
     },
-    {
-      title: "Code text",
-      preview: "diff",
-      rows: [
-        prefRow("oxbow.text.font", "Font", "popup", {
-          sub: "Monospaced fonts installed on this computer",
-          options: () => opts(...new Set(["SF Mono", ...model.fonts])),
-        }),
-        prefRow("oxbow.text.fontSize", "Size", "popup", { options: () => opts(10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 24) }),
-        prefRow("oxbow.text.lineHeight", "Line height", "popup", {
-          sub: () => `${Math.round(prefs.get("oxbow.text.fontSize") * prefs.get("oxbow.text.lineHeight"))} px per line at size ${prefs.get("oxbow.text.fontSize")}`,
-          options: () => opts(1.2, 1.4, 1.5, 1.6, 1.8, 2),
-        }),
-        prefRow("oxbow.text.tabWidth", "Tab width", "popup", { options: () => opts(2, 4, 8) }),
-      ],
-    },
-    {
-      title: "Console & Activity",
-      preview: "console",
-      rows: [
-        prefRow("oxbow.console.font", "Font", "popup", {
-          sub: "Of git commands and their output, also in the sheets",
-          options: () => [{ value: "", label: "Same as Code text" }, ...opts(...new Set(["SF Mono", ...model.fonts]))],
-        }),
-        prefRow("oxbow.console.fontSize", "Size", "popup", { options: () => opts(10, 11, 12, 13, 14, 15, 16, 17, 18) }),
-        prefRow("oxbow.console.lineHeight", "Line height", "popup", {
-          sub: () => `${Math.round(prefs.get("oxbow.console.fontSize") * prefs.get("oxbow.console.lineHeight"))} px per line at size ${prefs.get("oxbow.console.fontSize")}`,
-          options: () => opts(1.2, 1.4, 1.5, 1.6, 1.8, 2),
-        }),
-      ],
-    },
   ],
+};
+
+export const filtersSection: Section = {
+  id: "filters",
+  label: "Text Filters",
+  child: true,
+  groups: () => [builtInFiltersGroup(), textFiltersGroup()],
 };
 
 export const integrationsSection: Section = {
   id: "integrations",
-  head: "Tools",
   label: "External Tools",
   groups: () => [
     {
-      title: "Open in",
+      title: "Open In",
       rows: [
         prefRow("oxbow.openIn.editor", "Editor", "popup", {
           sub: () => {
@@ -487,6 +505,9 @@ export const integrationsSection: Section = {
             get: () => prefs.get("oxbow.openIn.editor") || model.git?.defaultEditor || "",
             set: (value) => prefs.set("oxbow.openIn.editor", String(value)),
           },
+        }),
+        prefRow("oxbow.windows.showOpenInEditor", "Show Open in Editor button", "switch", {
+          sub: "Adds a button to the repository toolbar next to the branch picker.",
         }),
         prefRow("oxbow.openIn.terminal", "Terminal", "popup", {
           sub: () => (model.git && !model.git.terminals.length ? "No terminal Oxbow knows is installed" : "Right-click the repository in the sidebar › Open in Terminal"),

@@ -37,7 +37,7 @@
   import SettingsRow from "./SettingsRow.svelte";
   import { confirmSettingReset } from "./settingsReset";
   import { groupResetKeys, prefKey, text, type Group, type PrefGroup, type Row, type Section } from "./settingsRows";
-  import { diffSection, generalSection, integrationsSection, previewNotification, themeSection } from "./settingsSections";
+  import { diffSection, filtersSection, fontsSection, generalSection, integrationsSection, previewNotification, themeSection, updatesSection } from "./settingsSections";
   import ShortcutSearch from "./ShortcutSearch.svelte";
   import { shortcutEdit } from "./shortcutEdit.svelte";
   import { commandsSection } from "./settingsCommands";
@@ -94,20 +94,31 @@
 
   let themePicker: ThemePicker;
   const sections: Section[] = [
-    generalSection, themeSection(() => themePicker.open()), diffSection, keysSection,
-    accountsSection, gitSection, branchesSection, safetySection,
-    integrationsSection, commandsSection, repoSection, repoFilesSection,
+    generalSection, updatesSection, themeSection(() => themePicker.open()), fontsSection,
+    diffSection, filtersSection, gitSection, branchesSection, accountsSection, safetySection,
+    keysSection, integrationsSection, commandsSection, repoSection, repoFilesSection,
   ];
 
   const shownSections = $derived(sections.filter((s) => (s.id !== "repo" && s.id !== "repoFiles") || model.repo));
   const labelOf = (section: Section) => (section.id === "repo" ? (model.repo?.name ?? "") : section.label);
 
+  let sidebar: HTMLDivElement;
   const mac = navigator.platform.startsWith("Mac");
   const version = (window as Window & { __OXBOW_SETTINGS_VERSION__?: string }).__OXBOW_SETTINGS_VERSION__;
 
   // Back and Forward walk the sections visited, like System Settings.
   const initial = settingsRoute(location.hash);
-  let visited = $state([{ id: initial?.section ?? "general", top: 0 }]);
+  const lastSectionKey = "oxbow.settings.lastSection";
+  function startSection() {
+    if (location.hash === "#settings") {
+      try {
+        const last = localStorage.getItem(lastSectionKey);
+        if (last && sections.some((section) => section.id === last)) return last;
+      } catch { /* Storage can be unavailable in a private webview. */ }
+    }
+    return initial?.section ?? "general";
+  }
+  let visited = $state([{ id: startSection(), top: 0 }]);
   let at = $state(0);
   const current = $derived(shownSections.find((s) => s.id === visited[at].id) ?? shownSections[0]);
   let pendingGroup = $state(initial?.group);
@@ -119,7 +130,19 @@
   const terms = $derived(searchTerms(model.query));
   const searching = $derived(terms.length > 0 || model.changedOnly);
 
+  let jump = $state<HTMLButtonElement>();
+  let jumpOpen = $state(false);
+
+  $effect(() => {
+    if (model.loading || searching) return;
+    sidebar.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
+    try {
+      localStorage.setItem(lastSectionKey, current.id);
+    } catch { /* Remembering the page is optional. */ }
+  });
+
   function rememberPosition() {
+    jumpOpen = false;
     if (scroll && !searching) visited[at].top = scroll.scrollTop;
   }
 
@@ -168,12 +191,14 @@
   const pages = $derived((searching ? shownSections : [current]).map(section => ({ section, groups: section.groups() })));
   const shown = $derived.by(() => {
     return pages.flatMap(({ section, groups }) => groups.flatMap((source, i) => {
-      const group = searching ? filterGroup(labelOf(section), source, terms, model.changedOnly ? stored : undefined) : source;
+      const label = section.id === "repo" || section.id === "repoFiles" ? `This Repository · ${labelOf(section)}` : labelOf(section);
+      const group = searching ? filterGroup(label, source, terms, model.changedOnly ? stored : undefined) : source;
       if (!group) return [];
       const key = group.id ?? section.id + "-" + i;
-      const title = searching ? [labelOf(section), group.title].filter(Boolean).join(" · ") : group.title;
+      const title = searching ? [label, group.title].filter(Boolean).join(" · ") : group.title;
       const collapsed = !searching && group.id === REPOSITORY_TAB_TAGS_GROUP && !tagsExpanded;
-      const rows = collapsed ? [tagSummary(group.rows)] : group.rows;
+      const rows = collapsed ? [tagSummary(group.rows)]
+        : !searching && group.collapsed?.() ? group.rows.slice(0, 1) : group.rows;
       return [{ ...group, key, title, section, rows }];
     }));
   });
@@ -445,7 +470,7 @@
       <button class="button small changed" aria-label="Changed settings" disabled={json} class:on={model.changedOnly} aria-pressed={model.changedOnly}
         data-tooltip="Show settings saved in settings.json" onclick={() => search(model.query, !model.changedOnly)}>Changed</button>
     </div>
-    <div class="sections">
+    <div class="sections" bind:this={sidebar}>
       {#each shownSections as section (section.id)}
         {#if section.head}<div class="head">{section.head}</div>{/if}
         <button
@@ -503,6 +528,22 @@
           </button>
           <span class="json-folder selectable" data-tooltip={jsonFolder}>{jsonFolder}</span>
         </div>
+      {:else if !searching && (shown.length >= 4 || (current.id === "keys" && shown.length > 1))}
+        <h1 data-tauri-drag-region>
+          <button class="jump-title" bind:this={jump} aria-expanded={jumpOpen} aria-haspopup="menu"
+            data-tooltip="Jump to a group" onclick={() => (jumpOpen = true)}>
+            <span>{labelOf(current)}</span><LucideIcon name="chevron-down" size={14} color="var(--icon)" />
+          </button>
+        </h1>
+        {#if jumpOpen && jump}
+          <Menu
+            x={jump.getBoundingClientRect().left} y={jump.getBoundingClientRect().bottom + 4}
+            anchored belowAnchor label="Jump to a group" onClose={() => { jumpOpen = false; jump?.focus(); }}
+            entries={shown.filter(g => g.title && g.detail !== "shortcutSearch").map(g => ({
+              kind: "item", label: g.title!, run: () => { pendingGroup = g.key; },
+            }))}
+          />
+        {/if}
       {:else}
         <h1 data-tauri-drag-region>{model.changedOnly ? "Changed" : searching ? "Search" : labelOf(current)}</h1>
       {/if}
@@ -530,7 +571,7 @@
         <RepoFileEditor kind={fileOpen} gitlab={repoFiles.list?.gitlab ?? false} />
       {/key}
     {:else}
-      <div class="scroll" bind:this={scroll}>
+      <div class="scroll" class:diffOverview={!searching && current.id === "diff"} bind:this={scroll}>
         {#if model.problem}<p class="problem" role="alert">{model.problem}</p>{/if}
         {#if !searching && current.id === "repoFiles" && repoFiles.problem}<p class="problem" role="alert">{repoFiles.problem}</p>{/if}
         {#if prefs.failure}
@@ -548,7 +589,9 @@
           </p>
         {/if}
 
-        {#if !searching && current.id === "repoFiles"}
+        {#if !searching && current.id === "filters"}
+          <p class="section-note">Use the Text menu in a diff to turn filters on or off for that tab. Choose Save as Default to apply them to new tabs. These filters are marked Default below.</p>
+        {:else if !searching && current.id === "repoFiles"}
           <p class="section-note">These files are committed, so everyone who clones the repository gets them. Save only writes the file: it shows up in Changes, and you commit it yourself.</p>
         {/if}
         {#each shown as group (group.key)}
@@ -571,7 +614,7 @@
                       />
                     {/if}
                   {/each}
-                  {#if group.detail === "updates"}<UpdateStatusPanel />{/if}
+                  {#if group.detail === "updates"}<UpdateStatusPanel expanded={!searching} />{/if}
                 </div>
               {/if}
               {#if !searching && (group.preview === "diff" || (group.preview === "theme" && themePreview))}
@@ -610,9 +653,9 @@
   {#if group.title}
     <div class="group-heading">
       {#if group.setting}
-        {@const target = { id: group.key, label: group.title, setting: group.setting }}
+        {@const target = { id: group.key, label: group.resetLabel ?? group.title, setting: group.setting }}
         <SettingGear
-          label={group.title}
+          label={target.label}
           changed={storedSetting(group.setting, stored)}
           on={menu?.row.id === target.id}
           open={(button) => {
@@ -674,6 +717,7 @@
 
 <style>
   .settings {
+    container: settings / size;
     position: relative;
     height: 100%;
     display: flex;
@@ -682,7 +726,7 @@
 
   /* The main window's sidebar: the full height of the window, a line on its right. */
   nav {
-    width: 230px;
+    width: 244px;
     flex-shrink: 0;
     background: var(--side);
     border-right: 1px solid var(--sep);
@@ -818,11 +862,30 @@
   }
 
   .pill {
+    flex: none;
     gap: 7px;
     padding: 0 14px 0 11px;
   }
 
+  header:has(.jump-title) { gap: 8px; }
+  header:has(.jump-title) .spacer { min-width: 12px; }
+  .jump-title {
+    display: flex;
+    align-items: center;
+    font: inherit;
+    gap: 5px;
+    border-radius: 6px;
+    padding: 4px 5px;
+    max-width: 100%;
+    width: max-content;
+  }
+  .jump-title span, h1 .path { overflow: hidden; text-overflow: ellipsis; }
+  .jump-title:hover, .jump-title[aria-expanded="true"] { background: var(--hover-wash); }
+
   h1 {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     margin: 0;
     font-size: var(--text-heading);
     font-weight: 700;
@@ -862,6 +925,7 @@
     font-size: var(--text-small);
   }
 
+  .scroll.diffOverview { padding-bottom: 8px; }
   .scroll {
     flex-grow: 1;
     min-height: 0;
@@ -905,7 +969,7 @@
   .jump { display: flex; align-items: center; gap: var(--space-1); text-align: left; }
   mark { color: inherit; background: var(--found-bg); }
   .jump:hover { color: var(--accent-text); }
-  h2[id^="keys-"] { scroll-margin-top: 48px; }
+  h2[id^="keys-"] { scroll-margin-top: 54px; }
 
   .group-heading > :global(.setting-gear) {
     position: absolute;
@@ -992,7 +1056,7 @@
     background: var(--field);
   }
 
-  /* Diff & Text preview */
+  /* Fonts & Spacing preview */
   .term-preview {
     border-radius: var(--radius-l);
     background: var(--term);
@@ -1014,7 +1078,20 @@
     font-weight: 600;
   }
 
-  @media (max-width: 780px) {
+  @container settings (height < 795px) and (width >= 820px) {
+    .section { height: 28px; }
+    .head:not(:first-child) { padding-top: 7px; }
+  }
+
+  @container settings (width < 920px) {
+    header { gap: 5px; padding: 0 10px; }
+    header:has(.jump-title) { gap: 4px; }
+    header .pill { padding: 0 7px; gap: 3px; font-size: 12px; }
+    header h1 { font-size: 14px; }
+    h2[id^="keys-"] { scroll-margin-top: 88px; }
+  }
+
+  @container settings (width < 820px) {
     .filters { flex-direction: column; }
     .search { flex: none; }
 
@@ -1036,31 +1113,6 @@
     .label {
       white-space: normal;
       overflow: visible;
-    }
-
-    header {
-      height: auto;
-      min-height: 52px;
-      flex-wrap: wrap;
-      gap: 8px;
-      padding: 10px 12px;
-    }
-
-    header h1 {
-      min-width: 0;
-      overflow-wrap: anywhere;
-      white-space: normal;
-    }
-
-    .spacer {
-      flex: 0 0 100%;
-      height: 0;
-    }
-
-    header .button {
-      max-width: 100%;
-      white-space: normal;
-      text-align: left;
     }
 
     .scroll {

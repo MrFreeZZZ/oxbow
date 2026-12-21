@@ -400,7 +400,7 @@
     stashContext?: "tracked" | "untracked" | "comparison";
     /** Checkboxes on the changed lines of a hunk, to stage or discard single lines. */
     picker?: LinePicker | null;
-    /** Each file folds to its header; Smart, Expanded or Collapsed in Settings › Diff & Text says which start folded. */
+    /** Each file folds to its header; Smart, Expanded or Collapsed in Settings › Diff says which start folded. */
     foldable?: boolean;
     compactFileHeaders?: boolean;
     /** The file's diff past the line limit in Settings, for Show Diff Anyway. */
@@ -1047,7 +1047,7 @@
     return out;
   }
 
-  /** Old and new lines next to each other, from Settings › Diff & Text or this view's button. */
+  /** Old and new lines next to each other, from Settings › Diff or this view's button. */
   const split = $derived(comparison !== undefined || (!preview && prefs.get("oxbow.diff.layout") === "split"));
   /** As VS Code's Toggle Inline View, the button changes the setting, so every diff follows. */
   const toggleLayout = () => prefs.set("oxbow.diff.layout", split ? "unified" : "split");

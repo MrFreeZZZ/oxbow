@@ -112,5 +112,5 @@ export function textFiltersGroup(): Group {
     control: { type: "button", label: "Add…", run: () => confirm.run(editor(-1, { name: "", pattern: "", replacement: "", id: crypto.randomUUID() })) } });
   return { title: "Custom Filters", id: "text-filters", rows,
     setting: { kind: "prefGroup", keys: [key], resetWarning: "Your text filters will be removed." },
-    foot: "Choose filters in Text for this tab. Save as Default applies the selection to new repository tabs. Rules run from top to bottom after JSON, timestamps and UUIDs." };
+    foot: "Custom filters run from top to bottom after JSON, timestamps and UUIDs." };
 }

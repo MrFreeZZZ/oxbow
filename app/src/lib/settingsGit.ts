@@ -9,7 +9,7 @@ import { menuIcons, type MenuEntry } from "./Menu.svelte";
 import { prefs, type SecretPattern } from "./prefs.svelte";
 import { addRemoteRequest, optimizeRequest, removeRemoteRequest, setUrlRequest } from "./repoSettings";
 import { config, copy, gitEdit, gitSetting, gitSwitch, load, model, prefRow, truthy, writeGit } from "./settingsModel.svelte";
-import { confirmationGroup, recoveryGroups } from "./settingsSections";
+import { confirmationGroup, recoveryGroup } from "./settingsSections";
 import type { Row, Section, Value } from "./settingsRows";
 import { tokenExpiry } from "./gitlab";
 import { settingsTag } from "./trust";
@@ -372,7 +372,6 @@ async function checkSecretsOff() {
 
 export const accountsSection: Section = {
   id: "accounts",
-  head: "Git & Accounts",
   label: "Accounts",
   groups: () => [
     {
@@ -441,7 +440,7 @@ export const accountsSection: Section = {
       ],
     },
     {
-      title: "SSH keys",
+      title: "SSH Keys",
       foot: "Add the public key to GitHub or GitLab to fetch and push over SSH.",
       rows: model.git?.sshKeys.length
         ? model.git.sshKeys.map((key) => ({
@@ -459,10 +458,11 @@ export const accountsSection: Section = {
 
 export const gitSection: Section = {
   id: "git",
+  head: "Git & Accounts",
   label: "Git",
   groups: () => [
     {
-      title: "Commit identity",
+      title: "Commit Identity",
       foot: () => `Saved in ~/.gitconfig.${model.repo ? ` A repository can use its own identity, see ${model.repo.name} in the sidebar.` : ""}`,
       rows: [
         gitEdit("global", "user.name", "Name", { shown: () => config("global", "user.name") ?? "Not set", placeholder: "Your Name" }),
@@ -471,7 +471,7 @@ export const gitSection: Section = {
     },
     {
       title: "Signing",
-      foot: "Signing keys are listed in Accounts › SSH keys. Git’s own settings are saved in ~/.gitconfig and also apply in Terminal.",
+      foot: "Signing keys are listed in Accounts › SSH Keys. Git’s own settings are saved in ~/.gitconfig and also apply in Terminal.",
       rows: [
         {
           ...gitSwitch("global", "commit.gpgsign", "Sign commits", false),
@@ -499,6 +499,22 @@ export const gitSection: Section = {
               },
             ]
           : []),
+      ],
+    },
+    {
+      title: "Commits",
+      rows: [
+        prefRow("oxbow.git.runHooks", "Run Git hooks", "switch", {
+          sub: () => (prefs.get("oxbow.git.runHooks") ? "pre-commit, commit-msg and pre-push from .git/hooks" : "Commits, merges and pushes add --no-verify"),
+        }),
+        prefRow("oxbow.commit.subjectGuide", "Subject line guide", "popup", {
+          sub: "A soft marker in the commit message field",
+          options: () => [
+            { value: 50, label: "50 characters" },
+            { value: 72, label: "72 characters" },
+            { value: 0, label: "Off" },
+          ],
+        }),
       ],
     },
     {
@@ -548,23 +564,7 @@ export const gitSection: Section = {
       ],
     },
     {
-      title: "Commits",
-      rows: [
-        prefRow("oxbow.git.runHooks", "Run Git hooks", "switch", {
-          sub: () => (prefs.get("oxbow.git.runHooks") ? "pre-commit, commit-msg and pre-push from .git/hooks" : "Commits, merges and pushes add --no-verify"),
-        }),
-        prefRow("oxbow.commit.subjectGuide", "Subject line guide", "popup", {
-          sub: "A soft marker in the commit message field",
-          options: () => [
-            { value: 50, label: "50 characters" },
-            { value: 72, label: "72 characters" },
-            { value: 0, label: "Off" },
-          ],
-        }),
-      ],
-    },
-    {
-      title: "Git executable & output",
+      title: "Git Executable & Output",
       foot: "Oxbow reads history, graphs and diffs with its built-in engine and calls your Git for everything that changes the repository, so hooks and credentials behave as in Terminal.",
       rows: [
         {
@@ -592,7 +592,13 @@ export const safetySection: Section = {
   groups: () => [
     confirmationGroup(),
     {
-      title: "Secrets check",
+      title: "Secrets Check",
+      resetLabel: "Secret Patterns",
+      setting: {
+        kind: "prefGroup", keys: ["oxbow.secrets.patterns"],
+        resetWarning: "Your custom secret patterns will be removed.",
+      },
+      foot: "Your patterns are checked together with the built-in set: keys of AWS, GitHub, GitLab, Slack, Stripe, Google and OpenAI, private keys, and names like *API_KEY*, *SECRET*, *TOKEN*, *PASSWORD* that get a value.",
       rows: [
         {
           ...prefRow("oxbow.commit.checkSecrets", "Check for secrets before committing", "switch", {
@@ -603,16 +609,6 @@ export const safetySection: Section = {
           }),
           control: { type: "switch", get: () => prefs.get("oxbow.commit.checkSecrets"), set: (on) => (on ? prefs.set("oxbow.commit.checkSecrets", true) : checkSecretsOff()) },
         },
-      ],
-    },
-    {
-      title: "Secret patterns",
-      setting: {
-        kind: "prefGroup", keys: ["oxbow.secrets.patterns"],
-        resetWarning: "Your custom secret patterns will be removed.",
-      },
-      foot: "Your patterns are checked together with the built-in set: keys of AWS, GitHub, GitLab, Slack, Stripe, Google and OpenAI, private keys, and names like *API_KEY*, *SECRET*, *TOKEN*, *PASSWORD* that get a value.",
-      rows: [
         ...prefs.get("oxbow.secrets.patterns").map((p, i): Row => ({
           id: `secret:${i}`,
           label: p.pattern,
@@ -647,7 +643,7 @@ export const safetySection: Section = {
         ...(model.trusted.length ? [] : [{ id: "trusted:none", label: "No trusted repositories with such settings yet" } as Row]),
       ],
     },
-    ...recoveryGroups(),
+    recoveryGroup(),
   ],
 };
 
@@ -692,6 +688,7 @@ export const repoSection: Section = {
       {
         title: "Identity",
         id: REPOSITORY_IDENTITY_GROUP,
+        collapsed: () => !ownIdentity(),
         rows: [
           {
             id: "git:local:identity",
@@ -727,7 +724,6 @@ export const repoSection: Section = {
           { ...gitEdit("local", "user.email", "Email", { shown: () => config("local", "user.email") ?? "", placeholder: "you@work.example" }), off: () => !ownIdentity() },
         ],
       },
-      worktreeFilesGroup(r),
       {
         title: "Remotes",
         rows: [
@@ -741,8 +737,8 @@ export const repoSection: Section = {
         ],
       },
       {
-        title: "Branches",
-        foot: `Oxbow doesn’t force push protected branches or rewrite their commits that are already pushed: no Amend, Edit Message, Drop, Squash, Split, Edit Stack, Reset or rebase of those. Revert undoes such a commit. Commits not pushed yet stay editable. Kept as ${PROTECTED_KEY} in .git/config. The production branch sets the graph’s main line and the starting point for prefixes configured in Git › Branches.`,
+        title: "Branch Defaults",
+        foot: "Sets the main line in History and the starting point for prefixes in Git › Branches.",
         rows: [
           {
             id: "git:local:oxbow.productionBranch",
@@ -767,14 +763,19 @@ export const repoSection: Section = {
             },
             setting: gitSetting("local", () => [["oxbow.productionBranch", production.chosen]], ["oxbow.productionBranch"]),
           },
-          ...protectedRows(r.protected ?? { branches: [], default: true }),
         ],
+      },
+      {
+        title: "Protected Branches",
+        foot: `Oxbow doesn’t force push protected branches or rewrite their commits that are already pushed: no Amend, Edit Message, Drop, Squash, Split, Edit Stack, Reset or rebase of those. Revert undoes such a commit. Commits not pushed yet stay editable. Kept as ${PROTECTED_KEY} in .git/config.`,
+        rows: protectedRows(r.protected ?? { branches: [], default: true }),
       },
       {
         title: "Checks Before Commit",
         foot: "Kept as oxbow.check in .git/config, in the order they run. They run after the secrets check, also for Amend, Add to Commit and Fix a Mistake; their output goes to the Console. In a Restricted repository none runs.",
         rows: checkRows(r.checks ?? [], r.restricted),
       },
+      worktreeFilesGroup(r),
       {
         title: "Storage",
         rows: [

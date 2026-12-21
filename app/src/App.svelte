@@ -2287,7 +2287,7 @@
     if (!repo || !history?.head.branch) return;
     if (!(await api.githubAccount().catch(() => null))) {
       confirm.say("Sign in to GitHub in Settings › Accounts first.", "warn");
-      api.openSettings();
+      api.openSettings("accounts");
       return;
     }
     await run(startPublish(repo.path, repo.name, history.head.branch, headColor));
@@ -2307,7 +2307,7 @@
     const request = await startPublishGitLab(repo.path, repo.name, history.head.branch, headColor);
     if (!request) {
       confirm.say("Sign in to GitLab in Settings › Accounts first, or check that its server answers.", "warn");
-      api.openSettings();
+      api.openSettings("accounts");
       return;
     }
     await run(request);

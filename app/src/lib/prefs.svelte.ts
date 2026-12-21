@@ -617,13 +617,13 @@ function isDefault(key: PrefKey, value: unknown): boolean {
   return keys.length === fallbackKeys.length && fallbackKeys.every((k) => Object.hasOwn(value, k) && (value as Record<string, unknown>)[k] === (fallback as Record<string, unknown>)[k]);
 }
 
-/** Read inside an effect that loads diffs, so it loads them again when Diff & Text changes how
+/** Read inside an effect that loads diffs, so it loads them again when Diff changes how
  *  the backend makes them. */
 export function diffSettings(ignoreWhitespace = false): string {
   return `${prefs.get("oxbow.diff.contextLines")}:${ignoreWhitespace}:${prefs.get("oxbow.diff.maxLines")}`;
 }
 
-/** Whether code views start on the whole file, from Diff & Text. */
+/** Whether code views start on the whole file, from Diff. */
 export function wholeByDefault(): boolean {
   return prefs.get("oxbow.diff.view") === "full";
 }

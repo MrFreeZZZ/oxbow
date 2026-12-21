@@ -124,30 +124,18 @@ export const branchesSection: Section = {
   child: true,
   groups: () => [
     {
-      title: "Branch behavior",
-      foot: "Saved in ~/.gitconfig. The production branch and protected branches are set for each repository in This Repository; branch colors in Appearance.",
+      title: "Creating a Branch",
       rows: [
-        gitEdit("global", "init.defaultBranch", "Default branch for new repositories", { mono: false, shown: () => config("global", "init.defaultBranch") ?? "master (Git’s default)", placeholder: "main" }),
-        gitSwitch("global", "rebase.updateRefs", "Move stacked branches along when rebasing", true, { sub: "git rebase --update-refs: branches built on the rebased one follow it" }),
-      ],
-    },
-    {
-      title: "New branch names",
-      rows: [
-        prefRow("oxbow.branch.cleanNames", "Clean up names as you type", "switch", {
+        prefRow("oxbow.branch.uncommitted", "Uncommitted files", "seg", {
           sub: () =>
-            prefs.get("oxbow.branch.cleanNames") ? "CSV Export becomes csv-export: spaces turn into dashes, and characters git refuses go" : "Names stay as typed; Create Branch waits until git can take one",
+            prefs.get("oxbow.branch.uncommitted") === "bring"
+              ? "They come along to the new branch, as with git switch -c"
+              : "They stay behind in a stash, “Before switching to” the new branch; Apply it when you come back",
+          options: () => [
+            { value: "bring", label: "Come along" },
+            { value: "stash", label: "Stay behind" },
+          ],
         }),
-        prefRow("oxbow.branch.lowercase", "Make names lowercase", "switch", { sub: "Login-Timeout becomes login-timeout", off: cleanOff }),
-        prefRow("oxbow.branch.firstPrefix", "A new name starts with", "popup", {
-          sub: "The prefix in the Name box when the sheet opens",
-          options: () => [{ value: "last", label: "The prefix used last" }, ...prefixes().map((p) => ({ value: p.prefix, label: p.prefix })), { value: "", label: "No prefix" }],
-        }),
-      ],
-    },
-    {
-      title: "Where a new branch starts",
-      rows: [
         prefRow("oxbow.branch.prefixStart", "Let the prefix choose", "switch", {
           sub: () => {
             const from = prefixes().filter((p) => p.from === "production").map((p) => p.prefix);
@@ -160,16 +148,20 @@ export const branchesSection: Section = {
               ? "A branch from the production branch starts at its latest commit on the remote, unless yours has commits of its own"
               : "A branch starts where the local branch is, even when the remote has moved on",
         }),
-        prefRow("oxbow.branch.uncommitted", "Uncommitted files", "seg", {
-          sub: () =>
-            prefs.get("oxbow.branch.uncommitted") === "bring"
-              ? "They come along to the new branch, as with git switch -c"
-              : "They stay behind in a stash, “Before switching to” the new branch; Apply it when you come back",
-          options: () => [
-            { value: "bring", label: "Come along" },
-            { value: "stash", label: "Stay behind" },
-          ],
+      ],
+    },
+    {
+      title: "New Branch Names",
+      rows: [
+        prefRow("oxbow.branch.firstPrefix", "A new name starts with", "popup", {
+          sub: "The prefix in the Name box when the sheet opens",
+          options: () => [{ value: "last", label: "The prefix used last" }, ...prefixes().map((p) => ({ value: p.prefix, label: p.prefix })), { value: "", label: "No prefix" }],
         }),
+        prefRow("oxbow.branch.cleanNames", "Clean up names as you type", "switch", {
+          sub: () =>
+            prefs.get("oxbow.branch.cleanNames") ? "CSV Export becomes csv-export: spaces turn into dashes, and characters git refuses go" : "Names stay as typed; Create Branch waits until git can take one",
+        }),
+        prefRow("oxbow.branch.lowercase", "Make names lowercase", "switch", { sub: "Login-Timeout becomes login-timeout", off: cleanOff }),
       ],
     },
     {
@@ -178,6 +170,14 @@ export const branchesSection: Section = {
       rows: [
         ...prefixRows(),
         prefRow("oxbow.branch.repoPrefixes", "Also offer the prefixes this repository uses", "switch", { sub: "Such as renovate/ or a teammate’s own, under the list, with how many branches have them" }),
+      ],
+    },
+    {
+      title: "Branch Behavior",
+      foot: "Saved in ~/.gitconfig. The production branch and protected branches are set for each repository in This Repository; branch colors in Appearance.",
+      rows: [
+        gitEdit("global", "init.defaultBranch", "Default branch for new repositories", { mono: false, shown: () => config("global", "init.defaultBranch") ?? "master (Git’s default)", placeholder: "main" }),
+        gitSwitch("global", "rebase.updateRefs", "Move stacked branches along when rebasing", true, { sub: "git rebase --update-refs: branches built on the rebased one follow it" }),
       ],
     },
   ],

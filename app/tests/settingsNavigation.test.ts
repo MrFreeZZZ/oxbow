@@ -5,7 +5,11 @@ import { settingsRoute, settingsSection } from "../src/lib/settingsNavigation.ts
 test("first Settings load and an existing window resolve the same destination", () => {
   const destinations = {
     "undo-history": { section: "safety", group: "undo-history" },
-    updates: { section: "general" },
+    updates: { section: "updates" },
+    diff: { section: "filters", group: "text-filters" },
+    "diff-limits": { section: "diff", group: "diff-limits" },
+    accounts: { section: "accounts" },
+    "repository-identity": { section: "repo", group: "repository-identity" },
     commands: { section: "commands" },
     keys: { section: "keys" },
     general: { section: "general" },

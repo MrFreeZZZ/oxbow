@@ -151,7 +151,7 @@
     </div>
     {#if openable && openAction.reason}<p class="tip">{openAction.reason}</p>{/if}
     {#if kind === "limited"}
-      <p class="tip">Change the limit in <button class="link" onclick={() => api.openSettings()}>Settings › Diff & Text</button>.</p>
+      <p class="tip">Change the limit in <button class="link" onclick={() => api.openSettings("diff-limits")}>Settings › Diff</button>.</p>
     {/if}
   {:else if kind === "mode" && file.mode}
     <div class="top">

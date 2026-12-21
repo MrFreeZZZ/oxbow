@@ -98,12 +98,15 @@
     color: var(--text2);
   }
 
-  @media (max-width: 780px) {
+  @container settings (width < 820px) {
     .key-tools {
-      flex-wrap: wrap;
       margin: -6px -14px 0;
       padding: 6px 14px 8px;
     }
+  }
+
+  @container settings (width < 920px) {
+    .key-tools { flex-wrap: wrap; }
 
     .key-search {
       flex: 1 1 100%;

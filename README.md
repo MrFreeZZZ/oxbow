@@ -212,12 +212,12 @@ If the logs don’t contain the work, choose **Deep Recovery → Scan**. The sca
 
 ## Make Oxbow yours
 
-Search **Settings** for `font size` to find the controls for code and terminal text. Choose **Changed** to see settings you’ve saved. Use the gear beside a setting to check its default or choose **Reset Setting**.
+Open **Settings → Appearance → Fonts & Spacing** or search for `font size` to adjust code and terminal text. Choose **Diff → Text Filters** to manage custom filters. Choose **Changed** to see settings you’ve saved. Use the gear beside a setting to check its default or choose **Reset Setting**.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-general-dark.png">
-    <img src="docs/images/settings-general-light.png" width="940" alt="General settings with grouped sidebar navigation, the Changed filter and a dot beside Show Open in Editor button">
+    <img src="docs/images/settings-general-light.png" width="940" alt="General settings with grouped sidebar navigation, the Changed filter, startup options and repository tabs">
   </picture>
 </p>
 

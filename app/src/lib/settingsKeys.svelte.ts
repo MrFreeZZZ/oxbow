@@ -9,22 +9,30 @@ import { fits, nameOf, shortcutEdit } from "./shortcutEdit.svelte";
 import { bindingsOf, changedKeys, commandIds, commandOf, defaultsOf, startsWith, strokeOf, type ShortcutId } from "./shortcuts";
 
 const KEY_GROUPS: { title: string; categories: string[]; foot?: string }[] = [
+  { title: "Git", categories: ["Git"] },
+  { title: "Changes", categories: ["Changes"], foot: "In the commit message or the changed files list." },
   { title: "File", categories: ["Preferences", "File"] },
   { title: "Go", categories: ["Go"] },
   { title: "Search", categories: ["Search"] },
   { title: "View", categories: ["View"] },
   { title: "Tabs", categories: ["Tabs"], foot: "With two or more repositories open in the window." },
   { title: "Custom Commands", categories: ["Custom"] },
-  { title: "Git", categories: ["Git"] },
-  { title: "Changes", categories: ["Changes"], foot: "In the commit message or the changed files list." },
   { title: "Edit Stack", categories: ["Edit Stack"], foot: "On the Edit Stack screen. A key alone works while no text field has the cursor." },
   { title: "Bisect", categories: ["Bisect"], foot: "While bisecting, in History. A key alone works while no text field has the cursor." },
 ];
 
+// Keep the most common Git actions first without reordering commands in other menus.
+const gitOrder: ShortcutId[] = [
+  "commit", "fetch", "pull", "push", "checkout", "branch", "stash", "stashStaged", "undo", "redo", "fixMistake",
+  "resolve", "applyNonConflicting", "newChangelist", "commitChangelist", "pullRebase", "pullMerge", "publish",
+  "publishGitHub", "publishGitLab", "newWorktree", "editStack", "splitCommit", "savePatches", "applyPatches", "clone", "newRepo",
+];
+const gitRank = new Map(gitOrder.map((id, i) => [id, i]));
+
 const mac = navigator.platform.startsWith("Mac");
 
 const overrides: Group = {
-  title: "Shortcut overrides",
+  title: "Shortcut Overrides",
   setting: {
     kind: "prefGroup", keys: ["oxbow.keyboard.shortcuts"],
     resetWarning: "Your custom keyboard shortcuts will be removed and the default shortcuts will be restored.",
@@ -90,6 +98,7 @@ export function searchKey(event: KeyboardEvent) {
 
 export const keysSection: Section = {
   id: "keys",
+  head: "Tools",
   label: "Keyboard Shortcuts",
   groups: () => {
     if (model.changedOnly) return [{ ...overrides, detail: undefined, rows: commandIds().map(keyRow) }];
@@ -99,6 +108,7 @@ export const keysSection: Section = {
     // Global search must be able to reveal a category hidden by the shortcut filter.
     return [overrides, ...KEY_GROUPS.flatMap(({ title, categories, foot }, index) => {
       const ids = shown.filter((id) => categories.includes(commandOf(id).category));
+      if (categories.includes("Git")) ids.sort((a, b) => (gitRank.get(a) ?? gitOrder.length) - (gitRank.get(b) ?? gitOrder.length));
       return ids.length ? [{ id: "keys-category-" + index, title, foot, rows: ids.map(keyRow) }] : [];
     })];
   },

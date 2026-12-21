@@ -35,7 +35,10 @@
     return {
       "general": iconGeneral,
       "settings": iconGeneral,
+      "updates": iconRefreshCw,
       "theme": iconTheme,
+      "fonts": iconText,
+      "filters": iconSlidersHorizontal,
       "diff": iconDiff,
       "keys": iconKeys,
       "keyboard": iconKeys,

@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The Diff & Text preview: a small change drawn with the same code styles as the real diffs,
+  // The code preview: a small change drawn with the same code styles as the real diffs,
   // in the layout, context lines and word highlighting chosen above it.
 
   import { EMPTY_RANGES } from "./browseCodeSyntax";

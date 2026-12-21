@@ -135,13 +135,17 @@ test("keyboard aliases find commands across categories and in saved overrides", 
   )((value: unknown) => value, model, commandIds, commandOf,
     (id: ShortcutId) => changedKeys(id, { push: ["Mod+Shift+K"], pull: [] }),
     (id: ShortcutId) => commandOf(id).category + ": " + commandOf(id).title, { note: () => null });
+  model.query = "git";
+  const categories = section.groups();
+  assert.deepEqual(categories.slice(0, 3).map(group => group.title), ["Shortcut Overrides", "Git", "Changes"]);
+  assert.deepEqual(categories[1].rows.slice(0, 4).map(row => row.id), ["keys:commit", "keys:fetch", "keys:pull", "keys:push"]);
   for (const changedOnly of [false, true]) {
     model.changedOnly = changedOnly;
     for (const query of ["hotkeys push", "keybindings push", "keyboard push", "hotkeys pull"]) {
       model.query = query;
       const groups = section.groups().map((group) => filterGroup(section.label, group, searchTerms(query),
         changedOnly ? (key) => key === "oxbow.keyboard.shortcuts" : undefined)).filter(Boolean);
-      assert.deepEqual(groups.map((group) => group?.title), [changedOnly ? "Shortcut overrides" : "Git"]);
+      assert.deepEqual(groups.map((group) => group?.title), [changedOnly ? "Shortcut Overrides" : "Git"]);
       const expected = query.endsWith("push") ? ["keys:push"] :
         changedOnly ? ["keys:pull"] : ["keys:pull", "keys:pullRebase", "keys:pullMerge"];
       assert.deepEqual(groups[0]?.rows.map((row) => row.id), expected);
