@@ -16,10 +16,10 @@
     "@codemirror/language": "~6.13.1",
     "@codemirror/state": "~6.7.6",
     "@codemirror/view": "~6.44.3",
-    "@shikijs/engine-javascript": "~4.6.1",
-    "@shikijs/engine-oniguruma": "~4.6.1",
-    "@shikijs/langs": "~4.6.1",
-    "@shikijs/primitive": "~4.6.1",
+    "@shikijs/engine-javascript": "~4.7.0",
+    "@shikijs/engine-oniguruma": "~4.7.0",
+    "@shikijs/langs": "~4.7.0",
+    "@shikijs/primitive": "~4.7.0",
     "@tauri-apps/api": "~2.13.0",
     "@tauri-apps/plugin-dialog": "~2.9.0",
     "marked": "18.4.2",
@@ -33,7 +33,7 @@
     "svelte": "^5.61.1",
     "svelte-check": "^4.8.1",
     "typescript": "^6.0.3",
-    "vite": "^8.4.4"
+    "vite": "^8.4.5"
   },
   "engines": {
     "node": ">=26.15.0",

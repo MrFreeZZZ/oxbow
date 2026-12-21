@@ -2,7 +2,7 @@ import type { LucideName } from "./LucideIcon.svelte";
 import type { ObjectKind } from "./objects";
 import type { Icon } from "./confirm.svelte";
 
-// Lucide 0.468.0, shared by LucideIcon and the DOM button in diffScroll.
+// Lucide 1.94.0, shared by LucideIcon and the DOM button in diffScroll.
 export const lucideArrowUp = "m5 12 7-7 7 7M12 19V5";
 
 export const actionIconNames: Record<Icon, LucideName> = {
