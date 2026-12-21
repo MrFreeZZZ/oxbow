@@ -8,7 +8,7 @@
   import RepoTabStrip, { type ProjectTabActions } from "./lib/RepoTabStrip.svelte";
   import { api, apiForSession, settings, type RepoProject, type RepoSessionId } from "./lib/api";
   import { setBackgroundContext } from "./lib/background.svelte";
-  import { keepCommitMessage, keepMessagesForRestart } from "./lib/commitDrafts.svelte";
+  import { keepCommitMessage, keepMessagesForRestart, rememberCommitForm } from "./lib/commitDrafts.svelte";
   import { themeStore } from "./lib/themeStore.svelte";
   import { FIRST_HISTORY_PAGE } from "./lib/historyLoad.svelte";
   import type { RepoScope } from "./lib/repoScope";
@@ -52,6 +52,7 @@
     });
     return () => { current = false; };
   });
+  let recentViews = $state.raw<RepoSessionId[]>([]);
   const screens = new Map<RepoSessionId | null, { screen: App; scope: RepoScope }>();
   function register(scope: RepoScope, screen: App) {
     screens.set(scope.id, { screen, scope });
@@ -144,6 +145,11 @@
       if (main && launched && tabsEnabled && (active !== activeId || next.length !== tabs.length
         || nextProjects !== projects || next.some((tab, i) => tab.id !== tabs[i].id))) {
         saveTabLayout(next, manager.layoutActive, undefined, nextProjects);
+      }
+      if (active !== activeId || tabs !== next) {
+        const open = new Set(next.filter(tab => !isPending(tab)).map(tab => tab.id));
+        recentViews = [...new Set([...(active === null ? [] : [active]), ...recentViews, ...open])]
+          .filter(id => open.has(id)).slice(0, 5);
       }
       tabs = next;
       projects = nextProjects;
@@ -442,6 +448,7 @@
       listen<string>("trust-changed", ({ payload }) => { for (const { screen } of screens.values()) screen.trustChanged(payload); }),
       window.listen<string>("open-file-error", ({ payload }) => { if (activeId === null) report(payload); }),
       listen<string>("worktree-removed", ({ payload }) => {
+        rememberCommitForm(payload, false);
         if (main) removeSavedWorktree(payload);
         void manager.removeRestored(payload).catch(report);
       }),
@@ -537,7 +544,7 @@
   {openPath} />
 {#each tabs as tab (tab.id)}
   {#if !isPending(tab)}
-    <RepoTabView {register} {tab} active={!showingHome && activeId === tab.id} {blocked} {launched} {folderEditorName} bind:sideHidden
+    <RepoTabView {register} {tab} cold={!recentViews.includes(tab.id)} active={!showingHome && activeId === tab.id} {blocked} {launched} {folderEditorName} bind:sideHidden
       tabStrip={tabsEnabled && !showingHome && activeId === tab.id ? tabStrip : undefined}
       showHome={tabsEnabled ? showHome : undefined}
       stepRepoTab={tabsEnabled && visibleTabs.length > 1 ? stepTab : undefined}

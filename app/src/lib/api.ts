@@ -294,8 +294,8 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   /** With `focus`, also the history of Current Branch Only: `History.focus`. With `quiet`, a
    *  refresh for no action of the window's own: what the watch saw no change in isn't asked of
    *  git again, and `History.unchanged` says when nothing changed. */
-  history: (limit: number, until: string | null = null, known: string | null = null, focus = false, quiet = false, knownSnapshot?: number) =>
-    invoke<WireHistory>("history", { limit, until, known, focus, quiet, knownSnapshot, lane: "history" }).then(expandHistory),
+  history: (limit: number, until: string | null = null, known: string | null = null, focus = false, quiet = false, knownSnapshot?: number, reuse?: "watch" | "page") =>
+    invoke<WireHistory>("history", { limit, until, known, focus, quiet, knownSnapshot, reuse, lane: "history" }).then(expandHistory),
   /** What the folders of the worktrees and submodules the last history listed have, each passed
    *  to `onState` as soon as it is read. One read before `since` (ms) is read again even when
    *  it shows no change. A newer call stops this one. */
@@ -319,7 +319,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
     invoke<DiffPage>("commit_diff_page", { id, from, budget, wholeFile, lane, ignoreWhitespace }),
   /** Stop the reads running in these lanes: their answers are no longer wanted. */
   stopReads: (lanes: string[]) => invoke<void>("stop_reads", { lanes }),
-  compare: (base: string, target: string, mode: CompareMode) => invoke<Comparison>("compare", { base, target, mode }),
+  compare: (base: string, target: string, mode: CompareMode, lane?: string) => invoke<Comparison>("compare", { base, target, mode, lane }),
   /** A file of `commit` beside the file on disk. */
   compareWorkingTree: (base: string, scope: WorkingScope, lane: string) =>
     invoke<WorkingComparison>("compare_working_tree", { base, scope, lane }),

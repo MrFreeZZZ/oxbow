@@ -60,7 +60,7 @@ export function candidatePages(
       }
     }
     total = page.total ?? total;
-    const index = page.items.findIndex(r => r.id === selectedId);
+    const index = page.items.findIndex(r => r.id.toLowerCase() === selectedId?.toLowerCase());
     if (index >= 0) selectedAt = start + index;
     pages.set(start, { items: page.items, next: page.next });
     if (pages.size > 9) {
@@ -72,7 +72,7 @@ export function candidatePages(
 
   function load(index: number): Promise<void> {
     const start = startOf(index);
-    if (closed || pages.has(start) || (start && (!pages.get(0)?.next || start >= (total ?? Infinity)))) {
+    if (closed || index < 0 || index >= (total ?? Infinity) || pages.has(start) || (start && (!pages.get(0)?.next || start >= (total ?? Infinity)))) {
       return Promise.resolve();
     }
     let request = pending.get(start);

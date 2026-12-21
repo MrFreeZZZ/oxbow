@@ -45,9 +45,14 @@ const pushed = (history: Protecting, row: HistoryRow) => !row.unpushed && histor
 
 /** An exact remote tip is conclusive even while History checks other branches. */
 export function amendPublished(history: Pick<History, "remotes" | "refs" | "unpushedPending">, head: HistoryRow | null): boolean | null {
-  if (!head || !history.remotes.length || !history.refs.some(ref => ref.kind === "remote")) return false;
-  if (history.refs.some(ref => ref.kind === "remote" && ref.target === head.id)) return true;
-  if (head.unpushed) return false;
+  if (!head || !history.remotes.length) return false;
+  let remote = false;
+  for (const ref of history.refs) {
+    if (ref.kind !== "remote") continue;
+    if (ref.target === head.id) return true;
+    remote = true;
+  }
+  if (!remote || head.unpushed) return false;
   return history.unpushedPending ? null : true;
 }
 

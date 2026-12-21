@@ -454,10 +454,10 @@ export interface BlameOptions {
 }
 
 export type CompareMode = "split" | "tips";
-export type ComparisonHistory = {
+export interface ComparisonHistory {
   revision: number;
   items: import("./customComparison").ComparisonQuery[];
-};
+}
 
 export interface CompareCommit {
   id: string;
@@ -466,7 +466,9 @@ export interface CompareCommit {
   time: number;
 }
 
-export type CompareCandidate = CompareCommit & { authorEmail: string };
+export interface CompareCandidate extends CompareCommit {
+  authorEmail: string;
+}
 
 export interface CompareCandidatesPage {
   items: CompareCandidate[];
@@ -543,7 +545,7 @@ export interface DiffLine {
   /** The line ends with CRLF; `text` leaves the CR out. */
   cr?: boolean;
   noEol?: boolean;
-  words: WordPart[] | null;
+  words?: WordPart[] | null;
   /** An added line that looks like it holds a secret: what it looks like, e.g. "GitHub token". */
   secret?: string | null;
 }

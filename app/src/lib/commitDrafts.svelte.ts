@@ -81,12 +81,23 @@ export function savedMessage(repo: string): unknown {
 /** The folder `from` was moved to `to`: its commit message goes along, unless `to` has one of
  *  its own. True when it went. */
 export function moveMessage(from: string, to: string): boolean {
+  if (from === to) return false;
+  if (commitFormOpen(from)) {
+    rememberCommitForm(to, true);
+    if (commitFormOpen(to)) rememberCommitForm(from, false);
+  }
   const draft = draftFor(from);
-  if (!draft.summary.trim() && !draft.description.trim() && !draft.amend) return false;
+  if (!draft.summary.trim() && !draft.description.trim() && !draft.amend) {
+    releaseDraft(from);
+    return false;
+  }
   const there = draftFor(to);
-  if (there.summary.trim() || there.description.trim() || there.amend) return false;
+  if (there.summary.trim() || there.description.trim() || there.amend) {
+    releaseDraft(from);
+    return false;
+  }
   Object.assign(there, $state.snapshot(draft));
-  saveDraft(to, there);
+  if (keepCommitMessage(to)) return true; // Keep the original on disk if storage is full.
   drafts.delete(from);
   saveDraft(from, { summary: "", description: "", amend: false, amendOn: null, prefilled: "", templateChecked: false, template: null, signOff: false, changelist: null });
   return true;
@@ -134,6 +145,10 @@ export async function initializeTemplate(draft: Draft, read: () => Promise<strin
   draft.summary = summary.replace(/[\u2028\u2029]+/g, " ");
   draft.description = description;
   draft.template = comparableMessage([draft.summary, description.trim()].filter(Boolean).join("\n\n"));
+}
+
+export function releaseDraft(repo: string) {
+  if (!keepCommitMessage(repo)) drafts.delete(repo);
 }
 
 /** A closing tab must keep its message even when storage was full during typing. */

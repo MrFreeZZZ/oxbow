@@ -941,6 +941,7 @@
   const pickedUntracked = $derived(pickedFiles("untracked"));
   const pickedStaged = $derived(pickedFiles("staged"));
   const stageOffer = $derived.by(() => {
+    if (!formOpen || staged.length || emptyCommit || draft.amend || draft.changelist) return null;
     const selected = shownLists.flatMap(({ list, shown }) => {
       const group = keyOf(list.id);
       const ticks = ticksOf(group);
@@ -1468,11 +1469,10 @@
     amendFilter = { text: "" };
     onCommitOpen({ changelist: draft.changelist });
   }
-  const amendedCount = $derived(new Set([...lastFiles, ...staged].map((f) => f.path)).size);
 
   /** The part of the open file staged in part that the other side holds. */
   const openFile = $derived(shown?.kind === "file" ? shown : null);
-  const openUnstaged = $derived(openFile ? ([...conflicted, ...unstaged].find((f) => f.path === openFile.path) ?? null) : null);
+  const openUnstaged = $derived(openFile ? (conflicted.find((f) => f.path === openFile.path) ?? unstagedByPath.get(openFile.path) ?? null) : null);
   const openStaged = $derived(openFile ? (stagedByPath.get(openFile.path) ?? null) : null);
   /** Files of every file of a side shown, with their lines, for the heading over them. */
   const sideFiles = $derived.by(() => {
@@ -1494,7 +1494,7 @@
     const list = draft.changelist;
     const targetGroup: List = list ? keyOf(list) : "staged";
     const foldKey: DiffSectionKey = list ? keyOf(list) : "Staged";
-    if (overview && graphHidden) {
+    if (overview || !historyOpen || !filesOf(targetGroup).length) {
       onCommitOpen({ changelist: list });
       return;
     }
@@ -1532,6 +1532,13 @@
       return {
         text: `${isUntracked ? "Untracked file" : "Unstaged file"} — not in this commit`,
         primary: { label: "Stage File", run: () => stageIn(shownGroup ?? "unstaged", [openUnstaged], { fromBanner: true }) },
+        secondary: stagedAction,
+      };
+    }
+    if (current.kind === "files" && sideFiles.length) {
+      return {
+        text: "Selected changes are outside this commit",
+        primary: null,
         secondary: stagedAction,
       };
     }
@@ -1668,7 +1675,7 @@
     style:--selection-border={`color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`}>
     <div class="commit-slot">
       <CommitForm bind:this={commitForm} bind:empty={emptyCommit} bind:formOpen={() => formOpen, setFormOpen} compact
-        onOpen={onCommitOpen} onShowTarget={showCommitTarget} {draft} {branch} {color} {head} {locked} {pushed} {staged} {unstaged} {conflicted} {amendedCount}
+        onOpen={onCommitOpen} onShowTarget={showCommitTarget} {draft} {branch} {color} {head} {locked} {pushed} {staged} {unstaged} {conflicted} {lastFiles}
         {hidden} {filtering} {revealCommit} {pushBlocked} {onPush} {repo}
         {stageOffer} {onChanged} {onResolve} {operationInProgress} blockCommit={indexBlocked} lists={lists?.lists ?? null} listFiles={grouped.lists} />
     </div>
@@ -1816,7 +1823,7 @@
       {/if}
       <ChangesDiff
         {...diffProps}
-        inCommit={shown?.kind === "all" && !emptyCommit && (draft.changelist ? shown.list === draft.changelist : shown.side === "staged")}
+        inCommit={formOpen && sideFiles.length > 0 && shown?.kind === "all" && !emptyCommit && (draft.changelist ? shown.list === draft.changelist : shown.side === "staged")}
         blocked={indexBlocked || !reads.diffReady}
         feedback={indexFeedbackIn(shownGroup, reads)}
         act={(request) => act(request, shownGroup ?? undefined, reads)}

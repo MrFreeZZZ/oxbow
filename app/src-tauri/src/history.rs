@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use oxbow_core::recovery::Recovery;
 use oxbow_core::{CommitDetail, DiffContext, DiffPage, FileDiff, FolderState, History, HistoryOptions};
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::CommandResult;
-use crate::session::CandidateCursor;
+use crate::session::{Address, CandidateCursor};
 use crate::session::{Cached, RepoRequest, Session, at, blocking, current, current_full, read};
 
 fn check_cancel(cancel: &AtomicBool) -> oxbow_core::Result<()> {
@@ -27,6 +27,24 @@ pub(crate) fn in_lane<T>(
     let result = oxbow_core::cli::stoppable(cancel, work);
     check_cancel(cancel)?;
     result
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum HistoryReuse {
+    Watch,
+    Page,
+}
+
+fn should_reopen(options: &HistoryOptions, opened_at: Option<u64>, reuse: Option<HistoryReuse>, prior: bool) -> bool {
+    // Graph scope and page size say nothing about why a read was requested.
+    let may_reuse = match reuse {
+        Some(HistoryReuse::Watch) => options.quiet,
+        Some(HistoryReuse::Page) => true,
+        None => false,
+    };
+    let covered = options.seen.is_some() && options.seen == opened_at;
+    (prior || options.seen.is_some_and(|seen| seen > 0)) && !(may_reuse && covered)
 }
 
 fn read_history<T>(
@@ -56,15 +74,16 @@ pub(crate) async fn history(
     focus: Option<bool>,
     quiet: Option<bool>,
     known_snapshot: Option<u64>,
+    reuse: Option<HistoryReuse>,
     lane: Option<String>,
 ) -> CommandResult<History> {
     let snapshot = session.snapshots.fetch_add(1, Ordering::Relaxed) + 1;
     // Taken together: a repository opened in between must not get this one's answer. What the
     // watch noticed is counted before the read begins: a change after it is told again.
-    let (repo, number, seen, worktree_seen, mut cache, cancel) = session
+    let (repo, number, seen, opened_at, worktree_seen, mut cache, cancel) = session
         .slot(&window, |slot| {
             let (repo, number) = slot.start_history();
-            let seen = slot.watch.as_ref().and_then(oxbow_core::Watch::seen);
+            let seen = slot.seen();
             let worktree_seen = slot.worktree_seen();
             let cancel = match lane {
                 Some(lane) => slot.lane(lane),
@@ -74,6 +93,7 @@ pub(crate) async fn history(
                 repo,
                 number,
                 seen,
+                slot.opened_at,
                 worktree_seen,
                 slot.history_cache(known_snapshot),
                 cancel,
@@ -90,7 +110,7 @@ pub(crate) async fn history(
         worktree_seen,
         quiet: quiet.unwrap_or(false),
     };
-    let refresh = !cache.is_empty() || known.is_some() || seen.is_some_and(|seen| seen > 0);
+    let refresh = should_reopen(&options, opened_at, reuse, !cache.is_empty() || known.is_some());
     let title = if cache.is_empty() {
         "Read the repository"
     } else {
@@ -114,7 +134,7 @@ pub(crate) async fn history(
             if cancel.load(Ordering::Relaxed) {
                 return false;
             }
-            slot.keep_repo(number, &fresh);
+            slot.keep_repo(number, &fresh, seen, refresh);
             slot.keep_history(number, cache, &mut history, snapshot, folders)
         })
         .filter(|kept| *kept)
@@ -165,20 +185,38 @@ pub(crate) async fn folder_states(
 }
 
 /// A deeper fetch can change the parent of a shallow commit without moving a ref.
-/// Read the shallow file off the executor even on a cache hit.
-async fn commit_key(repo: &oxbow_core::Repo, cancel: &Arc<AtomicBool>, request: String) -> CommandResult<String> {
-    let (repo, cancel) = (repo.clone(), cancel.clone());
-    blocking(move || {
-        in_lane(&cancel, || {
-            Ok(format!(
-                "{request}\0{}\0{:?}\0{}",
-                repo.workdir().display(),
-                repo.diff_options(),
-                repo.shallow_stamp()
-            ))
-        })
-    })
-    .await
+/// Keep the stamp for one complete watch generation, including changes to .git/shallow.
+async fn commit_key(
+    window: &RepoRequest,
+    repo: &oxbow_core::Repo,
+    cancel: &Arc<AtomicBool>,
+    request: String,
+) -> CommandResult<String> {
+    check_cancel(cancel).map_err(|e| e.to_string())?;
+    let session = window.state::<Session>();
+    let (seen, cached, epoch) = session
+        .slot(window, |slot| (slot.seen(), slot.shallow, slot.shallow_epoch))
+        .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;
+    let stamp = if let Some((_, stamp)) = cached.filter(|(generation, _)| Some(*generation) == seen) {
+        stamp
+    } else {
+        let copy = repo.clone();
+        let stop = cancel.clone();
+        let stamp = blocking(move || in_lane(&stop, || Ok(copy.shallow_stamp()))).await?;
+        if let Some(generation) = seen {
+            session.slot(window, |slot| {
+                if slot.seen() == seen && slot.shallow_epoch == epoch {
+                    slot.shallow = Some((generation, stamp));
+                }
+            });
+        }
+        stamp
+    };
+    Ok(format!(
+        "{request}\0{}\0{:?}\0{stamp}",
+        repo.workdir().display(),
+        repo.diff_options()
+    ))
 }
 
 #[tauri::command]
@@ -207,7 +245,7 @@ pub(crate) async fn commit_detail(
     // Files before `count_from` are counted by the diffs shown of them.
     let count = (quick != Some(true)).then_some(count_from.unwrap_or(0));
     // A commit where a shallow clone stops shows no parent until a deeper fetch.
-    let key = commit_key(&repo, &cancel, format!("detail\0{id}\0{count:?}")).await?;
+    let key = commit_key(&window, &repo, &cancel, format!("detail\0{id}\0{count:?}")).await?;
     if let Some(Cached::Detail(detail)) = session.slot(&window, |slot| slot.commits.get(&key)).flatten() {
         return Ok(detail);
     }
@@ -218,8 +256,8 @@ pub(crate) async fn commit_detail(
     let detail = Arc::new(detail);
     // What a submodule says depends on its clone here, which changes.
     if !stash_card && !detail.files.iter().any(|f| f.submodule.is_some()) {
-        let cached = Cached::Detail(detail.clone());
-        session.slot(&window, |slot| slot.commits.put(key, cached));
+        let cached = Cached::Detail(detail.clone()).entry(key);
+        session.slot(&window, |slot| slot.commits.put(cached));
     }
     Ok(detail)
 }
@@ -251,7 +289,7 @@ pub(crate) async fn commit_diff(
     } else {
         DiffContext::Compact
     };
-    let key = commit_key(&repo, &cancel, format!("diff\0{id}\0{path:?}\0{whole_file}")).await?;
+    let key = commit_key(&window, &repo, &cancel, format!("diff\0{id}\0{path:?}\0{whole_file}")).await?;
     if let Some(Cached::Diffs(diffs)) = session.slot(&window, |slot| slot.commits.get(&key)).flatten() {
         return Ok(diffs);
     }
@@ -261,8 +299,8 @@ pub(crate) async fn commit_diff(
     .await?;
     let diffs = Arc::new(diffs);
     if !diffs.iter().any(|d| d.submodule.is_some()) {
-        let cached = Cached::Diffs(diffs.clone());
-        session.slot(&window, |slot| slot.commits.put(key, cached));
+        let cached = Cached::Diffs(diffs.clone()).entry(key);
+        session.slot(&window, |slot| slot.commits.put(cached));
     }
     Ok(diffs)
 }
@@ -287,7 +325,13 @@ pub(crate) async fn commit_diff_page(
     } else {
         DiffContext::Compact
     };
-    let key = commit_key(&repo, &cancel, format!("page\0{id}\0{from}\0{budget}\0{whole_file}")).await?;
+    let key = commit_key(
+        &window,
+        &repo,
+        &cancel,
+        format!("page\0{id}\0{from}\0{budget}\0{whole_file}"),
+    )
+    .await?;
     if let Some(Cached::Page(page)) = session.slot(&window, |slot| slot.commits.get(&key)).flatten() {
         return Ok(page);
     }
@@ -297,8 +341,8 @@ pub(crate) async fn commit_diff_page(
     .await?;
     let page = Arc::new(page);
     if !page.diffs.iter().any(|d| d.submodule.is_some()) {
-        let cached = Cached::Page(page.clone());
-        session.slot(&window, |slot| slot.commits.put(key, cached));
+        let cached = Cached::Page(page.clone()).entry(key);
+        session.slot(&window, |slot| slot.commits.put(cached));
     }
     Ok(page)
 }
@@ -310,10 +354,12 @@ pub(crate) async fn compare(
     base: String,
     target: String,
     mode: oxbow_core::CompareMode,
+    lane: Option<String>,
 ) -> CommandResult<oxbow_core::Comparison> {
     let repo = current(&session, &window)?;
+    let cancel = session.lane(&window, lane);
     read(&window, at(&repo), "Compare", move || {
-        repo.compare(&base, &target, mode)
+        in_lane(&cancel, || repo.compare(&base, &target, mode))
     })
     .await
 }
@@ -343,16 +389,42 @@ pub(crate) async fn compare_working_tree(
 ) -> CommandResult<oxbow_core::WorkingComparison> {
     let repo = current(&session, &window)?;
     let cancel = session.lane(&window, Some(lane.clone()));
-    let reading = cancel.clone();
-    let mut result = read(&window, at(&repo), "Compare with the working copy", move || {
-        in_lane(&reading, || repo.compare_working_tree(&base, scope))
+    let request = window.clone();
+    let address = window
+        .address
+        .clone()
+        .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;
+    read(&window, at(&repo), "Compare with the working copy", move || {
+        read_working_comparison(
+            &request.state::<Session>(),
+            &address,
+            &repo,
+            &base,
+            scope,
+            &lane,
+            &cancel,
+        )
     })
-    .await?;
-    if session.slot(&window, |slot| {
-        slot.keep_comparison(&lane, &cancel, &mut result.comparison)
+    .await
+}
+
+fn read_working_comparison(
+    session: &Session,
+    address: &Address,
+    repo: &oxbow_core::Repo,
+    base: &str,
+    scope: oxbow_core::WorkingScope,
+    lane: &str,
+    cancel: &Arc<AtomicBool>,
+) -> oxbow_core::Result<oxbow_core::WorkingComparison> {
+    let mut result = in_lane(cancel, || repo.compare_working_tree(base, scope))?;
+    // Transfer ownership on this worker. Even a late answer after tab close
+    // must release its scratch directory before returning to the executor.
+    if session.with_slot(address, |slot| {
+        slot.keep_comparison(lane, cancel, &mut result.comparison)
     }) != Some(true)
     {
-        return Err(oxbow_core::Error::Cancelled.to_string());
+        return Err(oxbow_core::Error::Cancelled);
     }
     Ok(result)
 }
@@ -369,17 +441,23 @@ pub(crate) async fn compare_stash_with_working_copy(
     let repo = current(&session, &window)?;
     let lane = lane.unwrap_or_else(|| "stash-compare".into());
     let cancel = session.lane(&window, Some(lane.clone()));
-    let reading = cancel.clone();
-    let mut result = read(&window, at(&repo), "Compare stash with the working copy", move || {
-        in_lane(&reading, || {
+    let request = window.clone();
+    read(&window, at(&repo), "Compare stash with the working copy", move || {
+        let mut result = in_lane(&cancel, || {
             repo.compare_stash_with_working_copy(index, &id, path.as_deref())
-        })
+        })?;
+        // Transfer ownership on this worker. Even a late answer after tab close
+        // must release its scratch directory before returning to the executor.
+        if request
+            .state::<Session>()
+            .slot(&request, |slot| slot.keep_comparison(&lane, &cancel, &mut result))
+            != Some(true)
+        {
+            return Err(oxbow_core::Error::Cancelled);
+        }
+        Ok(result)
     })
-    .await?;
-    if session.slot(&window, |slot| slot.keep_comparison(&lane, &cancel, &mut result)) != Some(true) {
-        return Err(oxbow_core::Error::Cancelled.to_string());
-    }
-    Ok(result)
+    .await
 }
 
 /// The changed files of a comparison with their line counts, from the `count_from`th on: the
@@ -1109,8 +1187,127 @@ pub(crate) struct CandidatesPage {
     search_id: u64,
 }
 
+#[test]
+fn candidate_page_contract() {
+    let contract: serde_json::Value = serde_json::from_str(include_str!("../../tests/contract.json")).unwrap();
+    let json = serde_json::to_value(CandidatesPage {
+        page: oxbow_core::CandidatePage {
+            items: vec![],
+            total: None,
+            selected: None,
+            direct_id: None,
+        },
+        next: None,
+        search_id: 1,
+    })
+    .unwrap();
+    let mut keys: Vec<_> = json.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(serde_json::json!(keys), contract["CompareCandidatesPage"]);
+}
+
 fn stale_candidates() -> String {
     "Commit search expired. Reopen the list to refresh it.".to_owned()
+}
+
+/// Only the lane and blocking workers own a search. A queued or aborted IPC
+/// future must never become the last owner of its backing file.
+struct CandidateTicket {
+    cursor: std::sync::Weak<CandidateCursor>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl CandidateTicket {
+    fn acquire(&self) -> oxbow_core::Result<Arc<CandidateCursor>> {
+        check_cancel(&self.cancel)?;
+        self.cursor.upgrade().ok_or(oxbow_core::Error::Cancelled)
+    }
+}
+
+fn candidate_cursor(
+    session: &Session,
+    address: &Address,
+    lane: &str,
+    id: u64,
+    query: Option<&str>,
+) -> CommandResult<CandidateTicket> {
+    session
+        .with_slot(address, |slot| {
+            let cursor = slot.candidates(lane, id, query)?;
+            Some(CandidateTicket {
+                cursor: Arc::downgrade(cursor),
+                cancel: cursor.cancel.clone(),
+            })
+        })
+        .flatten()
+        .ok_or_else(stale_candidates)
+}
+
+fn resume_candidates(
+    session: &Session,
+    address: &Address,
+    lane: &str,
+    query: &str,
+    token: &str,
+    offset: Option<usize>,
+) -> CommandResult<(CandidateTicket, usize)> {
+    let (key, position) = token.split_once('-').ok_or_else(stale_candidates)?;
+    let id = key.parse().map_err(|_| stale_candidates())?;
+    let start = position.parse().map_err(|_| stale_candidates())?;
+    let cursor = candidate_cursor(session, address, lane, id, Some(query))?;
+    // Show all can jump directly to any visible row once the total is known.
+    Ok((cursor, offset.unwrap_or(start)))
+}
+
+fn candidate_page(
+    cursor: &CandidateCursor,
+    repo: &oxbow_core::Repo,
+    seen: Option<u64>,
+    resume: Option<usize>,
+    limit: usize,
+    selected: Option<&str>,
+) -> oxbow_core::Result<CandidatesPage> {
+    if resume.is_some() && !cursor.is_current(repo, seen)? {
+        return Err(oxbow_core::Error::Git(stale_candidates()));
+    }
+    let start = resume.unwrap_or(0);
+    let page = cursor.search.page(start, limit.clamp(1, 25), selected)?;
+    let end = start + page.items.len();
+    let next = page
+        .total
+        .is_none_or(|n| n > end)
+        .then(|| format!("{}-{end}", cursor.id));
+    Ok(CandidatesPage {
+        page,
+        next,
+        search_id: cursor.id,
+    })
+}
+
+fn candidate_total(
+    cursor: &CandidateCursor,
+    repo: &oxbow_core::Repo,
+    seen: impl FnOnce() -> Option<u64>,
+) -> oxbow_core::Result<usize> {
+    in_lane(&cursor.cancel, || {
+        let total = cursor.search.total()?;
+        if !cursor.is_current(repo, seen())? {
+            return Err(oxbow_core::Error::Git(stale_candidates()));
+        }
+        Ok(total)
+    })
+}
+
+fn publish_candidates(
+    session: &Session,
+    address: &Address,
+    lane: &str,
+    cursor: &Arc<CandidateCursor>,
+) -> oxbow_core::Result<()> {
+    if session.with_slot(address, |slot| slot.keep_candidates(lane, cursor)) != Some(true) {
+        return Err(oxbow_core::Error::Cancelled);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1126,59 +1323,40 @@ pub(crate) async fn compare_candidates_page(
     offset: Option<usize>,
 ) -> CommandResult<CandidatesPage> {
     let repo = current(&session, &window)?;
+    let request = window.clone();
+    let address = window.address.clone().ok_or_else(stale_candidates)?;
     let (previous, start, cancel) = if let Some(cursor) = cursor {
-        let (key, position) = cursor.split_once('-').ok_or_else(stale_candidates)?;
-        let id = key.parse().map_err(|_| stale_candidates())?;
-        let start = position.parse().map_err(|_| stale_candidates())?;
-        let previous = session
-            .slot(&window, |slot| slot.candidates(&lane, id, Some(&query)))
-            .flatten()
-            .ok_or_else(stale_candidates)?;
-        (Some(previous.clone()), start, previous.cancel.clone())
+        let (previous, start) = resume_candidates(&session, &address, &lane, &query, &cursor, offset)?;
+        let cancel = previous.cancel.clone();
+        (Some(previous), Some(start), cancel)
     } else {
-        (None, 0, session.lane(&window, Some(lane.clone())))
+        let cancel = session
+            .with_active_slot(&address, |slot| slot.search_lane(lane.clone()))
+            .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;
+        (None, None, cancel)
     };
     let stop = cancel.clone();
+    let name = lane.clone();
     let result = read(&window, at(&repo), "Find commits to compare", move || {
         in_lane(&stop, || {
-            let (cursor, start) = if let Some(previous) = previous {
-                if !previous.search.is_current(&repo)? {
-                    return Err(oxbow_core::Error::Git(stale_candidates()));
-                }
-                // Show all can jump directly to any visible row once the total is known.
-                (previous, offset.unwrap_or(start))
+            let session = request.state::<Session>();
+            let seen = session.slot(&request, |slot| slot.seen()).flatten();
+            let cursor = if let Some(previous) = previous {
+                previous.acquire()?
             } else {
                 let search = repo.candidate_search(&query, stop.clone())?;
-                (CandidateCursor::new(query, search, stop.clone()), 0)
+                CandidateCursor::new(query, search, stop.clone(), seen)
             };
-            let page = cursor.search.page(start, limit.clamp(1, 25), selected_id.as_deref())?;
-            let end = start + page.items.len();
-            let next = page
-                .total
-                .is_none_or(|n| n > end)
-                .then(|| format!("{}-{end}", cursor.id));
-            Ok((
-                CandidatesPage {
-                    page,
-                    next,
-                    search_id: cursor.id,
-                },
-                cursor,
-            ))
+            let page = candidate_page(&cursor, &repo, seen, start, limit, selected_id.as_deref())?;
+            publish_candidates(&session, &address, &name, &cursor)?;
+            Ok(page)
         })
     })
     .await;
-    match result {
-        Ok((page, cursor)) => session
-            .slot(&window, |slot| slot.keep_candidates(&lane, cursor))
-            .filter(|kept| *kept)
-            .map(|_| page)
-            .ok_or_else(|| oxbow_core::Error::Cancelled.to_string()),
-        Err(error) => {
-            session.slot(&window, |slot| slot.discard_candidates(&lane, &cancel));
-            Err(error)
-        }
+    if result.is_err() {
+        session.slot(&window, |slot| slot.discard_candidates(&lane, &cancel));
     }
+    result
 }
 
 #[tauri::command]
@@ -1189,18 +1367,14 @@ pub(crate) async fn compare_candidates_total(
     search_id: u64,
 ) -> CommandResult<usize> {
     let repo = current(&session, &window)?;
-    let cursor = session
-        .slot(&window, |slot| slot.candidates(&lane, search_id, None))
-        .flatten()
-        .ok_or_else(stale_candidates)?;
-    let cancel = cursor.cancel.clone();
+    let address = window.address.as_ref().ok_or_else(stale_candidates)?;
+    let ticket = candidate_cursor(&session, address, &lane, search_id, None)?;
+    let cancel = ticket.cancel.clone();
+    let request = window.clone();
     let result = read(&window, at(&repo), "Count matching commits", move || {
-        in_lane(&cursor.cancel, || {
-            let total = cursor.search.total()?;
-            if !cursor.search.is_current(&repo)? {
-                return Err(oxbow_core::Error::Git(stale_candidates()));
-            }
-            Ok(total)
+        let cursor = ticket.acquire()?;
+        candidate_total(&cursor, &repo, || {
+            request.state::<Session>().slot(&request, |slot| slot.seen()).flatten()
         })
     })
     .await;
@@ -1258,6 +1432,196 @@ mod tests {
     use super::*;
     use oxbow_core::cli::{GitCommand, private_temp_folder, run_in};
     use oxbow_core::{Action, Error, Repo};
+
+    #[test]
+    fn only_pages_and_watcher_reads_can_reuse_a_fully_watched_repository() {
+        use HistoryReuse::{Page, Watch};
+        assert!(!should_reopen(&HistoryOptions::default(), None, None, false));
+        for focus in [false, true] {
+            for limit in [oxbow_core::PAGE, 2 * oxbow_core::PAGE] {
+                let mut options = HistoryOptions {
+                    focus,
+                    limit,
+                    seen: Some(7),
+                    ..Default::default()
+                };
+                assert!(should_reopen(&options, Some(7), None, true)); // Reload or action
+                assert!(!should_reopen(&options, Some(7), Some(Page), true));
+                assert!(should_reopen(&options, Some(7), Some(Watch), true));
+                options.quiet = true;
+                assert!(should_reopen(&options, Some(7), None, true)); // Window focus
+                assert!(!should_reopen(&options, Some(7), Some(Watch), true));
+                for reason in [Watch, Page] {
+                    assert!(should_reopen(&options, Some(6), Some(reason), true));
+                    let uncovered = HistoryOptions {
+                        seen: None,
+                        ..options.clone()
+                    };
+                    assert!(should_reopen(&uncovered, None, Some(reason), true));
+                }
+            }
+        }
+    }
+
+    fn comparison_session(test: impl FnOnce(&Session, &Address, &Repo)) {
+        let dir = private_temp_folder("oxbow-comparison-ipc-").unwrap();
+        run_in(dir.path(), &GitCommand::new(["init", "-q", "-b", "main"]), None).unwrap();
+        let repo = Repo::open(dir.path()).unwrap();
+        let mut input = String::new();
+        for n in 1..=28 {
+            let message = format!("commit {n}");
+            input.push_str(&format!(
+                "commit refs/heads/main\ncommitter Test <test@example.com> {} +0000\ndata {}\n{message}\n\n",
+                1700000000 + n,
+                message.len()
+            ));
+        }
+        repo.run_with_input(&GitCommand::new(["fast-import", "--quiet"]), Some(input.as_bytes()))
+            .unwrap();
+        let session = Session::default();
+        let crate::session::Opened::New(address) = session.finish_open("main", None, repo.clone()).unwrap() else {
+            panic!("new repository");
+        };
+        session.activate(&address, None).unwrap();
+        test(&session, &address, &repo);
+    }
+
+    #[test]
+    fn reopening_invalidates_in_flight_and_cached_shallow_stamps() {
+        comparison_session(|session, address, repo| {
+            session
+                .with_slot(address, |slot| {
+                    slot.shallow = Some((1, 23));
+                    let epoch = slot.shallow_epoch;
+                    let (_, page) = slot.start_history();
+                    slot.keep_repo(page, repo, Some(1), false);
+                    assert_eq!(slot.shallow, Some((1, 23)));
+                    let (_, reload) = slot.start_history();
+                    slot.keep_repo(reload, repo, Some(1), true);
+                    assert_eq!(slot.shallow, None);
+                    assert_ne!(slot.shallow_epoch, epoch);
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn working_comparison_pins_the_snapshot_only_for_the_current_lane() {
+        comparison_session(|session, address, repo| {
+            let path = repo.workdir().join("tracked.txt");
+            std::fs::write(&path, "staged").unwrap();
+            repo.run(&GitCommand::new(["add", "--", "tracked.txt"])).unwrap();
+            std::fs::write(&path, "changed").unwrap();
+            let start = || session.with_slot(address, |slot| slot.lane("view".into())).unwrap();
+            let compare = |stop| {
+                read_working_comparison(
+                    session,
+                    address,
+                    repo,
+                    "refs/heads/main",
+                    oxbow_core::WorkingScope::AllChanges,
+                    "view",
+                    stop,
+                )
+            };
+            let old = start();
+            let current = start();
+            assert!(matches!(compare(&old), Err(Error::Cancelled)));
+            let shown = compare(&current).unwrap().comparison;
+            assert!(shown.snapshot.is_none());
+            assert_eq!(repo.tree_files(&shown.from, &shown.target_id).unwrap().len(), 1);
+            // A result from another lane must not replace the displayed snapshot.
+            let foreign = Arc::default();
+            assert!(matches!(compare(&foreign), Err(Error::Cancelled)));
+            assert_eq!(repo.tree_files(&shown.from, &shown.target_id).unwrap().len(), 1);
+            session.with_slot(address, |slot| slot.stop_reads()).unwrap();
+        });
+    }
+
+    #[test]
+    fn closing_a_tab_during_a_page_rejects_publication_without_pinning_the_search() {
+        comparison_session(|session, address, repo| {
+            let stop = session
+                .with_active_slot(address, |slot| slot.search_lane("search".into()))
+                .unwrap();
+            let search = repo.candidate_search("", stop.clone()).unwrap();
+            let cursor = CandidateCursor::new(String::new(), search, stop, Some(1));
+            let first = candidate_page(&cursor, repo, Some(1), None, 1, None).unwrap();
+            publish_candidates(session, address, "search", &cursor).unwrap();
+            let (page, start) = resume_candidates(session, address, "search", "", &first.next.unwrap(), None).unwrap();
+            let count = candidate_cursor(session, address, "search", cursor.id, None).unwrap();
+            assert_eq!(
+                Arc::strong_count(&cursor),
+                2,
+                "only the lane and the worker own the search"
+            );
+            drop(cursor);
+
+            let worker = page.acquire().unwrap();
+            candidate_page(&worker, repo, Some(1), Some(start), 1, None).unwrap();
+            session.close_one(address, false, false).unwrap();
+            assert!(matches!(
+                publish_candidates(session, address, "search", &worker),
+                Err(Error::Cancelled)
+            ));
+            assert!(matches!(count.acquire(), Err(Error::Cancelled)));
+            assert!(matches!(page.acquire(), Err(Error::Cancelled)));
+        });
+    }
+
+    #[test]
+    fn candidate_commands_validate_cursors_offsets_limits_and_total() {
+        comparison_session(|session, address, repo| {
+            let stop = session
+                .with_active_slot(address, |slot| slot.search_lane("search".into()))
+                .unwrap();
+            let search = repo.candidate_search("", stop.clone()).unwrap();
+            let cursor = CandidateCursor::new(String::new(), search, stop.clone(), Some(1));
+            let id = cursor.id;
+            let page = |start, limit, seen| candidate_page(&cursor, repo, Some(seen), start, limit, None);
+            let first = page(None, 0, 1).unwrap();
+            assert_eq!(first.page.items.len(), 1);
+            let token = first.next.unwrap();
+            assert_eq!(token, format!("{id}-1"));
+            publish_candidates(session, address, "search", &cursor).unwrap();
+            let resume = |key: &str, offset| resume_candidates(session, address, "search", "", key, offset);
+            let lookup = |id| candidate_cursor(session, address, "search", id, None);
+            assert!(lookup(id + 1).is_err());
+            assert!(resume("broken", None).is_err());
+            assert!(resume(&format!("{id}-broken"), None).is_err());
+            assert!(resume(&format!("{}-1", id + 1), None).is_err());
+            assert!(resume_candidates(session, address, "search", "other", &token, None).is_err());
+            let found = lookup(id).unwrap().acquire().unwrap();
+            assert_eq!(candidate_total(&found, repo, || Some(1)).unwrap(), 28);
+            let (_, start) = resume(&token, None).unwrap();
+            assert_eq!(start, 1);
+            let next = page(Some(start), usize::MAX, 1).unwrap();
+            assert_eq!(next.page.items.len(), 25);
+            assert_eq!(next.next, Some(format!("{id}-26")));
+            let (_, jump) = resume(&token, Some(3)).unwrap();
+            assert_eq!(jump, 3);
+            let end = page(Some(jump), 25, 1).unwrap();
+            assert_eq!(end.page.total, Some(28));
+            assert_eq!(end.page.items.len(), 25);
+            assert_eq!(end.page.items[0].id, next.page.items[2].id);
+            assert_eq!(end.next, None);
+            let past = page(Some(28), 25, 1).unwrap();
+            assert!(past.page.items.is_empty() && past.next.is_none());
+            repo.run(&GitCommand::new(["branch", "moved", "HEAD~1"])).unwrap();
+            assert!(matches!(page(Some(1), 1, 2), Err(Error::Git(message)) if message == stale_candidates()));
+            assert!(
+                matches!(candidate_total(&found, repo, || Some(2)), Err(Error::Git(message)) if message == stale_candidates())
+            );
+            session
+                .with_slot(address, |slot| slot.discard_candidates("search", &stop))
+                .unwrap();
+            assert!(lookup(id).is_err() && resume(&token, None).is_err());
+            assert!(matches!(
+                candidate_total(&found, repo, || Some(2)),
+                Err(Error::Cancelled)
+            ));
+        });
+    }
 
     #[test]
     fn cancelled_history_does_not_start_the_walk() {

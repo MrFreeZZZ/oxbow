@@ -81,12 +81,20 @@ export function commitFooterText({ staged, amend, amendedCount, changelist, empt
   return draft ? `${status} · “${draft}”` : status;
 }
 
+export function commitFilePaths(staged: readonly { path: string }[], last: readonly { path: string }[]) {
+  const paths = staged.map(file => file.path);
+  if (!paths.length || !last.length) return paths;
+  const unique = new Set(paths);
+  for (const file of last) unique.add(file.path);
+  return [...unique];
+}
+
 /** Short single-line preview of filenames that go into the commit. */
 export function commitFilePreview(paths: readonly string[], max = 3): string {
   if (!paths.length) return "";
-  const names = paths.map((path) => path.slice(path.lastIndexOf("/") + 1));
-  if (names.length <= max) return names.join(", ");
-  return `${names.slice(0, max).join(", ")} +${names.length - max} more`;
+  const names = paths.slice(0, max).map((path) => path.slice(path.lastIndexOf("/") + 1));
+  if (paths.length <= max) return names.join(", ");
+  return `${names.join(", ")} +${paths.length - max} more`;
 }
 
 /** Full tooltip listing commit target paths and the jump hint. */

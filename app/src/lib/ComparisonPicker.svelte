@@ -2,7 +2,8 @@
   import { onMount, tick } from "svelte";
   import BranchName from "./BranchName.svelte";
   import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
-  import { compareRef, isCompareSha, newestRefFirst } from "./compareRefs";
+  import { compareRef, isCompareSha, newestRefFirst, refWindow } from "./compareRefs";
+  import { searchPattern } from "./comparePattern";
   import { candidatePages } from "./compareCandidates";
   import { SIDEBAR_INITIAL_LIMIT as initial, nextSidebarLimit, shownSidebarRefs } from "./sidebarLists";
   import { shortId, relativeTime, lane } from "./format";
@@ -25,11 +26,11 @@
     value: string; title: string; id: string; icon: LucideName;
     disabled: boolean; row?: CompareCandidate; email?: boolean; note?: string;
     ref?: { name: string; kind: "local" | "remote" | "tag" };
-    index?: number;
+    index?: number; gap?: number;
   };
   type Section = {
     title: string; shown: Item[]; collapsed: boolean; limit: number; total: number | null;
-    more: boolean; before?: number; after?: number;
+    selectedIndex?: number; more: boolean; before?: number; after?: number;
   };
   type State = Record<string, { collapsed?: boolean; limit?: number }>;
   const { api } = useRepoScope();
@@ -40,6 +41,7 @@
   let list: HTMLDivElement;
   let popup: HTMLDivElement;
   let active = $state<string | null>(null);
+  let pinned = $state.raw<Item>();
   let submitSha = false;
   let moving: { index: number; submit: boolean } | null = null;
   let busy = $state(false);
@@ -55,6 +57,24 @@
     try { return new RegExp(query, "i"); } catch { return null; }
   });
   const invalid = $derived(regex && !!query && !expression);
+
+  let hits = $state.raw<Map<string, [number, number]>>();
+  let patternError = $state(false);
+  const names = $derived([...new Set(sortedRefs.map(ref => ref.name))]);
+  let pending = $state(false);
+  $effect(() => {
+    patternError = false;
+    pending = !!expression;
+    if (!expression) {
+      hits = undefined;
+      return;
+    }
+    return searchPattern(query, names, matches => {
+      pending = false;
+      patternError = !matches;
+      hits = new Map(matches?.map(([name, start, length]) => [name, [start, length]]));
+    });
+  });
 
   function togglePattern() {
     regex = !regex;
@@ -97,7 +117,7 @@
     const groups: Section[] = [];
     for (const [kind, title, icon] of [["local", "Branches", "git-branch"], ["remote", "Remote", "cloud"], ["tag", "Tags", "tag"]] as const) {
       const items = sortedRefs.filter(r => r.kind === kind && (kind !== "remote" || !r.name.endsWith("/HEAD"))
-        && !invalid && (expression ? expression.test(r.name) : words.every(w => r.name.toLowerCase().includes(w))))
+        && !invalid && (expression ? hits?.has(r.name) : words.every(w => r.name.toLowerCase().includes(w))))
         .map(r => {
           const value = compareRef(kind, r.name);
           const note = kind === "local" && r.name === history.head.branch ? "HEAD" : value === history.trunkRef ? "default branch" : "";
@@ -109,7 +129,7 @@
       const limit = groupState[title]?.limit ?? initial;
       const selected = items.find(item => item.value === field.value);
       const shown = collapsed ? [] : shownSidebarRefs(items, limit, selected?.ref ?? null);
-      groups.push({ title, shown, collapsed, limit, total: items.length, more: shown.length < items.length });
+      groups.push({ title, shown, collapsed, limit, selectedIndex: selected ? items.indexOf(selected) : -1, total: items.length, more: shown.length < items.length });
     }
     return groups;
   }
@@ -148,14 +168,17 @@
     if (!collapsed) {
       before = first * height;
       after = (length - end) * height;
+      let gap = 0;
       for (let i = first; i < end; i++) {
         const row = i === count ? extra : page.row(i);
-        if (row) shown.push(commit(row, i));
-        else if (!shown.length) before += height;
-        else after += height;
+        if (row) {
+          shown.push({ ...commit(row, i), gap });
+          gap = 0;
+        } else gap += height;
       }
+      after += gap;
     }
-    return [{ title: "Commits", shown, collapsed, limit, total: page.total,
+    return [{ title: "Commits", shown, collapsed, limit, total: page.total, selectedIndex: extra ? page.selectedAt : -1,
       more: limit !== Infinity && length < (page.total ?? Infinity), before, after }];
   }
 
@@ -163,9 +186,26 @@
   const options = $derived(sections.flatMap(g => g.shown).filter(o => !o.disabled));
   const indices = $derived(new Map(options.map((item, i) => [item.value, i])));
   const current = $derived.by(() => {
-    if (active) return options.find(o => o.value === active);
+    if (active) return options.find(o => o.value === active) ?? (reference ? undefined : pinned);
     if (sha) return options.find(o => o.value === page?.directId);
+    if (virtual && first && !groupState.Commits?.collapsed && page) {
+      const i = page.row(0)?.id === otherId ? 1 : 0;
+      const row = page.row(i);
+      if (row) return commit(row, i);
+    }
     return options[0];
+  });
+
+  const windowed = $derived.by(() => {
+    let top = scrollTop;
+    return sections.map(group => {
+      top -= 26;
+      const items = group.shown;
+      const window = reference ? refWindow(items, top, current)
+        : { rows: items.map(item => ({ item, before: item.gap ?? 0 })), after: 0 };
+      top -= items.length * 26 + (!group.collapsed && (group.more || group.limit > initial) ? 31 : 0);
+      return { group, window };
+    });
   });
 
   onMount(() => {
@@ -204,6 +244,7 @@
     moving = null;
     filtered = {};
     active = null;
+    pinned = undefined;
     submitSha = false;
     list.scrollTop = scrollTop = 0;
   }
@@ -214,6 +255,7 @@
     if (query.trim()) filtered = next;
     else normal = next;
     active = null;
+    pinned = undefined;
   }
 
   async function toggleGroup(title: string, collapsed: boolean, event: MouseEvent) {
@@ -274,6 +316,7 @@
       moving = null;
       if (move.submit && document.activeElement === input) return onPick(row.id, row);
       if (virtual && (i < first || i >= end)) list.scrollTop = scrollTop = i * height;
+      pinned = commit(row, i);
       active = row.id;
       await reveal();
       return;
@@ -292,6 +335,7 @@
     if (!["Enter", "ArrowDown", "ArrowUp"].includes(k) && !(k === "End" && !reference && limit > initial)) return;
     event.preventDefault();
     event.stopPropagation();
+    if (pending) return;
     if (k === "Enter") {
       // Enter can arrive before End or an arrow key has loaded its destination.
       if (moving) moving.submit = true;
@@ -314,9 +358,10 @@
 
   function parts(text: string, terms: string[]) {
     if (expression) {
-      const m = expression.exec(text);
-      if (!m?.[0]) return [{text, hit:false}];
-      return [{text:text.slice(0,m.index),hit:false},{text:m[0],hit:true},{text:text.slice(m.index+m[0].length),hit:false}];
+      const [start, length] = hits?.get(text) ?? [0, 0];
+      if (!length) return [{ text, hit: false }];
+      return [{ text: text.slice(0, start), hit: false }, { text: text.slice(start, start + length), hit: true },
+        { text: text.slice(start + length), hit: false }];
     }
     let pieces = [{ text, hit: false }];
     for (const term of terms) pieces = pieces.flatMap(p => p.hit ? [p] : split(p.text, term));
@@ -326,7 +371,7 @@
 
 <svelte:window onblur={onClose} onkeydown={tabControls} />
 
-{#snippet mark(text: string)}{#each parts(text, words) as part}<span class:hit={part.hit}>{part.text}</span>{/each}{/snippet}
+{#snippet mark(text: string)}{#each parts(text, words) as part, i (i)}<span class:hit={part.hit}>{part.text}</span>{/each}{/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="catcher" onclick={onClose} oncontextmenu={event => { event.preventDefault(); onClose(); }}></div>
@@ -337,7 +382,7 @@
       <LucideIcon name="search" size={13} />
       <input bind:this={input} bind:value={query} oninput={reset} onkeydown={key}
         role="combobox" aria-controls={listId} aria-expanded="true" aria-autocomplete="list"
-        aria-activedescendant={current ? listId + "-" + indices.get(current.value) : undefined}
+        aria-activedescendant={current ? listId + "-" + (indices.get(current.value) ?? "pinned") : undefined}
         aria-invalid={invalid} aria-label={reference ? "Search branches and tags" : "Search commits"} placeholder={regex ? "Regular expression" : reference ? "Branch or tag" : "Commit message, SHA or author"} autocomplete="off" spellcheck="false"/>
       {#if query}<button class="clear" tabindex="-1" aria-label="Clear the filter" data-tooltip="Clear the filter" onclick={() => { query = ""; reset(); input.focus(); }}><LucideIcon name="x" size={13} /></button>{/if}
       {#if reference}
@@ -345,8 +390,11 @@
       {/if}
     </div>
   </div>
-  <div class="list" id={listId} role="listbox" aria-label="Revisions" bind:this={list} onscroll={() => scrollTop = list.scrollTop}>
-    {#each sections as group (group.title)}
+  <div class="list" id={listId} inert={pending} aria-busy={pending} role="listbox" aria-label="Revisions" bind:this={list} onscroll={() => scrollTop = list.scrollTop}>
+    {#if current && !indices.has(current.value)}
+      <div role="option" aria-selected="true" id={listId + "-pinned"} style="position:absolute;clip-path:inset(100%)">{current.title}</div>
+    {/if}
+    {#each windowed as { group, window } (group.title)}
       <div role="group" aria-label={group.title}>
         <button class="heading toggle" aria-expanded={!group.collapsed}
           onclick={e=>toggleGroup(group.title,!group.collapsed,e)}>
@@ -354,14 +402,15 @@
           {group.title}{#if group.total !== null}<span>{group.total}</span>{/if}
         </button>
         {#if group.before}<div aria-hidden="true" style:height={group.before + "px"}></div>{/if}
-        {#each group.shown as item (item.value)}
+        {#each window.rows as { item, before } (item.value)}
+          {#if before}<div aria-hidden="true" style:height={before + "px"}></div>{/if}
           {@const row = item.row}
           {@const i = indices.get(item.value) ?? -1}
           <button role="option" aria-selected={current === item} aria-current={field.value === item.value ? "true" : undefined}
             class:on={current === item} disabled={item.disabled}
             id={i >= 0 ? listId + "-" + i : undefined} tabindex="-1" class="item" class:commit={!!row} class:virtual style:height={virtual ? height + "px" : undefined}
             data-tooltip={row ? row.summary + " · " + row.authorEmail + " · " + new Date(row.time * 1000).toLocaleString() : item.title}
-            onmousemove={() => { if (i >= 0) { moving = null; active = item.value; submitSha = false; } }} onmousedown={e => e.preventDefault()} onclick={() => onPick(item.value, row)}>
+            onmousemove={() => { if (i >= 0) { moving = null; pinned = item; active = item.value; submitSha = false; } }} onmousedown={e => e.preventDefault()} onclick={() => onPick(item.value, row)}>
             <span class="icon" class:tag={item.icon === "tag"} style:color={item.icon === "git-branch" ? lane(0) : undefined}><LucideIcon name={item.icon} size={16} /></span>
             <span class="text">
               {#if !query && item.ref && item.ref.kind!=="tag"}
@@ -382,13 +431,16 @@
             <span class="check">{#if field.value === item.value}<LucideIcon name="check" size={14} />{/if}</span>
           </button>
         {/each}
+        {#if window.after}<div aria-hidden="true" style:height={window.after + "px"}></div>{/if}
         {#if group.after}<div aria-hidden="true" style:height={group.after + "px"}></div>{/if}
         {#if !group.collapsed && (group.more || group.limit > initial && (group.total === null || group.total > initial))}
           {@const next = nextSidebarLimit(group.limit, group.total ?? Infinity)}
+          {@const selected = group.selectedIndex ?? -1}
+          {@const included = selected >= group.limit && (selected < next || next === group.total)}
           <div class="more-actions">
             {#if group.more}
               <button class="more" onclick={e=>changeLimit(e,group,next)}>
-                <LucideIcon name="chevron-down" size={14}/>{group.total === null ? "Show more" : "Show " + (next - group.limit) + " more"}
+                <LucideIcon name="chevron-down" size={14}/>{group.total === null ? "Show more" : "Show " + (next - group.limit - Number(included)) + " more"}
               </button>
               {#if group.total !== null}
                 <button class="more" onclick={e => changeLimit(e, group, Infinity)}>Show all {group.total}</button>
@@ -404,6 +456,10 @@
     {/each}
     {#if invalid}
       <p role="alert">Invalid regular expression.</p>
+    {:else if patternError}
+      <p role="alert">Couldn’t finish the search. Try a simpler pattern.</p>
+    {:else if expression && !hits}
+      <p role="status">Searching branches and tags…</p>
     {:else if busy}
       <p role="status">Searching commits…</p>
     {:else if problem}
@@ -528,6 +584,7 @@
     color: var(--text2);
     white-space: nowrap;
   }
+  .item:not(.commit), .heading { height: 26px; }
   .item:disabled {
     opacity: .62;
     cursor: default;
@@ -626,7 +683,7 @@
     }
   }
   @container (max-width:390px){
-    .note { white-space: normal; max-width: 70px; text-align: right; }
+    .commit .note { white-space: normal; max-width: 70px; text-align: right; }
   }
   @container (max-width:335px){
 

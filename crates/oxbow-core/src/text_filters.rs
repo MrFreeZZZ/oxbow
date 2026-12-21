@@ -4,8 +4,19 @@ use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 mod json;
 mod sample;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+static TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"\b[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])",
+        r"T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,9})?",
+        r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\b"
+    ))
+    .unwrap()
+});
+static UUID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b").unwrap());
 const LIMIT: usize = 2 * 1024 * 1024;
 const MAX_LINES: usize = 50_000;
 
@@ -90,16 +101,20 @@ impl Rule {
         if sample.len() > 4096 {
             return Err(large());
         }
-        let result = rule.apply(&sample, &AtomicBool::new(false))?;
+        let result = rule
+            .apply(&sample, &AtomicBool::new(false))?
+            .unwrap_or_else(|| sample.clone());
         Ok((sample, result))
     }
 }
 
 impl Replacement {
-    fn apply(&self, input: &str, stop: &AtomicBool) -> Result<String> {
+    fn apply(&self, input: &str, stop: &AtomicBool) -> Result<Option<String>> {
         let mut out = String::new();
         // Bound repeated searches, even if a greedy alternative scans the rest of each line.
         let mut work = 32 * LIMIT;
+        let mut start = 0;
+        let mut copied = 0;
         for line in input.split_inclusive('\n') {
             check(stop)?;
             let body = line
@@ -113,13 +128,18 @@ impl Replacement {
                 if m.is_empty() {
                     return Err(Error::Git("Pattern matched empty text.".into()));
                 }
-                append(&mut out, &body[last..m.start()])?;
+                append(&mut out, &input[copied..start + m.start()])?;
                 append(&mut out, &self.text)?;
                 last = m.end();
+                copied = start + last;
             }
-            append(&mut out, &line[last..])?;
+            start += line.len();
         }
-        Ok(out)
+        if copied == 0 {
+            return Ok(None);
+        }
+        append(&mut out, &input[copied..])?;
+        Ok(Some(out))
     }
 }
 
@@ -131,18 +151,13 @@ impl Filters {
         let mut rules = Vec::new();
         if self.timestamps {
             rules.push(Replacement {
-                re: Regex::new(concat!(
-                    r"\b[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])",
-                    r"T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,9})?",
-                    r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\b"
-                ))
-                .unwrap(),
+                re: TIMESTAMP.clone(),
                 text: "⟨time⟩".into(),
             });
         }
         if self.uuids {
             rules.push(Replacement {
-                re: Regex::new(r"(?i)\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b").unwrap(),
+                re: UUID.clone(),
                 text: "⟨uuid⟩".into(),
             });
         }
@@ -152,7 +167,7 @@ impl Filters {
         Ok(rules)
     }
 
-    fn transform(&self, mut input: String, rules: &[Replacement], stop: &AtomicBool) -> Result<String> {
+    fn transform(&self, mut input: String, rules: &[Replacement], stop: &AtomicBool) -> Result<(String, bool)> {
         check(stop)?;
         if input.len() > LIMIT || input.contains('\0') {
             return Err(large());
@@ -160,10 +175,14 @@ impl Filters {
         if input.lines().count() > MAX_LINES {
             return Err(large());
         }
+        let mut matched = false;
         for rule in rules {
-            input = rule.apply(&input, stop)?
+            if let Some(output) = rule.apply(&input, stop)? {
+                matched = true;
+                input = output;
+            }
         }
-        Ok(input)
+        Ok((input, matched))
     }
 }
 
@@ -184,7 +203,7 @@ impl Repo {
             if !matches!(source, Source::Blob { .. }) {
                 return Err(Error::Git("Two committed versions required.".into()));
             }
-            let bytes = self.read_source_within(source, LIMIT as u64)?;
+            let bytes = self.read_pinned_source(source, LIMIT as u64)?;
             let text = String::from_utf8(bytes).map_err(|_| Error::Git("UTF-8 text required.".into()))?;
             if text.contains('\0') || text.lines().count() > MAX_LINES {
                 return Err(large());
@@ -193,22 +212,16 @@ impl Repo {
         };
         let mut pair = [read(&sources[0])?, read(&sources[1])?];
         let normalized = json::normalize(&mut pair, &filters, stop)?;
-        if !filters.original
-            && !filters.ignore_whitespace
-            && !normalized
-            && !rules
-                .iter()
-                .any(|r| pair.iter().any(|s| s.lines().any(|line| r.re.is_match(line))))
-        {
+        let [before, after] = pair;
+        let (before, left) = filters.transform(before, &rules, stop)?;
+        let (after, right) = filters.transform(after, &rules, stop)?;
+        if !filters.original && !filters.ignore_whitespace && !normalized && !left && !right {
             return Ok(FilteredDiff {
                 hunks: vec![],
                 total: 0,
                 unchanged: true,
             });
         }
-        let [before, after] = pair;
-        let before = filters.transform(before, &rules, stop)?;
-        let after = filters.transform(after, &rules, stop)?;
         check(stop)?;
         let opts = self.diff_options();
         let context = if filters.whole {
@@ -288,10 +301,20 @@ mod tests {
         let input = "2026-12-18T10:20:30.123+03:00 id=123e4567-e89b-12d3-a456-426614174000 status=paid\r\nx2026-12-18T10:20:30Z 123e4567-e89b-12d3-a456-426614174000x";
         let rules = f.replacements().unwrap();
         assert_eq!(
-            f.transform(input.into(), &rules, &AtomicBool::new(false)).unwrap(),
+            f.transform(input.into(), &rules, &AtomicBool::new(false)).unwrap().0,
             format!("⟨time⟩ id=⟨uuid⟩ status=paid\r\n{}", input.split_once('\n').unwrap().1)
         );
         assert!(f.transform(input.into(), &rules, &AtomicBool::new(true)).is_err());
+        let stop = AtomicBool::new(false);
+        assert_eq!(
+            f.transform("no match".into(), &rules, &stop).unwrap(),
+            ("no match".into(), false)
+        );
+        assert_eq!(
+            f.transform("before\r\n2026-12-18T10:20:30Z\nafter".into(), &rules, &stop)
+                .unwrap(),
+            ("before\r\n⟨time⟩\nafter".into(), true)
+        );
     }
     #[test]
     fn bounded_literal_replacements() {

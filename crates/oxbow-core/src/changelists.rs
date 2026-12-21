@@ -27,6 +27,22 @@ pub(crate) const INDEX: &str = "oxbow/changelist-index";
 /// Names that would read as the lists of the panel itself.
 const TAKEN: [&str; 4] = ["unstaged", "staged", "untracked", "conflicted"];
 
+/// A check may write blobs as well as an index. Neither belongs in the repository.
+pub(crate) struct CheckIndex {
+    dir: tempfile::TempDir,
+    objects: crate::compare::ScratchObjects,
+}
+
+impl CheckIndex {
+    pub(crate) fn path(&self) -> PathBuf {
+        self.dir.path().join("index")
+    }
+
+    pub(crate) fn command(&self, command: GitCommand) -> GitCommand {
+        self.objects.command(command).env_path("GIT_INDEX_FILE", self.path())
+    }
+}
+
 /// One reader or writer per working copy, including separately opened handles.
 fn list_lock(dir: &Path) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
@@ -758,8 +774,7 @@ impl Repo {
             std::fs::create_dir_all(dir)
                 .map_err(|err| Error::Git(format!("could not commit the changelist: {err}")))?;
         }
-        let index = index.to_string_lossy().into_owned();
-        let own = |cmd: GitCommand| cmd.env("GIT_INDEX_FILE", index.as_str());
+        let own = |cmd: GitCommand| cmd.env_path("GIT_INDEX_FILE", &index);
         let paths = |args: &[&str], paths: &[String]| {
             GitCommand::new(
                 args.iter()
@@ -881,17 +896,17 @@ impl Repo {
 
     /// Reproduce the list's staging steps for both kinds of check. Keep this index
     /// separate from the user's and from the one used for the actual commit.
-    pub(crate) fn changelist_check_index(&self, commands: &[GitCommand]) -> Result<tempfile::TempDir> {
-        let scratch = crate::cli::private_temp_folder("oxbow-changelist-").map_err(Error::git)?;
-        let index = scratch.path().join("index");
+    pub(crate) fn changelist_check_index(&self, commands: &[GitCommand]) -> Result<CheckIndex> {
+        let scratch = CheckIndex {
+            dir: crate::cli::private_temp_folder("oxbow-changelist-").map_err(Error::git)?,
+            objects: self.scratch_objects()?,
+        };
         for command in commands {
             if command.subcommand() == Some("commit") {
                 break;
             }
-            let mut command = command.clone();
-            if let Some((_, value)) = command.env.iter_mut().find(|(k, _)| k == "GIT_INDEX_FILE") {
-                *value = index.to_string_lossy().into_owned();
-                self.run(&command)?;
+            if command.path_env.contains_key("GIT_INDEX_FILE") {
+                self.run(&scratch.command(command.clone()))?;
             }
         }
         Ok(scratch)

@@ -51,6 +51,11 @@ fn shapes() -> BTreeMap<&'static str, Vec<String>> {
     let tree = json(repo.working_tree().unwrap());
     let diff = json(repo.working_diff("a.txt", Side::Unstaged, false).unwrap());
     let head = repo.head().unwrap().commit.unwrap();
+    let candidates = json(repo.compare_candidates(&head).unwrap());
+    let working = json(
+        repo.compare_working_tree(&head, oxbow_core::WorkingScope::StagedOnly)
+            .unwrap(),
+    );
     let detail = json(repo.commit_detail(&head).unwrap());
     let files = json(repo.repo_files(false).unwrap());
     let check = json(
@@ -173,6 +178,16 @@ fn shapes() -> BTreeMap<&'static str, Vec<String>> {
         ("FileCheck", fields(&check)),
         ("FileProblem", fields(at(&check, "/problems/0"))),
         ("LineNote", fields(at(&check, "/notes/0"))),
+        ("CompareCandidate", fields(at(&candidates, "/0"))),
+        ("WorkingComparison", fields(&working)),
+        // These two envelopes belong to the shell. Its tests verify their keys against this fixture.
+        ("ComparisonHistory", vec!["items".into(), "revision".into()]),
+        (
+            "CompareCandidatesPage",
+            ["directId", "items", "next", "searchId", "selected", "total"]
+                .map(String::from)
+                .to_vec(),
+        ),
         ("FileHistory", fields(&file_history)),
         ("FileCommit", fields(at(&file_history, "/commits/0"))),
         ("Blame", fields(&blame)),

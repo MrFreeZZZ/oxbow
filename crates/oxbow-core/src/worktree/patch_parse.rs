@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::commit::{DiffLine, Hunk, LineKind, ModeChange, word_diff};
+use crate::commit::{DiffLine, Hunk, LineKind, ModeChange, mark_word_pairs};
 
 use super::fingerprint;
 
@@ -326,14 +326,8 @@ fn mark_words(lines: &mut [DiffLine]) {
         let added_end = (removed_end..lines.len())
             .find(|&j| lines[j].kind != LineKind::Added)
             .unwrap_or(lines.len());
-        let count = removed_end - i;
-        if count == added_end - removed_end {
-            for k in 0..count {
-                let (r, a) = word_diff(&lines[i + k].text, &lines[removed_end + k].text);
-                lines[i + k].words = Some(r);
-                lines[removed_end + k].words = Some(a);
-            }
-        }
+        let (removed, added) = lines[i..added_end].split_at_mut(removed_end - i);
+        mark_word_pairs(removed, added);
         i = added_end.max(i + 1);
     }
 }

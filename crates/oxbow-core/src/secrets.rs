@@ -381,11 +381,18 @@ impl Repo {
     }
 
     /// The same for what the staging area in the file `index` adds, all of it.
-    pub(crate) fn staged_secrets_with_index(&self, index: &str) -> Result<Vec<SecretFinding>> {
+    pub(crate) fn staged_secrets_with_index(
+        &self,
+        index: &crate::changelists::CheckIndex,
+    ) -> Result<Vec<SecretFinding>> {
         self.secrets_in_index(&[], Some(index))
     }
 
-    fn secrets_in_index(&self, paths: &[String], index: Option<&str>) -> Result<Vec<SecretFinding>> {
+    fn secrets_in_index(
+        &self,
+        paths: &[String],
+        index: Option<&crate::changelists::CheckIndex>,
+    ) -> Result<Vec<SecretFinding>> {
         let mut args: Vec<String> = [
             "diff",
             "--cached",
@@ -408,7 +415,7 @@ impl Repo {
         // The Console keeps the command, not the lines it read: they are what is checked.
         let mut command = GitCommand::new(args);
         if let Some(index) = index {
-            command = command.env("GIT_INDEX_FILE", index);
+            command = index.command(command);
         }
         let patch = crate::console::without_output(|| self.run(&command))?.stdout;
         Ok(scan_patch(&patch))

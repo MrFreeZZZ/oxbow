@@ -747,6 +747,7 @@ fn a_formatter_cannot_pull_another_lists_lines_into_the_commit() {
     let head = fx.git(&["rev-parse", "HEAD"]);
     let err = repo.perform(&commit_list(&id, "Login")).unwrap_err();
     assert!(matches!(err, oxbow_core::error::Error::Changed(_)), "{err}");
+    assert!(repo.operation_log().unwrap().is_empty());
     assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
     assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "c.txt");
     assert_eq!(paths_of(&read(&repo), &id), ["a.txt"]);
@@ -760,6 +761,7 @@ fn a_check_cannot_replace_the_contents_of_a_whole_file() {
     let id = create(&repo, "Login", &["b.txt"]);
     let err = repo.perform(&commit_list(&id, "Login")).unwrap_err();
     assert!(matches!(err, oxbow_core::error::Error::Changed(_)), "{err}");
+    assert!(repo.operation_log().unwrap().is_empty());
     assert_eq!(fx.git(&["show", "HEAD:b.txt"]), "b");
     assert_eq!(paths_of(&read(&repo), &id), ["b.txt"]);
 }
@@ -1022,4 +1024,61 @@ fn discarding_a_mixed_list_warns_about_large_untracked_files() {
             .unwrap()
             .contains("top edit")
     );
+}
+
+#[test]
+fn a_restricted_list_commit_skips_custom_checks() {
+    let (mut fx, repo) = setup();
+    fx.write("b.txt", "changed\n");
+    let id = create(&repo, "Login", &["b.txt"]);
+    fx.git(&["config", "oxbow.check", "echo unsafe > marker"]);
+    let findings = oxbow_core::trust::scan(fx.path()).unwrap();
+    oxbow_core::trust::restrict(fx.path(), &findings).unwrap();
+    let result = repo.perform(&commit_list(&id, "Restricted"));
+    oxbow_core::trust::lift(fx.path());
+    result.unwrap();
+    assert!(!fx.path().join("marker").exists());
+    assert_eq!(fx.git(&["show", "HEAD:b.txt"]), "changed");
+}
+
+#[test]
+fn checks_see_the_first_changelist_on_an_unborn_branch() {
+    let mut fx = Fixture::new();
+    let repo = Repo::open(fx.path()).unwrap();
+    fx.write("file", "first\n");
+    let id = create(&repo, "First", &["file"]);
+    fx.git(&["config", "oxbow.check", "git show :file > checked"]);
+    repo.perform(&commit_list(&id, "Initial")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(fx.path().join("checked")).unwrap().trim(),
+        "first"
+    );
+    assert_eq!(fx.git(&["show", "HEAD:file"]), "first");
+}
+
+#[test]
+fn stopping_a_changelist_check_leaves_no_objects_or_log() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let (mut fx, repo) = setup();
+    fx.write("b.txt", "a unique value for a cancelled check\n");
+    let id = create(&repo, "Login", &["b.txt"]);
+    let oid = fx.git(&["hash-object", "b.txt"]);
+    let object = fx.path().join(".git/objects").join(&oid[..2]).join(&oid[2..]);
+    fx.git(&["config", "oxbow.check", "git diff --cached --check"]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let result = repo.perform_with(
+        &commit_list(&id, "Stop"),
+        &mut |event| {
+            if matches!(event, oxbow_core::ActionEvent::Command { .. }) {
+                stop.store(true, Ordering::Relaxed);
+            }
+        },
+        &stop,
+    );
+    assert!(matches!(result, Err(oxbow_core::Error::Cancelled)), "{result:?}");
+    assert!(!object.exists());
+    assert!(repo.operation_log().unwrap().is_empty());
 }

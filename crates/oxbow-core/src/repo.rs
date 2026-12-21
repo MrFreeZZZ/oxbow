@@ -19,6 +19,7 @@ pub struct Repo {
     /// Lines counted in new files, shared by every clone, so a refresh reads only the new
     /// files that changed.
     pub(crate) untracked: crate::worktree::UntrackedCounts,
+    pub(crate) lines: crate::commit::LineCache,
     pub(crate) comparisons: crate::compare::ComparisonCache,
     pub(crate) pair_changes: crate::commit::PairChangesCache,
     pub(crate) unpushed: crate::history::UnpushedAnswers,
@@ -114,6 +115,8 @@ pub(crate) fn branch_label(reference: &str) -> &str {
         .unwrap_or(reference)
 }
 
+pub(crate) const OBJECT_CACHE_BYTES: usize = 8 * 1024 * 1024;
+
 impl Repo {
     pub(crate) fn has_ref(&self, name: &str) -> bool {
         self.run(&crate::cli::GitCommand::new(["show-ref", "--verify", "--quiet", name]))
@@ -163,6 +166,7 @@ impl Repo {
             diff: DiffOptions::default(),
             changes: Default::default(),
             untracked: Default::default(),
+            lines: Default::default(),
             comparisons: Default::default(),
             pair_changes: Default::default(),
             unpushed: Default::default(),
@@ -189,6 +193,7 @@ impl Repo {
             fresh.unpushed = self.unpushed.clone();
             fresh.diff = self.diff;
             if fresh.shared.git_dir() == self.shared.git_dir() {
+                fresh.lines = self.lines.clone();
                 fresh.comparisons = self.comparisons.clone();
                 fresh.reflog_cache = self.reflog_cache.clone();
                 fresh.remote_tags = self.remote_tags.clone();
@@ -228,7 +233,7 @@ impl Repo {
 
     pub(crate) fn local(&self) -> gix::Repository {
         let mut repo = self.shared.to_thread_local();
-        repo.object_cache_size_if_unset(64 * 1024 * 1024);
+        repo.object_cache_size_if_unset(OBJECT_CACHE_BYTES);
         repo
     }
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { workingSnapshotChanged, workingFileOrigin, compareFiles, compareGroups, compareOrigin, compareSections, lineTotals, originalChange } from "../src/lib/compareView.ts";
+import { comparisonPages, workingSnapshotChanged, workingFileOrigin, compareFiles, compareGroups, compareOrigin, compareSections, lineTotals, originalChange } from "../src/lib/compareView.ts";
 import type { Comparison, FileChange, FileDiff } from "../src/lib/types.ts";
 
 const file = (path: string, status: FileChange["status"], oldPath: string | null = null): FileChange =>
@@ -100,4 +100,26 @@ test("Working file history follows the base path and never opens a tree as a com
   assert.deepEqual(workingFileOrigin(file("after", "renamed", "before"), "0123456"), { path: "before", commit: "0123456" });
   assert.equal(workingFileOrigin(file("new", "added"), "0123456"), null);
   assert.deepEqual(workingFileOrigin(file("gone", "deleted"), "0123456"), { path: "gone", commit: "0123456" });
+});
+
+test("comparison pages keep rendered diffs, then evict the least recently visited ranges", () => {
+  const cache = new Map<string, FileDiff>();
+  const pages = comparisonPages(cache);
+  const items = Array.from({ length: 11 }, (_, i) => file(String(i), "added"));
+  const diff = (i: number) => ({ file: items[i] }) as FileDiff;
+  pages.add([diff(0), diff(1)], items);
+  const replacement = diff(1);
+  pages.add([replacement, diff(2)], items);
+  for (let i = 3; i < items.length; i++) pages.add([diff(i)], items);
+  assert.equal(cache.size, 11);
+  pages.trim([items[2]]);
+  assert.equal(cache.size, 9);
+  assert.equal(cache.get("1"), replacement);
+  assert.equal(cache.has("0"), false);
+  assert.equal(cache.has("3"), false);
+  pages.add([diff(3)], [items[3]]);
+  assert.equal(cache.has("4"), false);
+  assert.equal(cache.get("1"), replacement);
+  pages.clear();
+  assert.equal(cache.size, 0);
 });

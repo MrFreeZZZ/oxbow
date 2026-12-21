@@ -518,18 +518,23 @@ impl Repo {
         let Some(branch) = self.head()?.branch else {
             return Ok(None);
         };
-        let out = self.run(&GitCommand::new([
-            "for-each-ref",
-            "--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:track,nobracket)",
-            &format!("refs/heads/{branch}"),
-        ]))?;
-        let mut tracking = parse_tracking(out.stdout.trim_end());
+        let mut tracking = self.tracking_for_branch(&branch)?;
         if let Some(t) = &mut tracking
             && t.behind > 0
         {
             self.find_rewrite(&branch, t);
         }
         Ok(tracking)
+    }
+
+    /// Rechecking a push destination needs neither the checkout nor rewrite detection.
+    pub(crate) fn tracking_for_branch(&self, branch: &str) -> Result<Option<Tracking>> {
+        let out = self.run(&GitCommand::new([
+            "for-each-ref",
+            "--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:track,nobracket)",
+            &format!("refs/heads/{branch}"),
+        ]))?;
+        Ok(parse_tracking(out.stdout.trim_end()))
     }
 
     /// Fill `rewritten` (and `replay`) when the remote branch still has old versions of commits

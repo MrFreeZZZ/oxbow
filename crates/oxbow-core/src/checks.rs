@@ -217,14 +217,17 @@ impl Repo {
     pub(crate) fn run_commit_checks(
         &self,
         checks: Vec<String>,
-        index: Option<&str>,
+        index: Option<&crate::changelists::CheckIndex>,
         on_event: &mut dyn FnMut(ActionEvent),
         cancel: &AtomicBool,
     ) -> Result<()> {
         for check in checks {
+            if crate::trust::is_restricted(self.workdir()) {
+                return Ok(());
+            }
             let mut command = shell_command(&check);
             if let Some(index) = index {
-                command = command.env("GIT_INDEX_FILE", index);
+                command = index.command(command);
             }
             on_event(ActionEvent::Command {
                 display: command.display(),

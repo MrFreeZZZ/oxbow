@@ -23,14 +23,14 @@ function environment() {
   const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022 });
   const compiled = compileModule(js, { filename: "recentComparisons.svelte.js", generate: "client" }).js.code
     .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
-  type Listener = (event: { payload: string }) => void;
+  type Listener = (event: { payload: [string, number] }) => void;
   const listeners = new Set<Listener>();
   const Store = Function("$", "listen", `${compiled}; return RecentComparisons;`)(runtime, async (event: string, handler: Listener) => {
     assert.equal(event, "recent-comparisons-changed");
     listeners.add(handler);
     return () => listeners.delete(handler);
   }) as typeof RecentComparisons;
-  const changed = (payload: string) => listeners.forEach(f => f({ payload }));
+  const changed = (path: string, revision: number) => listeners.forEach(f => f({ payload: [path, revision] }));
   return { Store, changed, listeners };
 }
 
@@ -41,19 +41,19 @@ test("two tabs follow successful changes for their worktree and stop listening a
     recentComparisons: async (path: string) => path === "/repo" ? snapshot : empty,
     rememberComparison: async (path: string, entry: ComparisonQuery) => {
       snapshot = { revision: snapshot.revision + 1, items: [entry, ...snapshot.items] };
-      changed(path);
+      changed(path, snapshot.revision);
       return snapshot;
     },
     removeRecentComparison: async (path: string, entry: ComparisonQuery) => {
       assert.equal(path, "/repo");
       assert.deepEqual(entry, query);
       snapshot = { revision: snapshot.revision + 1, items: snapshot.items.filter(item => item !== entry) };
-      changed(path);
+      changed(path, snapshot.revision);
       return snapshot;
     },
     clearRecentComparisons: async (path: string) => {
       snapshot = { revision: snapshot.revision + 1, items: [] };
-      changed(path);
+      changed(path, snapshot.revision);
       return snapshot;
     },
   };
@@ -124,4 +124,50 @@ test("a failed clear preserves the list and reports no success", async () => {
   assert.equal(await store.clear(), false);
   assert.match(store.error!, /read only/);
   assert.deepEqual(store.items, [query]);
+});
+
+test("a missing or already closed repository never reads or writes", async () => {
+  const { Store, listeners } = environment();
+  let requests = 0;
+  const call = async () => { requests++; return empty; };
+  const store = new Store({
+    recentComparisons: call, rememberComparison: call, removeRecentComparison: call, clearRecentComparisons: call,
+  });
+  store.open(null)();
+  store.open("/repo")();
+  await store.remember(query);
+  assert.equal(await store.remove(query), false);
+  assert.equal(await store.clear(), false);
+  await tick();
+  assert.equal(requests, 0);
+  assert.equal(listeners.size, 0);
+});
+
+test("events from our write need no reread, a newer event during the write does", async () => {
+  const { Store, changed } = environment();
+  const write = Promise.withResolvers<ComparisonHistory>();
+  let reads = 0;
+  const store = new Store({
+    recentComparisons: async () => ++reads === 1 ? { revision: 0, items: [] } : empty,
+    rememberComparison: () => write.promise,
+    removeRecentComparison: async () => saved,
+    clearRecentComparisons: async () => empty,
+  });
+  const close = store.open("/repo");
+  await tick();
+  const pending = store.remember(query);
+  changed("/repo", 1);
+  write.resolve(saved);
+  await pending;
+  changed("/repo", 1);
+  await tick();
+  assert.equal(reads, 1);
+  assert.deepEqual(store.items, [query]);
+  const removal = store.remove(query);
+  changed("/repo", 2);
+  await removal;
+  await tick();
+  assert.equal(reads, 2);
+  assert.deepEqual(store.items, []);
+  close();
 });

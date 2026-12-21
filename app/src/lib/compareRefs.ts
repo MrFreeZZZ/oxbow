@@ -34,3 +34,19 @@ export function compareHead(branch: string | null): string {
 export function quoteGitArg(arg: string): string {
   return /^[\w./:=@+,%^-]+$/.test(arg) ? arg : "'" + arg.replace(/'/g, "'\\''") + "'";
 }
+
+// Reference rows have a fixed height. Keep the active option in the DOM for the combobox
+// even when the user scrolls past it, so arrows and Enter still act on the same row.
+export function refWindow<T>(items: readonly T[], top: number, active: T | undefined) {
+  const size = 26;
+  const first = Math.max(0, Math.min(items.length - 40, Math.floor(top / size) - 6));
+  const end = Math.min(items.length, first + 40);
+  const pin = active === undefined ? -1 : items.indexOf(active);
+  const indices = Array.from({ length: end - first }, (_, i) => first + i);
+  if (pin >= 0 && pin < first) indices.unshift(pin);
+  if (pin >= end) indices.push(pin);
+  const rows = indices.map((i, k) => ({
+    item: items[i], before: (i - (k ? indices[k - 1] + 1 : 0)) * size,
+  }));
+  return { rows, after: (items.length - (indices.at(-1) ?? -1) - 1) * size };
+}

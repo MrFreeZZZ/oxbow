@@ -383,3 +383,44 @@ fn candidate_search_timing() {
     assert!(matches!(search.total(), Err(oxbow_core::Error::Cancelled)));
     eprintln!("cancel {:?}", stop.elapsed());
 }
+
+#[test]
+fn candidate_pages_respect_exact_sha_case_committer_date_and_cancellation() {
+    use oxbow_core::Error;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut fx = Fixture::new();
+    let repo = Repo::open(fx.path()).unwrap();
+    assert!(candidate_ids(&repo, "").is_empty());
+    fx.git(&["commit", "--allow-empty", "--date=1000000000 +0000", "-m", "Original"]);
+    let id = fx.git(&["rev-parse", "HEAD"]);
+    let time = fx.git(&["show", "-s", "--format=%ct"]).parse::<i64>().unwrap();
+    let mention = fx.commit("a", "blob", &format!("Mention {id}"));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let search = repo.candidate_search(&id, cancel.clone()).unwrap();
+    let page = search.page(0, 10, Some(&mention)).unwrap();
+    assert_eq!(page.items[0].time, time);
+    assert!(page.selected.is_none());
+    assert!(search.page(0, 10, Some(&id.to_uppercase())).unwrap().selected.is_none());
+    let caller = Arc::new(AtomicBool::new(true));
+    assert!(matches!(
+        oxbow_core::cli::stoppable(&caller, || search.total()),
+        Err(Error::Cancelled)
+    ));
+    cancel.store(true, Ordering::Relaxed);
+    assert!(matches!(search.total(), Err(Error::Cancelled)));
+}
+
+#[test]
+fn candidate_walk_stops_between_pages() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let fx = import_candidates(200);
+    let repo = Repo::open(fx.path()).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let search = repo.candidate_search("hidden", cancel.clone()).unwrap();
+    assert_eq!(search.page(0, 10, None).unwrap().total, None);
+    cancel.store(true, Ordering::Relaxed);
+    assert!(matches!(search.total(), Err(oxbow_core::Error::Cancelled)));
+}

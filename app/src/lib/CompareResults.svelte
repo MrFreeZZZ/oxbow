@@ -84,16 +84,28 @@
 
   // As in Stashes, limit background reads to cards near the viewport. Keep only
   // a count for closed cards. The full file lists belong to the expanded commits.
+  // Observe short runs instead of one target per commit. Keep both buttons mounted
+  // for keyboard navigation, including focusCard jumps beyond the visible run.
+  function batches(rows: CompareCommit[]) {
+    return Array.from({ length: Math.ceil(rows.length / 8) }, (_, i) => rows.slice(i * 8, i * 8 + 8));
+  }
+  const watched = new WeakMap<Element, CompareCommit[]>();
   const observer = new IntersectionObserver(entries => {
     for (const entry of entries) {
-      const key = (entry.target as HTMLElement).dataset.compareRow!;
-      if (entry.isIntersecting && entry.target.isConnected) nearby.add(key);
-      else nearby.delete(key);
+      for (const { id } of watched.get(entry.target) ?? []) {
+        if (entry.isIntersecting && entry.target.isConnected) nearby.add(id);
+        else nearby.delete(id);
+      }
     }
   }, { rootMargin: "150px 0px" });
-  function observe(node: HTMLElement) {
+  function observe(node: HTMLElement, batch: CompareCommit[]) {
+    watched.set(node, batch);
     observer.observe(node);
-    return { destroy() { observer.unobserve(node); nearby.delete(node.dataset.compareRow!); } };
+    return { destroy() {
+      observer.unobserve(node);
+      watched.delete(node);
+      for (const { id } of batch) nearby.delete(id);
+    } };
   }
   const slotLane = (slot: number) => counts + "-" + slot;
   const pool = detailQueue(async (request, slot, signal) => {
@@ -331,24 +343,29 @@
 
 {#snippet commit(c: CompareCommit, tint: number, ancestor = false)}
   {@const open = expanded.has(c.id)}
+  {@const renderCard = ancestor || open || id === c.id || nearby.has(c.id)}
   {@const data = details.get(c.id)}
   {@const size = sizes.get(c.id)}
   {@const matches = open && data ? (c.id === id ? visible : compareFiles(data.files, filterOf(c.id))) : []}
   <div class="cap item" class:expanded-capsule={open} class:active={id === c.id} style:--cap-lane={lane(tint)}>
     <div class="card">
-      <button class="commit" data-compare-row={c.id} use:observe data-file-focus={historyFileKey(c.id, "")}
+      <button class="commit" data-compare-row={c.id} data-file-focus={historyFileKey(c.id, "")}
         aria-current={id === c.id && !path ? "true" : undefined} aria-expanded={open} data-tooltip={c.summary}
         onclick={() => activate(c.id)} onkeydown={e => cardKey(e, c.id)}>
-        <span class="dot" class:ring={ancestor}></span>
-        <span class="words">
-          {#if ancestor}<span class="meta">Common ancestor</span>{/if}
-          <span class="subject">{#if ancestor}<span class="mono">{shortId(c.id)}</span>{" "}{/if}{c.summary}</span>
-          {#if !ancestor}<span class="meta"><span class="mono">{shortId(c.id)}</span> {c.authorName} · {shortTime(c.time)}</span>{/if}
-        </span>
-        {#if size != null}<span class="number">{open && data && fileFilterActive(filterOf(c.id)) ? matches.length + " of " : ""}{size} {size === 1 ? "file" : "files"}</span>{/if}
+        {#if renderCard}
+          <span class="dot" class:ring={ancestor}></span>
+          <span class="words">
+            {#if ancestor}<span class="meta">Common ancestor</span>{/if}
+            <span class="subject">{#if ancestor}<span class="mono">{shortId(c.id)}</span>{" "}{/if}{c.summary}</span>
+            {#if !ancestor}<span class="meta"><span class="mono">{shortId(c.id)}</span> {c.authorName} · {shortTime(c.time)}</span>{/if}
+          </span>
+          {#if size != null}<span class="number">{open && data && fileFilterActive(filterOf(c.id)) ? matches.length + " of " : ""}{size} {size === 1 ? "file" : "files"}</span>{/if}
+        {:else}
+          <span class="words compact">{c.summary}</span>
+        {/if}
       </button>
       {@render triggers[c.id]?.()}
-      <button class="bar-button open-changes" aria-label={"Open Changes " + shortId(c.id)} data-tooltip="Open Changes" onclick={() => show(c.id)}><LucideIcon name="file-diff" size={15} /></button>
+      <button class="bar-button open-changes" aria-label={"Open Changes " + shortId(c.id)} data-tooltip="Open Changes" onclick={() => show(c.id)}>{#if renderCard}<LucideIcon name="file-diff" size={15} />{/if}</button>
     </div>
     {#if open}
       {#if data && !data.shallowEnd}
@@ -417,12 +434,18 @@
           <strong class="cut" data-tooltip={name}>Only on {name}</strong><span class="number">{search.trim() ? group.rows.length + " of " : ""}{group.total}</span>
         </button>
         {#if !folded.has(group.side)}
-          {#each group.rows as c (c.id)}{@render commit(c, colorOf(name))}{/each}
+          {#each batches(group.rows) as batch (batch.map(c => c.id).join())}
+            <div use:observe={batch}>
+              {#each batch as c (c.id)}{@render commit(c, colorOf(name))}{/each}
+            </div>
+          {/each}
           {#if group.loaded < group.total}<div class="explain">Showing the latest {group.loaded} of {group.total} commits.</div>{/if}
         {/if}
       {/each}
       {#if comparison.mergeBase}
-        <div class="ancestor">{@render commit(comparison.mergeBase, colorOf(comparison.mergeBase.id), true)}</div>
+        {#key comparison.mergeBase.id}
+          <div class="ancestor" use:observe={[comparison.mergeBase]}>{@render commit(comparison.mergeBase, colorOf(comparison.mergeBase.id), true)}</div>
+        {/key}
       {/if}
     </div>
   </div>
@@ -511,6 +534,8 @@
   .group { width: 100%; padding: 10px 8px 4px 6px; gap: 8px; font-size: var(--text-small); }
   .dot { width: 8px; height: 8px; margin: 0 4px; border-radius: 50%; background: var(--cap-lane); flex: none; }
   .dot.ring { background: transparent; border: 1.5px dashed var(--text2); }
+  .compact { overflow: hidden; white-space: nowrap; }
+  .compact::after { content: "\a0"; font-size: var(--text-caption); }
   .words { gap: 2px; flex: 1; }
   .commit .number, .label .number { flex: none; }
   .item .card:is(:hover,:has(.open-changes:focus)) .commit { padding-right: 32px; }

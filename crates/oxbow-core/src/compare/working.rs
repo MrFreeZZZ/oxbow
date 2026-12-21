@@ -1,8 +1,10 @@
 //! Compare a selected commit with the checkout's index or tracked working files.
 
+use std::io::{BufWriter, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use gix::bstr::ByteSlice;
 use serde::{Deserialize, Serialize};
 
 use super::{Comparison, is_commit_hex};
@@ -45,7 +47,7 @@ impl Repo {
             let from = self.working_base_id(base)?;
             let store = self.scratch_objects()?;
             let scratch = crate::cli::private_temp_folder("oxbow-compare-").map_err(Error::git)?;
-            let snapshot = WorkingIndex::new(self, &store, scratch.path(), scope)?;
+            let mut snapshot = WorkingIndex::new(self, &store, scratch.path(), scope)?;
             let (to, unmerged_paths) = snapshot.tree(&from)?;
             let command = match scope {
                 WorkingScope::AllChanges => format!("git diff {from} --"),
@@ -53,7 +55,7 @@ impl Repo {
                 WorkingScope::StagedOnly => String::new(),
             };
             let comparison = self.prepare_snapshot(from.clone(), to, command, store)?;
-            if snapshot.unchanged(&from, &comparison.target_id)? && self.working_base_id(base)? == from {
+            if snapshot.unchanged()? && self.working_base_id(base)? == from {
                 check_stop()?;
                 self.register_snapshot(&comparison);
                 return Ok(WorkingComparison {
@@ -69,10 +71,107 @@ impl Repo {
     }
 }
 
-fn index_stamp(path: &Path) -> Result<Option<(SystemTime, u64)>> {
-    match path.metadata() {
-        Ok(meta) => Ok(Some((meta.modified().map_err(Error::git)?, meta.len()))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+#[derive(PartialEq, Eq)]
+struct IndexStamp {
+    mtime: SystemTime,
+    len: u64,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+    #[cfg(not(unix))]
+    identity: IndexIdentity,
+}
+
+#[cfg(not(unix))]
+#[derive(PartialEq, Eq)]
+enum IndexIdentity {
+    #[cfg(windows)]
+    Windows(u64, [u8; 16], i64),
+    Contents(u64),
+}
+
+#[cfg(not(unix))]
+fn index_identity(mut file: std::fs::File) -> Result<IndexIdentity> {
+    use std::hash::Hasher;
+    use std::io::Read;
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_BASIC_INFO, FILE_ID_INFO, FileBasicInfo, FileIdInfo, GetFileInformationByHandleEx,
+        };
+
+        let mut id = FILE_ID_INFO::default();
+        let mut times = FILE_BASIC_INFO::default();
+        // Both metadata queries use the same open handle. Each output buffer
+        // matches the requested class and remains valid throughout the call.
+        let available = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileIdInfo,
+                (&raw mut id).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            ) != 0
+                && GetFileInformationByHandleEx(
+                    file.as_raw_handle(),
+                    FileBasicInfo,
+                    (&raw mut times).cast(),
+                    size_of::<FILE_BASIC_INFO>() as u32,
+                ) != 0
+        };
+        if available && id.FileId.Identifier != [0; 16] && times.ChangeTime != 0 {
+            return Ok(IndexIdentity::Windows(
+                id.VolumeSerialNumber,
+                id.FileId.Identifier,
+                times.ChangeTime,
+            ));
+        }
+    }
+
+    // Some volumes don't provide a stable file ID or a change timestamp.
+    let mut buffer = [0; 64 * 1024];
+    let mut hasher = std::hash::DefaultHasher::new();
+    loop {
+        check_stop()?;
+        let n = file.read(&mut buffer).map_err(Error::git)?;
+        if n == 0 {
+            break;
+        }
+        hasher.write(&buffer[..n]);
+    }
+    Ok(IndexIdentity::Contents(hasher.finish()))
+}
+
+fn index_stamp(path: &Path) -> Result<Option<IndexStamp>> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    #[cfg(unix)]
+    let opened = path.metadata();
+    #[cfg(not(unix))]
+    let opened = std::fs::File::open(path);
+    let opened = match opened {
+        Ok(value) => value,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Error::git(e)),
+    };
+    #[cfg(unix)]
+    let meta = opened;
+    #[cfg(not(unix))]
+    let meta = opened.metadata().map_err(Error::git)?;
+    Ok(Some(IndexStamp {
+        mtime: meta.modified().map_err(Error::git)?,
+        len: meta.len(),
+        #[cfg(unix)]
+        identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        #[cfg(not(unix))]
+        identity: index_identity(opened)?,
+    }))
+}
+
+fn metadata(path: &Path) -> Result<Option<std::fs::Metadata>> {
+    match path.symlink_metadata() {
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
         Err(e) => Err(Error::git(e)),
     }
 }
@@ -80,7 +179,8 @@ fn index_stamp(path: &Path) -> Result<Option<(SystemTime, u64)>> {
 struct WorkingIndex<'a> {
     repo: &'a Repo,
     real: PathBuf,
-    stamp: Option<(SystemTime, u64)>,
+    stamp: Option<IndexStamp>,
+    missing: Vec<PathBuf>,
     scope: WorkingScope,
     path: PathBuf,
     command: GitCommand,
@@ -102,14 +202,15 @@ impl<'a> WorkingIndex<'a> {
         command
             .args
             .extend(["-c", "core.splitIndex=false", "-c", "core.untrackedCache=false"].map(str::to_owned));
-        let mut command = store.command(command).env("GIT_INDEX_FILE", path.to_string_lossy());
+        let mut command = store.command(command);
         if scope == WorkingScope::StagedOnly {
-            command = command.env("GIT_WORK_TREE", dir.to_string_lossy());
+            command = command.env_path("GIT_WORK_TREE", dir);
         }
         let real = repo.local().index_path();
         Ok(Self {
             repo,
             stamp: index_stamp(&real)?,
+            missing: Vec::new(),
             real,
             scope,
             path,
@@ -118,29 +219,63 @@ impl<'a> WorkingIndex<'a> {
         })
     }
 
-    fn git(&self, args: &[&str], input: Option<&[u8]>) -> Result<String> {
-        check_stop()?;
-        let mut command = self.command.clone();
-        command.args.extend(args.iter().map(|arg| arg.to_string()));
-        Ok(self.repo.run_with_input(&command, input)?.stdout)
+    fn git(&self, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
+        self.git_at(&self.path, args, input)
     }
 
-    fn unchanged(&self, base: &str, tree: &str) -> Result<bool> {
-        // Rebuild from the original index. Checking only the saved index would
-        // miss a tracked file deleted during the first pass and then recreated.
-        if self.scope == WorkingScope::AllChanges && self.tree(base)?.0 != tree {
-            return Ok(false);
+    fn git_at(&self, index: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
+        check_stop()?;
+        let mut command = self.command.clone().env_path("GIT_INDEX_FILE", index);
+        command.args.extend(args.iter().map(|arg| arg.to_string()));
+        let output = self.repo.spawn(&command, input)?;
+        if output.status.success() {
+            Ok(output.stdout)
+        } else {
+            Err(Error::Command {
+                command: command.display(),
+                code: output.status.code(),
+                output: String::from_utf8_lossy(&output.stderr).into_owned(),
+            })
+        }
+    }
+
+    fn unchanged(&self) -> Result<bool> {
+        if self.scope == WorkingScope::AllChanges {
+            // add -u removed deleted paths from the private index. Neither they
+            // nor absent sparse entries participate in the final diff-files.
+            for path in &self.missing {
+                check_stop()?;
+                if metadata(path)?.is_some_and(|meta| !meta.is_dir()) {
+                    return Ok(false);
+                }
+            }
+            match self.git(
+                &[
+                    "diff-files",
+                    "--quiet",
+                    "--ignore-submodules=dirty",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                ],
+                None,
+            ) {
+                Ok(_) => {}
+                Err(Error::Command { code: Some(1), .. }) => return Ok(false),
+                Err(err) => return Err(err),
+            }
         }
         Ok(self.stamp == index_stamp(&self.real)?)
     }
 
-    fn tree(&self, base: &str) -> Result<(String, Vec<String>)> {
-        use gix::bstr::ByteSlice;
+    fn tree(&mut self, base: &str) -> Result<(String, Vec<String>)> {
         use gix::index::entry::{Flags, Stage, Stat};
         use gix::index::write::{Extensions, Options};
 
         check_stop()?;
-        let mtime = self.stamp.and_then(|(time, _)| time.duration_since(UNIX_EPOCH).ok());
+        let mtime = self
+            .stamp
+            .as_ref()
+            .and_then(|stamp| stamp.mtime.duration_since(UNIX_EPOCH).ok());
         // gitoxide expands split indexes in memory. Git never opens or freshens
         // a real sharedindex, and the copy has no stale fsmonitor or tree cache.
         let mut index =
@@ -149,7 +284,7 @@ impl<'a> WorkingIndex<'a> {
         let mut unmerged = Vec::new();
         if self.scope == WorkingScope::StagedOnly {
             for entry in index.entries().iter().filter(|e| e.stage() != Stage::Unconflicted) {
-                unmerged.push(entry.path(&index).to_str().map_err(Error::git)?.to_owned());
+                unmerged.push(entry.path(&index).to_vec());
             }
             unmerged.dedup();
         } else {
@@ -160,11 +295,11 @@ impl<'a> WorkingIndex<'a> {
                     if entry.mode == gix::index::entry::Mode::DIR {
                         continue;
                     }
-                    let name = entry.path(&index).to_str().map_err(Error::git)?;
-                    match self.repo.workdir().join(name).symlink_metadata() {
-                        Ok(_) => {}
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                        Err(e) => return Err(Error::git(e)),
+                    let name = gix::path::from_bstr(entry.path(&index)).map_err(Error::git)?;
+                    let path = self.repo.workdir().join(name);
+                    if metadata(&path)?.is_none() {
+                        self.missing.push(path);
+                        continue;
                     }
                 }
                 let entry = &mut index.entries_mut()[pos];
@@ -175,7 +310,7 @@ impl<'a> WorkingIndex<'a> {
                 }
             }
         }
-        let mut bytes = Vec::new();
+        let mut bytes = BufWriter::new(std::fs::File::create(&self.path).map_err(Error::git)?);
         index
             .write_to(
                 &mut bytes,
@@ -185,52 +320,106 @@ impl<'a> WorkingIndex<'a> {
                 },
             )
             .map_err(Error::git)?;
-        std::fs::write(&self.path, bytes).map_err(Error::git)?;
+        bytes.flush().map_err(Error::git)?;
+        drop(bytes);
         if self.scope == WorkingScope::AllChanges {
-            self.check_filters()?;
+            // Git replaces its index atomically. Keep the original private copy
+            // to check what add actually changed, including edits racing the read.
+            let before = self.path.with_file_name("before");
+            if std::fs::hard_link(&self.path, &before).is_err() {
+                std::fs::copy(&self.path, &before).map_err(Error::git)?;
+            }
             self.git(&["add", "-u"], None)?;
         } else if !unmerged.is_empty() {
-            use std::fmt::Write;
-
             let repo = self.repo.local();
             let tree = crate::commit::find_commit(&repo, base)?.tree().map_err(Error::git)?;
-            let mut entries = String::new();
+            let mut entries = Vec::new();
             for path in &unmerged {
                 check_stop()?;
-                write!(entries, "0 {base}\t{path}\0").unwrap();
-                if let Some(entry) = tree.lookup_entry_by_path(path).map_err(Error::git)?
+                write!(entries, "0 {base}\t").unwrap();
+                entries.extend(path);
+                entries.push(0);
+                // Restoring a base file must never evict a staged file at an
+                // ancestor or descendant path in a directory/file conflict.
+                let mut prefix = path.clone();
+                prefix.push(b'/');
+                let staged = |entry: &gix::index::Entry| entry.stage() == Stage::Unconflicted;
+                if index
+                    .prefixed_entries(prefix.as_bstr())
+                    .is_some_and(|children| children.iter().any(staged))
+                    || path
+                        .find_iter(b"/")
+                        .any(|i| index.entry_by_path(path[..i].as_bstr()).is_some_and(staged))
+                {
+                    continue;
+                }
+                if let Some(entry) = tree.lookup_entry(path.split(|b| *b == b'/')).map_err(Error::git)?
                     && !entry.mode().is_tree()
                 {
-                    write!(entries, "{:06o} {}\t{path}\0", entry.mode().value(), entry.object_id()).unwrap();
+                    write!(entries, "{:06o} {}\t", entry.mode().value(), entry.object_id()).unwrap();
+                    entries.extend(path);
+                    entries.push(0);
                 }
             }
-            self.git(&["update-index", "-z", "--index-info"], Some(entries.as_bytes()))?;
+            self.git(&["update-index", "-z", "--index-info"], Some(&entries))?;
         }
-        Ok((self.git(&["write-tree"], None)?.trim().to_owned(), unmerged))
+        let id = self.git(&["write-tree"], None)?;
+        let tree = id.to_str().map_err(Error::git)?.trim().to_owned();
+        if self.scope == WorkingScope::AllChanges {
+            self.check_changes(&tree)?;
+        }
+        Ok((
+            tree,
+            unmerged.into_iter().map(|p| p.to_str_lossy().into_owned()).collect(),
+        ))
     }
 
-    fn check_filters(&self) -> Result<()> {
-        if self.filters.is_empty() {
-            return Ok(());
-        }
-        let paths = self.git(
+    fn check_changes(&mut self, tree: &str) -> Result<()> {
+        // Compare the new tree to the saved index, never to the worktree.
+        // A zero source mode means the path is absent in the new tree, even
+        // if the old index has several unmerged stages for it.
+        let changes = self.git_at(
+            &self.path.with_file_name("before"),
             &[
-                "diff-files",
-                "--diff-filter=d",
-                "--name-only",
+                "diff-index",
+                "--cached",
+                "--raw",
+                "--ita-invisible-in-index",
                 "-z",
+                "--no-renames",
                 "--no-ext-diff",
                 "--no-textconv",
+                tree,
+                "--",
             ],
             None,
         )?;
+        let mut fields = changes.split(|b| *b == 0);
+        let mut paths = Vec::new();
+        while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+            if status.starts_with(b":000000 ") {
+                self.missing.push(
+                    self.repo
+                        .workdir()
+                        .join(gix::path::from_bstr(path.as_bstr()).map_err(Error::git)?),
+                );
+            } else if !self.filters.is_empty() {
+                paths.extend_from_slice(path);
+                paths.push(0);
+            }
+        }
+        self.check_filter_paths(&paths)
+    }
+
+    fn check_filter_paths(&self, paths: &[u8]) -> Result<()> {
         if !paths.is_empty() {
-            let attrs = self.git(&["check-attr", "-z", "--stdin", "filter"], Some(paths.as_bytes()))?;
-            for attr in attrs.split_terminator('\0').collect::<Vec<_>>().as_chunks::<3>().0 {
-                if self.filters.iter().any(|name| name == attr[2]) {
+            let attrs = self.git(&["check-attr", "-z", "--stdin", "filter"], Some(paths))?;
+            let mut fields = attrs.split(|b| *b == 0);
+            while let (Some(path), Some(_), Some(driver)) = (fields.next(), fields.next(), fields.next()) {
+                if self.filters.iter().any(|name| name.as_bytes() == driver) {
                     return Err(Error::Git(format!(
                         "Cannot compare {} without running an external Git filter.",
-                        attr[0]
+                        path.to_str_lossy()
                     )));
                 }
             }
@@ -250,14 +439,45 @@ fn validation_rejects_mixed_versions_and_ignores_disk_edits_for_staged_only() {
     let store = repo.scratch_objects().unwrap();
     let all_dir = tempfile::tempdir().unwrap();
     let staged_dir = tempfile::tempdir().unwrap();
-    let all = WorkingIndex::new(&repo, &store, all_dir.path(), WorkingScope::AllChanges).unwrap();
-    let staged = WorkingIndex::new(&repo, &store, staged_dir.path(), WorkingScope::StagedOnly).unwrap();
+    let mut all = WorkingIndex::new(&repo, &store, all_dir.path(), WorkingScope::AllChanges).unwrap();
+    let mut staged = WorkingIndex::new(&repo, &store, staged_dir.path(), WorkingScope::StagedOnly).unwrap();
     let tree = all.tree("").unwrap().0;
     assert_eq!(tree, staged.tree("").unwrap().0);
     std::fs::write(&path, "new contents").unwrap();
-    assert!(!all.unchanged("", &tree).unwrap());
-    assert!(staged.unchanged("", &tree).unwrap());
+    assert!(!all.unchanged().unwrap());
+    assert!(staged.unchanged().unwrap());
     std::fs::write(dir.path().join("added"), "staged too").unwrap();
     repo.run(&GitCommand::new(["add", "-A"])).unwrap();
-    assert!(!staged.unchanged("", &tree).unwrap());
+    assert!(!staged.unchanged().unwrap());
+}
+
+#[test]
+fn raw_filter_paths_are_not_decoded_before_check_attr() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::cli::run_in(dir.path(), &GitCommand::new(["init", "-q"]), None).unwrap();
+    let repo = Repo::open(dir.path()).unwrap();
+    std::fs::write(dir.path().join(".gitattributes"), "\"bad\\377.txt\" filter=example\n").unwrap();
+    repo.run(&GitCommand::new(["config", "filter.example.clean", "cat"]))
+        .unwrap();
+    let store = repo.scratch_objects().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let all = WorkingIndex::new(&repo, &store, scratch.path(), WorkingScope::AllChanges).unwrap();
+    let error = all.check_filter_paths(b"bad\xff.txt\0").unwrap_err();
+    assert!(error.to_string().contains("external Git filter"), "{error}");
+}
+
+#[test]
+fn replacing_an_index_with_the_same_size_and_mtime_changes_its_stamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("index");
+    std::fs::write(&path, "original").unwrap();
+    let stamp = index_stamp(&path).unwrap().unwrap();
+    std::fs::rename(&path, dir.path().join("old")).unwrap();
+    let mut replacement = std::fs::File::create(&path).unwrap();
+    replacement.write_all(b"replaced").unwrap();
+    replacement.set_modified(stamp.mtime).unwrap();
+    drop(replacement);
+    let next = index_stamp(&path).unwrap().unwrap();
+    assert_eq!((next.len, next.mtime), (stamp.len, stamp.mtime));
+    assert!(stamp != next);
 }

@@ -796,3 +796,313 @@ fn working_snapshot_tracks_gitlink_commit_only() {
     fx.git(&["add", "sub"]);
     assert_eq!(c.comparison.target_id, fx.git(&["write-tree"]));
 }
+
+#[test]
+fn passive_reads_disable_all_commands_of_a_filter_with_an_equals_sign() {
+    let mut fx = Fixture::new();
+    fx.write(".gitattributes", "tracked filter=a=b\n");
+    let base = fx.commit("tracked", "before", "Base");
+    fx.write("tracked", "changed");
+    for key in ["clean", "smudge", "process"] {
+        fx.git(&["config", &format!("filter.a=b.{key}"), "echo called > marker; cat"]);
+    }
+    fx.git(&["config", "filter.a=b.required", "true"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let status = oxbow_core::overview::read(fx.path(), &Default::default()).unwrap();
+    assert!(status.filters_disabled);
+    let error = repo.compare_working_tree(&base, AllChanges).unwrap_err();
+    assert!(error.to_string().contains("external Git filter"), "{error}");
+    assert!(!fx.path().join("marker").exists());
+    let findings = oxbow_core::trust::scan(fx.path()).unwrap();
+    oxbow_core::trust::restrict(fx.path(), &findings).unwrap();
+    oxbow_core::overview::read(fx.path(), &Default::default()).unwrap();
+    assert!(repo.compare_working_tree(&base, AllChanges).is_err());
+    oxbow_core::trust::lift(fx.path());
+    assert!(!fx.path().join("marker").exists());
+}
+
+#[test]
+fn a_local_empty_filter_overrides_the_global_one() {
+    const CHILD: &str = "OXBOW_TEST_FILTER_CONFIG";
+    if std::env::var_os(CHILD).is_none() {
+        let config = tempfile::tempdir().unwrap();
+        let global = config.path().join("gitconfig");
+        std::fs::write(&global, "[filter \"example\"]\n clean = echo called > marker\n").unwrap();
+        assert!(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "a_local_empty_filter_overrides_the_global_one"])
+                .env(CHILD, "1")
+                .env("GIT_CONFIG_GLOBAL", global)
+                .status()
+                .unwrap()
+                .success()
+        );
+        return;
+    }
+    let mut fx = Fixture::new();
+    fx.write(".gitattributes", "tracked filter=example\n");
+    let base = fx.commit("tracked", "before", "Base");
+    fx.write("tracked", "changed");
+    let repo = Repo::open(fx.path()).unwrap();
+    assert!(repo.compare_working_tree(&base, AllChanges).is_err());
+    fx.git(&["config", "filter.example.clean", ""]);
+    assert_eq!(
+        repo.compare_working_tree(&base, AllChanges)
+            .unwrap()
+            .comparison
+            .files
+            .len(),
+        1
+    );
+    assert!(!fx.path().join("marker").exists());
+}
+
+// APFS rejects invalid UTF-8 before Git can see the file.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn working_paths_are_passed_to_git_as_bytes() {
+    use oxbow_core::cli::GitCommand;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut fx = Fixture::new();
+    let name = b"bad\xff.txt";
+    let path = fx.path().join(std::ffi::OsStr::from_bytes(name));
+    std::fs::write(&path, "original").unwrap();
+    let base = fx.commit(".gitattributes", "\"bad\\377.txt\" filter=example\n", "Base");
+    let repo = Repo::open(fx.path()).unwrap();
+    let git = |args: &[&str], input: &[u8]| {
+        repo.run_with_input(&GitCommand::new(args.iter().copied()), Some(input))
+            .unwrap()
+    };
+    let mut input = name.to_vec();
+    input.push(0);
+    git(&["update-index", "--skip-worktree", "-z", "--stdin"], &input);
+    std::fs::write(&path, "modified text").unwrap();
+    assert_eq!(
+        repo.compare_working_tree(&base, AllChanges)
+            .unwrap()
+            .comparison
+            .files
+            .len(),
+        1
+    );
+    fx.git(&["config", "filter.example.clean", "echo called > marker; cat"]);
+    let error = repo.compare_working_tree(&base, AllChanges).unwrap_err();
+    assert!(error.to_string().contains("external Git filter"), "{error}");
+    assert!(!fx.path().join("marker").exists());
+    let oid = fx.git(&["hash-object", ".gitattributes"]);
+    let mut entries = Vec::new();
+    for mode in [format!("0 {oid}\t"), format!("100644 {oid} 2\t")] {
+        entries.extend(mode.as_bytes());
+        entries.extend(&input);
+    }
+    git(&["update-index", "-z", "--index-info"], &entries);
+    let staged = repo.compare_working_tree(&base, StagedOnly).unwrap();
+    assert_eq!(staged.unmerged_paths.len(), 1);
+    assert!(staged.comparison.files.is_empty());
+}
+
+#[test]
+fn skipped_path_under_a_replaced_directory_stays_in_the_index() {
+    let mut fx = Fixture::new();
+    let base = fx.commit("folder/file", "before", "Base");
+    fx.git(&["update-index", "--skip-worktree", "folder/file"]);
+    std::fs::remove_file(fx.path().join("folder/file")).unwrap();
+    std::fs::remove_dir(fx.path().join("folder")).unwrap();
+    fx.write("folder", "replacement");
+    let repo = Repo::open(fx.path()).unwrap();
+    assert!(
+        repo.compare_working_tree(&base, AllChanges)
+            .unwrap()
+            .comparison
+            .files
+            .is_empty()
+    );
+}
+
+#[test]
+fn staged_conflict_never_removes_a_staged_child() {
+    let mut fx = Fixture::new();
+    let base = fx.commit("a", "base", "Base");
+    let oid = fx.git(&["rev-parse", "HEAD:a"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let entries = format!("0 {oid}\ta\x00100644 {oid} 2\ta\x00100644 {oid}\ta/b\0");
+    repo.run_with_input(
+        &oxbow_core::cli::GitCommand::new(["update-index", "-z", "--index-info"]),
+        Some(entries.as_bytes()),
+    )
+    .unwrap();
+    let staged = repo.compare_working_tree(&base, StagedOnly).unwrap();
+    assert!(
+        staged.comparison.files.iter().any(|f| f.file.path == "a/b"),
+        "{staged:?}"
+    );
+    assert_eq!(staged.unmerged_paths, ["a"]);
+}
+
+#[test]
+fn staged_gitlink_conflict_uses_the_base_commit() {
+    let mut fx = Fixture::new();
+    let oid = fx.commit("root", "base", "Base");
+    fx.git(&["update-index", "--add", "--cacheinfo", "160000", &oid, "sub"]);
+    fx.git(&["commit", "-qm", "Gitlink"]);
+    let base = fx.git(&["rev-parse", "HEAD"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let entries = format!("0 {oid}\tsub\x00160000 {oid} 1\tsub\x00160000 {base} 2\tsub\x00160000 {oid} 3\tsub\0");
+    repo.run_with_input(
+        &oxbow_core::cli::GitCommand::new(["update-index", "-z", "--index-info"]),
+        Some(entries.as_bytes()),
+    )
+    .unwrap();
+    let staged = repo.compare_working_tree(&base, StagedOnly).unwrap();
+    assert_eq!(staged.unmerged_paths, ["sub"]);
+    assert!(staged.comparison.files.is_empty());
+}
+
+#[test]
+fn an_unborn_checkout_can_be_compared_with_a_branch() {
+    let mut fx = Fixture::new();
+    let base = fx.commit("file", "base", "Base");
+    fx.git(&["switch", "--orphan", "empty"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    for scope in [StagedOnly, AllChanges] {
+        assert_eq!(
+            repo.compare_working_tree(&base, scope).unwrap().comparison.files.len(),
+            1
+        );
+    }
+}
+
+#[test]
+fn three_racing_worktree_edits_exhaust_the_retry_budget() {
+    use oxbow_core::console::{self, EntryKind};
+    use std::{cell::Cell, rc::Rc};
+
+    let mut fx = Fixture::new();
+    let base = fx.commit("file", "base", "Base");
+    let file = fx.path().join("file");
+    std::fs::remove_file(&file).unwrap();
+    let repo = Repo::open(fx.path()).unwrap();
+    let attempts = Rc::new(Cell::new(0));
+    let seen = attempts.clone();
+    let result = console::observe(
+        move |entry| {
+            if entry
+                .commands
+                .iter()
+                .filter(|c| c.display.ends_with(" write-tree"))
+                .count()
+                > seen.get()
+            {
+                seen.set(seen.get() + 1);
+                std::fs::write(&file, "edited".repeat(seen.get())).unwrap();
+            }
+        },
+        || {
+            console::scope(Some(fx.path()), EntryKind::Action, "Compare", || {
+                repo.compare_working_tree(&base, AllChanges)
+            })
+        },
+    );
+    let error = result.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("The comparison changed while it was being read."),
+        "{error}"
+    );
+    assert_eq!(attempts.get(), 3);
+}
+
+#[test]
+fn an_inherited_filter_reset_is_honoured_in_restricted_mode() {
+    const CHILD: &str = "OXBOW_TEST_RESTRICTED_RESET";
+    if std::env::var_os(CHILD).is_none() {
+        assert!(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "an_inherited_filter_reset_is_honoured_in_restricted_mode"])
+                .env(CHILD, "1")
+                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", "filter.example.clean")
+                .env("GIT_CONFIG_VALUE_0", "")
+                .status()
+                .unwrap()
+                .success()
+        );
+        return;
+    }
+    let mut fx = Fixture::new();
+    fx.write(".gitattributes", "tracked filter=example\n");
+    let base = fx.commit("tracked", "before", "Base");
+    fx.git(&["config", "filter.example.clean", "echo called > marker"]);
+    fx.write("tracked", "after");
+    let repo = Repo::open(fx.path()).unwrap();
+    let findings = oxbow_core::trust::scan(fx.path()).unwrap();
+    oxbow_core::trust::restrict(fx.path(), &findings).unwrap();
+    let comparison = repo.compare_working_tree(&base, AllChanges);
+    oxbow_core::trust::lift(fx.path());
+    assert_eq!(comparison.unwrap().comparison.files.len(), 1);
+    assert!(!fx.path().join("marker").exists());
+}
+
+#[test]
+fn a_newly_dirty_filtered_file_cannot_slip_into_the_private_index() {
+    use oxbow_core::console::{self, EntryKind};
+    let mut fx = Fixture::new();
+    fx.write(".gitattributes", "tracked filter=example\n");
+    let base = fx.commit("tracked", "before", "Base");
+    fx.git(&["config", "filter.example.clean", "echo called > marker"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let file = fx.path().join("tracked");
+    let result = console::observe(
+        move |entry| {
+            if entry
+                .commands
+                .last()
+                .is_some_and(|c| c.running && c.display.ends_with(" add -u"))
+            {
+                std::fs::write(&file, "edited during staging").unwrap();
+            }
+        },
+        || {
+            console::scope(Some(fx.path()), EntryKind::Action, "Compare", || {
+                repo.compare_working_tree(&base, AllChanges)
+            })
+        },
+    );
+    let error = result.unwrap_err();
+    assert!(error.to_string().contains("external Git filter"), "{error}");
+    assert!(!fx.path().join("marker").exists());
+}
+
+#[test]
+fn a_file_removed_during_staging_and_recreated_before_validation_is_retried() {
+    use oxbow_core::console::{self, EntryKind};
+    let mut fx = Fixture::new();
+    let base = fx.commit("tracked", "before", "Base");
+    let repo = Repo::open(fx.path()).unwrap();
+    let file = fx.path().join("tracked");
+    let result = console::observe(
+        move |entry| {
+            let Some(command) = entry.commands.last().filter(|c| c.running) else {
+                return;
+            };
+            if entry.commands.iter().filter(|c| c.display.ends_with(" add -u")).count() != 1 {
+                return;
+            }
+            if command.display.ends_with(" add -u") && file.exists() {
+                std::fs::remove_file(&file).unwrap();
+            } else if command.display.ends_with(" write-tree") {
+                std::fs::write(&file, "edited during staging").unwrap();
+            }
+        },
+        || {
+            console::scope(Some(fx.path()), EntryKind::Action, "Compare", || {
+                repo.compare_working_tree(&base, AllChanges)
+            })
+        },
+    )
+    .unwrap();
+    fx.git(&["add", "-u"]);
+    assert_eq!(result.comparison.target_id, fx.git(&["write-tree"]));
+}

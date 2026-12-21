@@ -626,6 +626,68 @@ export const SCENARIOS = [
   ...commitTemplateScenarios,
   fileHistoryCompare,
   customComparison,
+  {
+    name: "Commit restores the overview with empty Staged and lists Amend paths once",
+    async run(ctx) {
+      const dir = fs.realpathSync.native(repo(path.join(ctx.dir, "commit-review")));
+      write(dir, "src/f1.txt", "first\n");
+      write(dir, "src/f3.txt", "third\n");
+      const app = await ctx.start(dir);
+      await app.js(async (page, dir) => {
+        await page.until(() => page.button("Changes"));
+        localStorage.setItem("oxbow.commitOpen:" + dir, "true");
+        await page.click("Changes");
+        const summary = await page.until(() => page.all('[aria-label="Commit summary"]')[0], "restored form");
+        await page.until(() => page.all('.diff-section [aria-label="Unstaged changes"]').length, "unstaged overview");
+        const mac = navigator.platform.includes("Mac");
+        document.body.dispatchEvent(new KeyboardEvent("keydown", {
+          key: "Enter", code: "Enter", metaKey: mac, ctrlKey: !mac, shiftKey: true, bubbles: true, cancelable: true,
+        }));
+        await page.until(() => document.activeElement === summary, "Commit returns to Summary");
+        if (!page.all('.diff-section [aria-label="Unstaged changes"]').length || page.all(".in-commit-pill").length)
+          throw Error("Commit left the overview or marked an empty section for commit");
+      }, dir);
+      git(dir, "add", "src/f1.txt");
+      await app.js(async page => {
+        await page.until(() => page.all('.diff-section [aria-label="Staged changes"]').length, "staged edit");
+        await page.click("Amend");
+        const footer = await page.until(() => page.all(".status-jump", "2 files")[0], "amended file count");
+        if (!page.words(footer).includes("f1.txt, f3.txt") || !footer.dataset.tooltip.includes("src/f1.txt\nsrc/f3.txt\n\n"))
+          throw Error("Incorrect amended file preview or tooltip");
+      });
+    },
+  },
+  {
+    name: "Commit & Push reviews the new commit before touching the remote",
+    async run(ctx) {
+      const dir = repo(ctx.dir + "/commit-push");
+      const remote = ctx.dir + "/origin.git";
+      git(dir, "config", "user.name", "Fixture");
+      git(dir, "config", "user.email", "fixture@example.com");
+      git(dir, "clone", "--bare", dir, remote);
+      git(dir, "remote", "add", "origin", remote);
+      git(dir, "fetch", "origin");
+      git(dir, "branch", "--set-upstream-to=origin/main");
+      const before = git(dir, "rev-parse", "HEAD");
+      write(dir, "src/f1.txt", "staged edit\n");
+      git(dir, "add", "src/f1.txt");
+      const app = await ctx.start(dir);
+      await app.js(async page => {
+        await page.click("Changes");
+        await page.click("Commit…");
+        const summary = await page.until(() => page.all('[aria-label="Commit summary"]')[0]);
+        summary.value = "Review this local change";
+        summary.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.until(() => page.all("button.push:enabled", "Commit & Push…").length);
+        await page.click("Commit & Push…");
+        await page.until(() => page.all('[role="alertdialog"]', "Push main to origin?").some(el => page.words(el).includes("Review this local change")), "push review");
+        await page.click("Cancel");
+      });
+      assert.equal(git(dir, "log", "-1", "--format=%s"), "Review this local change");
+      assert.equal(git(dir, "rev-parse", "HEAD^"), before);
+      assert.equal(git(remote, "rev-parse", "main"), before);
+    },
+  },
   themes,
   {
     name: "file focus crosses the boundary between working copy groups",
@@ -1480,12 +1542,12 @@ export const SCENARIOS = [
         const unstaged = await page.until(() => document.querySelector('.history [data-group=unstaged][data-path="src/f1.txt"]'), "remaining part");
         const staged = document.querySelector('.history [data-group=staged][data-path="src/f1.txt"]');
         if (!staged) throw new Error("The staged side of the same path disappeared");
-        assertSpacing([document.querySelector('.history .ghead[data-group=unstaged]'), unstaged,
-          document.querySelector('.history .ghead[data-group=staged]'), staged], "working copy groups", 24);
         const stageAll = page.all('.history .ghead[data-group=unstaged] button', "Stage All")[0];
         if (filter() || !stageAll) throw new Error("One partially staged path should show Stage All and a magnifier");
         commit("Uncommitted changes").querySelector(".show-file-filter").click();
         await page.until(() => filter() && document.activeElement === filter(), "working copy filter focus");
+        assertSpacing([document.querySelector('.history .ghead[data-group=unstaged]'), unstaged,
+          document.querySelector('.history .ghead[data-group=staged]'), staged], "working copy groups", 24);
         const worktreeFilter = filter().closest(".search-control").getBoundingClientRect();
         if (Math.abs(filterButton().getBoundingClientRect().right - unstaged.getBoundingClientRect().right) > 0.5)
           throw new Error("File Filters and the working copy file rows do not share the same right edge");
@@ -1519,8 +1581,8 @@ export const SCENARIOS = [
         const initialLeft = graphCommit.getBoundingClientRect().left;
         graphCommit.click();
         await page.until(() => document.querySelector('[aria-label="Staged changes"]') &&
-          document.querySelector('.diff-section:has([aria-label="Staged changes"]) .file-toggle[aria-expanded=true]') &&
-          document.querySelector('.diff-section:has([aria-label="Unstaged changes"]) .file-toggle[aria-expanded=false]'), "staged review");
+          document.querySelector('.diff-section:has([aria-label="Staged changes"]) .file-toggle[aria-expanded=false]') &&
+          document.querySelector('.diff-section:has([aria-label="Unstaged changes"]) .file-toggle[aria-expanded=false]'), "folded commit review");
         if (document.activeElement?.getAttribute("aria-label") !== "Commit summary") throw new Error("Commit lost Summary focus");
         const draft = document.activeElement;
         draft.value = "Keep the draft";

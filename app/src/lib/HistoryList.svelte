@@ -15,7 +15,7 @@
   import { split, type Found } from "./search.svelte";
   import { bisectPills, bisectRange, type BisectPill } from "./bisect";
   import { GRAPH_FIRST_LANE_X, historyLabels, maxPassingColumn, segmentsAt, type HistoryLabel } from "./graph";
-  import { historyIndexAt, historyPosition, historyRowTop, historyScrollTop, type HistoryPosition } from "./backStack";
+  import { throughRow, historyIndexAt, historyPosition, historyRowTop, historyScrollTop, type HistoryPosition } from "./backStack";
   import { fileListDefaults } from "./fileListSettings";
   import { HISTORY_FILE_ROW, HISTORY_TITLE_GAP, historyTitleVisible, type HistoryFileTitle, historyFileGeometry, historyFileAt, historyFileTop, registerHistoryFiles, type HistoryFilesViewport } from "./historyFiles";
   import { fileFocusDirection, fileFocusOrigin, focusFileRow, focusHistoryFileEdge } from "./diffFileNavigation";
@@ -23,6 +23,7 @@
 
   const scope = useRepoScope();
   const rowId = $props.id();
+  const fileIcon = rowId + "-file";
   const openChangesIcon = `${rowId}-open-changes`;
   const maskId = `${rowId}-dot-mask`;
 
@@ -265,7 +266,8 @@
   });
   const dayLayout = $derived(historyDayLayout(rows, !!outsideMatch, found?.mode === "author", today));
   function dayInset(index: number) {
-    return dayLayout.headers.some(h => h.index <= index && index < h.end) ? HISTORY_DAY_HEIGHT : 0;
+    const header = dayLayout.headers[throughRow(dayLayout.headers, index) - 1];
+    return header && index < header.end ? HISTORY_DAY_HEIGHT : 0;
   }
   const gaps = $derived(openRows.map(({ row, index }) => ({ index, height: heights.get(row.id) ?? 0 })));
   const rowTop = (index: number) => historyRowTop(index, ROW, PAD_TOP, gaps, dayLayout.headers);
@@ -380,13 +382,15 @@
     layoutRevision++;
   }
 
+  const graphTop = $derived(Math.max(0, scrollTop - OVERSCAN * ROW));
+  const graphHeight = $derived(Math.max(0, Math.min(height + 2 * OVERSCAN * ROW, rowTop(rows.length) + PAD_TOP - graphTop)));
   const first = $derived(Math.max(0, historyIndexAt(scrollTop, ROW, PAD_TOP, gaps, dayLayout.headers) - OVERSCAN));
   const last = $derived(Math.min(rows.length, historyIndexAt(scrollTop + height, ROW, PAD_TOP, gaps, dayLayout.headers) + 1 + OVERSCAN));
   // Keep the whole day containing the first virtual row, even when its first commit is offscreen.
   const visibleDays = $derived.by(() => {
     const { headers } = dayLayout;
     const days = [];
-    for (let i = 0; i < headers.length && headers[i].index < last; i++) {
+    for (let i = Math.max(0, throughRow(headers, first) - 1); i < headers.length && headers[i].index < last; i++) {
       const next = headers[i + 1];
       const { index, key, label, height, end: limit } = headers[i];
       if (limit <= first) continue;
@@ -397,6 +401,8 @@
     return days;
   });
   const fileCounts = new SvelteMap<string, number>();
+  // Recency changes on every scroll, but only new and evicted counts affect the rows.
+  const countOrder = new Set<string>();
   const countLane = new ReadLane(() => scope.api.stopReads(["history-file-counts"]));
   const visible = $derived(rows.slice(first, last).map((row, k) => ({ row, index: first + k })));
 
@@ -407,12 +413,22 @@
     const windowRows = visible;
     // Skip transient windows during fast scrolling. Unknown counts can be retried after a fetch.
     const timer = setTimeout(() => {
+      for (const { row } of windowRows) {
+        if (countOrder.delete(row.id)) countOrder.add(row.id);
+      }
       const ids = windowRows.filter(({ row }) => !row.worktree && !fileCounts.has(row.id)).map(({ row }) => row.id);
       if (!ids.length) return;
       void countLane.run(() => scope.api.commitFileCounts(ids), counts => {
         counts.forEach((count, i) => {
-          if (count != null) fileCounts.set(ids[i], count);
+          if (count == null) return;
+          fileCounts.set(ids[i], count);
+          countOrder.add(ids[i]);
         });
+        while (countOrder.size > 2048) {
+          const oldest = countOrder.values().next().value!;
+          countOrder.delete(oldest);
+          fileCounts.delete(oldest);
+        }
       }, () => {});
     }, 60);
     return () => {
@@ -972,6 +988,7 @@
       <div class="graph" role="tree" tabindex="0" aria-label="Commits" bind:this={graph}
         onkeydown={onKey}
         aria-activedescendant={focusedIndex !== undefined && focusedIndex >= first && focusedIndex < last ? `${rowId}-history-option-${focusedIndex}` : undefined}>
+        <LucideIcon name="file" symbolId={fileIcon} />
         <LucideIcon name="file-diff" symbolId={openChangesIcon} />
         {#each visible as { row, index } (row.id)}
           {@const count = compact || row.worktree?.unknown ? undefined : row.worktree?.files ?? fileCounts.get(row.id)}
@@ -1132,7 +1149,7 @@
               {#if count !== undefined}
                 <span hidden id={`${rowId}-count-${index}`}>{description}</span>
                 <span class="file-count" data-count={count}><span>{count}</span></span>
-                <span class="plain-file"><LucideIcon name="file" size={12} /></span>
+                <span class="plain-file"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href={"#" + fileIcon} /></svg></span>
               {/if}
               <svg class="diff-symbol" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <use href={`#${openChangesIcon}`} />
@@ -1220,10 +1237,11 @@
           {/if}
         {/each}
       {:else}
-      <svg class="lines" class:faded={!!found} width="100%" height={rowTop(rows.length) + PAD_TOP} aria-hidden="true">
+      <svg class="lines" class:faded={!!found} width="100%" height={graphHeight} style:top={graphTop + "px"} aria-hidden="true">
+        <g transform={"translate(0 " + -graphTop + ")"}>
         <defs>
-          <mask id={maskId} maskUnits="userSpaceOnUse">
-            <rect width="100%" height="100%" fill="white" />
+          <mask id={maskId} maskUnits="userSpaceOnUse" y={graphTop} height={graphHeight}>
+            <rect y={graphTop} width="100%" height={graphHeight} fill="white" />
             {#each visible as { row, index } (row.id)}
               {@const d = dotSpec(row, index)}
               {#if d.maskR > 0}
@@ -1327,6 +1345,7 @@
             </g>
           {/if}
         {/each}
+        </g>
       </svg>
       {/if}
 
@@ -2203,7 +2222,7 @@
     left: 0;
     top: 0;
     pointer-events: none;
-    overflow: visible;
+    overflow: hidden;
     z-index: 3;
   }
 </style>

@@ -7,8 +7,8 @@
   import { useRepoScope } from "./repoScope";
   import { tick } from "svelte";
   import { commitRecovery } from "./changes";
-  import { commitFilePreview, commitFileTooltip, commitFooterText, conflictStatus, NO_COMMIT_FILES } from "./changesView";
-  import { initializeTemplate, unchangedTemplate, type Draft } from "./commitDrafts.svelte";
+  import { commitFilePaths, commitFilePreview, commitFileTooltip, commitFooterText, conflictStatus, NO_COMMIT_FILES } from "./changesView";
+  import { saveDraft, initializeTemplate, unchangedTemplate, type Draft } from "./commitDrafts.svelte";
   import { type Part } from "./confirm.svelte";
   import { lane, plate, tint } from "./format";
   import { shortcut } from "./keys";
@@ -31,7 +31,7 @@
     staged,
     unstaged,
     conflicted,
-    amendedCount,
+    lastFiles,
     stageOffer,
     hidden,
     filtering,
@@ -64,7 +64,7 @@
     unstaged: FileChange[];
     conflicted: FileChange[];
     /** Files the amended commit will have: its own and the staged ones. */
-    amendedCount: number;
+    lastFiles: FileChange[];
     stageOffer: { label: string; run: () => void } | "multiple" | null;
     hidden: string | null;
     filtering: boolean;
@@ -200,6 +200,9 @@
 
   const oneLine = (text: string) => text.replace(/[\r\n\u2028\u2029]+/g, " ");
   const summary = $derived(oneLine(draft.summary));
+  const commitPaths = $derived(empty ? [] : target ? targetFiles.map(f => f.path)
+    : commitFilePaths(staged, draft.amend ? lastFiles : []));
+  const amendedCount = $derived(commitPaths.length);
   const subject = $derived(summary.trim());
   const message = $derived([subject, draft.description.trim()].filter(Boolean).join("\n\n"));
   const templateNeedsEdit = $derived(unchangedTemplate(draft, message));
@@ -262,15 +265,10 @@
       : target ? "list-checks"
       : "square-check",
   );
-  const commitPaths = $derived(
-    empty ? []
-      : target ? targetFiles.map((f) => f.path)
-      : staged.map((f) => f.path),
-  );
   const filePreview = $derived(commitFilePreview(commitPaths));
   const statusTooltip = $derived(
     commitPaths.length
-      ? commitFileTooltip(commitPaths, target ? `Files in “${target.name}”:` : "Staged files for this commit:")
+      ? commitFileTooltip(commitPaths, target ? `Files in “${target.name}”:` : draft.amend ? "Files in the amended commit:" : "Staged files for this commit:")
       : readyText,
   );
 
@@ -278,6 +276,7 @@
     if (!canCommit || (andPush && (pushBlocked || !branch || draft.amend))) return;
     const destination = andPush && branch ? { repo, branch, previous: head?.id ?? null } : null;
     const own = draft;
+    const folder = repo;
     const list = target;
     const files = empty ? 0 : list ? targetFiles.length : staged.length;
     const action = { kind: "commit" as const, message, amend: draft.amend, signOff: draft.signOff, ...(empty ? { empty: true } : list ? { changelist: list.id } : {}) };
@@ -322,6 +321,7 @@
       own.changelist = null;
       own.template = null;
       own.templateChecked = false;
+      saveDraft(folder, own);
       if (own !== draft) return;
       empty = false;
       // The new commit is the newest message.

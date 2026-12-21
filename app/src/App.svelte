@@ -49,8 +49,9 @@
   import { autoFetchScheduled, repoWorkOnFocus } from "./lib/tabWork";
   import type { OpenFrom, OpenTab } from "./lib/repoTabs";
 
-  let { openedTab, launched, openPath, closeTab, lostTab, tabStrip, showHome, stepRepoTab, jumpRepoTab, folderEditorName, sideHidden: savedSideHidden = $bindable() }: {
+  let { openedTab, cold = false, launched, openPath, closeTab, lostTab, tabStrip, showHome, stepRepoTab, jumpRepoTab, folderEditorName, sideHidden: savedSideHidden = $bindable() }: {
     openedTab?: OpenTab;
+    cold?: boolean;
     launched: boolean;
     openPath?: (path: string, from: OpenFrom) => Promise<void>;
     closeTab?: () => Promise<void>;
@@ -497,6 +498,9 @@
   let moreButton = $state<HTMLButtonElement>();
   let buildingComparison = $state(false);
   const comparisonAnchor = $derived(narrow ? mac ? moreButton : mainMenu?.trigger() : compareButton);
+  $effect(() => {
+    if (buildingComparison && (!comparisonAnchor || !scope.isActive())) buildingComparison = false;
+  });
   const recents = new RecentComparisons(api);
   const comparisonPath = $derived(repo?.canonicalPath);
   $effect(() => recents.open(comparisonPath));
@@ -2250,6 +2254,8 @@
     }
   }
 
+  const publishedHead = $derived(history ? amendPublished(history, headRow) : false);
+  const unpushed = $derived(history?.rows.filter((r) => r.unpushed && !r.worktree && r.graph.branch === history!.head.branch) ?? []);
   const remoteCtx = $derived<RemoteContext | null>(
     history && {
       branch: history.head.branch,
@@ -2257,7 +2263,7 @@
       tracking: history.tracking,
       remote: history.tracking?.remote ?? history.defaultRemote,
       remotes: history.remotes,
-      unpushed: history.rows.filter((r) => r.unpushed && !r.worktree && r.graph.branch === history!.head.branch),
+      unpushed,
       operation: history.operation,
       bisect: history.bisect,
       protected: history.protected,
@@ -2337,10 +2343,13 @@
   async function sync(kind: "fetch" | "pull" | "push", mode?: "merge" | "rebase", queuedId?: number, expectedBranch?: string, afterCommit?: { previous: string | null }) {
     // A branch menu must not follow HEAD across a checkout or queue work for a different tab.
     const stillCurrent = () => expectedBranch === undefined || (scope.isActive() && remoteCtx?.branch === expectedBranch && (!!afterCommit || !!remoteCtx.tracking && !remoteCtx.tracking.gone));
-    if (!stillCurrent()) return;
+    const interrupted = () => {
+      if (afterCommit) confirm.say("Committed locally. Review the current branch before pushing.");
+    };
+    if (!stillCurrent()) return interrupted();
     if (expectedBranch && (activity.hasFetch || activity.queued.length)) {
       activity.open = true;
-      return;
+      return interrupted();
     }
     // While a fetch runs, Fetch shows its progress, and Pull or Push waits for it in line.
     if (kind === "fetch" && (activity.running || activity.problem)) {
@@ -2364,11 +2373,12 @@
     if (queuedId !== undefined && !activity.queuedReady(queuedId)) return;
     if (!opened || repo !== opened || !remoteCtx || !stillCurrent()) {
       if (queuedId !== undefined) activity.unqueue(queuedId);
-      return;
+      return interrupted();
     }
     // Pull or Push that can't run says why under its button, as the grey button does.
     if (kind !== "fetch" && syncBlock(remoteCtx, kind)) {
       if (queuedId !== undefined) activity.unqueue(queuedId);
+      if (afterCommit) return interrupted();
       why = kind;
       return;
     }
@@ -2400,11 +2410,10 @@
         return;
       }
     }
-    if (repo !== opened || !remoteCtx || !stillCurrent()) return;
+    if (repo !== opened || !remoteCtx || !stillCurrent()) return interrupted();
     if (afterCommit && (!headRow || headRow.id === afterCommit.previous || (headRow.parents[0] ?? null) !== afterCommit.previous ||
         activity.hasFetch || activity.queued.length || syncBlock(remoteCtx, "push"))) {
-      confirm.say("Committed locally. Review the current branch before pushing.");
-      return;
+      return interrupted();
     }
     const request = kind === "pull" ? pullRequest(remoteCtx, setup)
       : pushRequest(afterCommit ? { ...remoteCtx, expectedHead: headRow!.id } : remoteCtx, unpushedSubs);
@@ -2932,7 +2941,8 @@
       />
     {/if}
   {/snippet}
-{:else}
+{:else if !cold || view !== "history" || onChanges || showConflicts || fixing || splitting || searching || !canSwitch() || activity.running}
+  <!-- Release idle history DOM while keeping navigation, reads and the tab session alive. -->
   <div class="window" inert={buildingComparison && !!comparisonAnchor} bind:this={repoWindow} class:narrow class:mac class:side-shown={sideShown} class:side-hidden={sideHidden && !narrow} class:sliding class:with-repo-tabs={!!tabStrip}
     style:--sidebar-width={`${sidebarWidth}px`}>
     <button class="toolbar-control side-toggle" onclick={toggleSidebar} aria-label={sideOut ? "Hide sidebar" : "Show sidebar"} aria-expanded={sideOut} data-tooltip={withKeys(sideOut ? "Hide Sidebar" : "Show Sidebar", combo("sidebar"))}>
@@ -3577,7 +3587,7 @@
                 bind:filterTrigger={() => filterTriggers.get(WORKTREE_ID), (trigger) => setFilterTrigger(WORKTREE_ID, trigger)}
                 restoreFile={onChanges && historyRestore?.id === WORKTREE_ID ? historyRestore : null}
                 onFileSelection={(selection) => { historyFile = { id: WORKTREE_ID, selection }; }}
-                pushed={amendPublished(history, headRow)}
+                pushed={publishedHead}
                 pushBlocked={pushBlock?.title ?? null}
                 onPush={pushAfterCommit}
                 locked={headRow && lockedCommit(history, headRow) ? history.head.branch : null}

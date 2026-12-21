@@ -83,6 +83,10 @@ pub struct GitCommand {
     pub before: Option<String>,
     /// Environment variables for the command, e.g. a scratch `GIT_INDEX_FILE`. Not shown.
     pub env: Vec<(String, String)>,
+    /// Native scratch paths, never displayed or persisted with a saved command.
+    pub(crate) path_env: std::collections::BTreeMap<&'static str, std::path::PathBuf>,
+    /// Settings for passive reads, applied after any Restricted overrides.
+    pub(crate) passive_config: Vec<(String, std::ffi::OsString)>,
     /// The todo list Oxbow hands an interactive rebase instead of opening an editor; shown.
     pub todo: Option<String>,
     /// Another program than `git`, e.g. `ssh-add`; the arguments are its own.
@@ -121,6 +125,8 @@ impl GitCommand {
             stdout_file: None,
             before: None,
             env: Vec::new(),
+            path_env: Default::default(),
+            passive_config: Vec::new(),
             todo: None,
             program: None,
             only_if_ancestor: None,
@@ -174,6 +180,11 @@ impl GitCommand {
 
     pub fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.push((key.into(), value.into()));
+        self
+    }
+
+    pub(crate) fn env_path(mut self, key: &'static str, path: impl Into<std::path::PathBuf>) -> Self {
+        self.path_env.insert(key, path.into());
         self
     }
 
@@ -619,8 +630,14 @@ fn command_in(dir: &Path, command: &GitCommand) -> Command {
         crate::config::lend_tokens(&mut git, dir, rest);
     }
     git.args(command.run_args()).current_dir(dir);
-    crate::trust::apply(&mut git, dir);
     git.envs(command.env.iter().map(|(k, v)| (k, v)));
+    git.envs(&command.path_env);
+    crate::trust::apply(&mut git, dir);
+    if !command.passive_config.is_empty() {
+        // Inherited -c parameters would otherwise take precedence over GIT_CONFIG_COUNT.
+        git.env_remove("GIT_CONFIG_PARAMETERS");
+        crate::trust::append_config(&mut git, &command.passive_config);
+    }
     own_group(&mut git);
     git
 }

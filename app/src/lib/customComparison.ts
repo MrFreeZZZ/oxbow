@@ -7,7 +7,11 @@ export type WorkingTarget = { kind: "workingCopy"; scope: WorkingScope };
 export type ComparisonQuery = { base: Revision; target: Revision | WorkingTarget; mode: CompareMode };
 export type ComparisonDraft = { base: Revision | null; target: Revision | WorkingTarget | null };
 export type CompareLocation = { custom?: ComparisonQuery; base: string; target: string | WorkingTarget; mode: CompareMode };
-export type WorkingComparison = { comparison: Comparison; scope: WorkingScope; unmergedPaths: string[] };
+export interface WorkingComparison {
+  comparison: Comparison;
+  scope: WorkingScope;
+  unmergedPaths: string[];
+}
 
 export const scopeLabel = (scope: WorkingScope) => scope === "allChanges" ? "All Changes" : "Staged Only";
 export const scopeIcon = (scope: WorkingScope) => scope === "allChanges" ? "layers" : "list-checks";

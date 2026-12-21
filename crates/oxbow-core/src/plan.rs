@@ -279,10 +279,14 @@ impl Repo {
                 "The local branch changed. Review the commits before pushing again.".into(),
             ));
         }
-        let same_target = match self.tracking()? {
+        let same_target = match self.tracking_for_branch(branch)? {
             Some(t) if !t.gone => !publish && t.remote == *remote && t.branch == *upstream,
-            Some(t) => publish && t.remote == *remote && branch == upstream,
-            None => publish && branch == upstream,
+            Some(t) => {
+                matches!(action, Action::Push { .. })
+                    && t.remote == *remote
+                    && (t.branch == *upstream || (publish && branch == upstream))
+            }
+            None => publish,
         };
         if !same_target {
             return Err(Error::Changed(

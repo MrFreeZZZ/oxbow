@@ -4,7 +4,7 @@
   import { stopped } from "./api";
   import { changeBadge } from "./changesList";
   import type { WorkingScope } from "./customComparison";
-  import { type PreparedDiff, compareSections, lineTotals } from "./compareView";
+  import { type PreparedDiff, comparisonPages, compareSections, lineTotals } from "./compareView";
   import { quoteGitArg } from "./compareRefs";
   import { diffScroll } from "./diffScroll";
   import { fileDeletionWidth } from "./format";
@@ -43,7 +43,8 @@
   let error = $state<string | null>(null);
   let retry = $state(0);
   let turn = 0;
-  let cache = $state.raw(new Map<string, FileDiff>());
+  const cache = new SvelteMap<string, FileDiff>();
+  const pages = comparisonPages(cache);
   let folds = $state.raw(new SvelteMap<string, boolean>());
   const offsets = $derived(new Map(files.map((file, i) => [file.path, i])));
   const selected = $derived(path === null ? visible : visible.filter(f => f.path === path));
@@ -65,15 +66,19 @@
     if (path && files.some(f => f.path === path)) {
       for (const d of await api.compareDiff(from, targetId, path, context, false, lane)) diffs.set(d.file.path, d);
     } else {
-      // Only replace pages that have already been shown. Unseen files still load on demand.
-      const shown = cache;
+      // Prepare only the first page of each visible section. Fetch the rest on demand.
+      const statuses = new Set<FileStatus>();
       for (let i = 0; current() && i < files.length; i++) {
-        const name = files[i].path;
-        if ((!shown.has(name) && i > 0) || diffs.has(name)) continue;
+        const { path: name, status } = files[i];
+        if (statuses.has(status)) continue;
+        statuses.add(status);
+        if (diffs.has(name)) continue;
+        if (settings !== JSON.stringify([whole, diffSettings()])) break;
         const page = await api.compareDiffPage(from, targetId, i, 4000, context, lane);
         for (const d of page.diffs) diffs.set(d.file.path, d);
       }
     }
+    if (!current() || settings !== JSON.stringify([whole, diffSettings()])) diffs.clear();
     return { settings, diffs };
   }
 
@@ -95,10 +100,8 @@
         : (id ? await api.commitDiffPage(id, start, 4000, whole, DIFF)
           : await api.compareDiffPage(comparison.from, comparison.targetId, start, 4000, whole, DIFF)).diffs;
       if (token !== turn) return;
-      const next = new Map(cache);
-      for (const diff of diffs) next.set(diff.file.path, diff);
-      if (!next.has(file)) throw new Error(`Couldn’t load the diff for ${file}.`);
-      cache = next;
+      if (!diffs.some(d => d.file.path === file)) throw new Error(`Couldn’t load the diff for ${file}.`);
+      pages.add(diffs, selected);
     } catch (reason) {
       if (token === turn && !stopped(reason)) error = String(reason);
     } finally {
@@ -111,10 +114,15 @@
     const key = pageKey;
     retry;
     path;
+    const replacement = prepared;
     untrack(() => {
-      if (lastKey !== key || (!active && !workingScope)) {
-        cache = prepared && prepared.settings === JSON.stringify([whole, diffSettings()]) ? prepared.diffs : new Map();
+      if (!active || lastKey !== key) {
+        pages.clear();
+        if (active && !id && replacement?.diffs.size && replacement.settings === JSON.stringify([whole, diffSettings()])) {
+          pages.add([...replacement.diffs.values()], selected);
+        }
       }
+      replacement?.diffs.clear();
       lastKey = key;
       loading = false;
       error = null;
@@ -123,6 +131,11 @@
       turn++;
       void api.stopReads([DIFF, FULL]).catch(() => {});
     };
+  });
+
+  $effect(() => {
+    const showing = selected;
+    untrack(() => pages.trim(showing));
   });
 
   $effect(() => {

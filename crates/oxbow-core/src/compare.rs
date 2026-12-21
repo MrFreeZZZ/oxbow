@@ -99,7 +99,7 @@ pub(crate) struct ScratchObjects(tempfile::TempDir);
 
 impl ScratchObjects {
     pub(crate) fn command(&self, command: GitCommand) -> GitCommand {
-        command.env("GIT_OBJECT_DIRECTORY", self.0.path().to_string_lossy())
+        command.env_path("GIT_OBJECT_DIRECTORY", self.0.path())
     }
 }
 
@@ -128,7 +128,7 @@ impl Snapshot {
     fn local(&self, repo: &Repo) -> gix::Repository {
         let mut local = repo.local();
         local.objects = gix::OdbHandle::new(gix::odb::Cache::from(self.objects.to_handle()), local.object_hash());
-        local.object_cache_size_if_unset(64 * 1024 * 1024);
+        local.object_cache_size_if_unset(crate::repo::OBJECT_CACHE_BYTES);
         local
     }
 }
@@ -168,6 +168,12 @@ impl Repo {
     /// Keep a batch alive between the header and content reads, even if its
     /// view is replaced while a different source in the batch is being read.
     pub(crate) fn pin_comparison_sources(&self, sources: &[crate::Source]) -> Vec<Arc<Snapshot>> {
+        if !sources
+            .iter()
+            .any(|source| matches!(source, crate::Source::Blob { .. }))
+        {
+            return Vec::new();
+        }
         let mut stores: Vec<_> = self
             .comparisons
             .0
@@ -317,9 +323,8 @@ impl Repo {
     pub fn compare_with_working_copy(&self, commit: &str, path: &str) -> Result<Comparison> {
         let commit_id = self.commit_id(commit)?;
         let scratch = self.scratch_index()?;
-        let index = scratch.to_string_lossy().into_owned();
         let now = (|| {
-            let with_scratch = |cmd: GitCommand| cmd.env("GIT_INDEX_FILE", index.clone());
+            let with_scratch = |cmd: GitCommand| cmd.env_path("GIT_INDEX_FILE", &scratch);
             self.run(&with_scratch(GitCommand::new(["read-tree", &commit_id])))?;
             // -A: a file deleted since leaves the tree.
             self.run(&with_scratch(GitCommand::new(["add", "-A", "--", &literal(path)])))?;

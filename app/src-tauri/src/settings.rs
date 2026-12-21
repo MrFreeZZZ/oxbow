@@ -2,15 +2,77 @@
 // from the defaults. A file Oxbow can't read is never written over, so saving one setting can't
 // wipe out the others, and a write goes through a file beside it, so it is never left half done.
 
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value};
 
 pub type Settings = Map<String, Value>;
 
+pub(crate) const MAX_SETTINGS: usize = 8 * 1024 * 1024;
+
+pub(crate) fn read_limited(file: &Path, max: usize) -> std::io::Result<String> {
+    let mut text = String::new();
+    std::fs::File::open(file)?
+        .take(max as u64 + 1)
+        .read_to_string(&mut text)?;
+    if text.len() > max {
+        return Err(std::io::Error::other("File too large"));
+    }
+    Ok(text)
+}
+
+struct Cache {
+    path: PathBuf,
+    text: String,
+    values: Settings,
+}
+
+static CACHE: Mutex<Option<Arc<Cache>>> = Mutex::new(None);
+
+pub(crate) fn invalidate(file: &Path) {
+    let mut cache = CACHE.lock().expect("settings cache");
+    if cache.as_ref().is_some_and(|hit| hit.path == file) {
+        *cache = None;
+    }
+}
+
+/// A timestamp and even a file ID can stay unchanged on an in-place edit. Cache only
+/// the parse, keyed by the exact bounded input, never a guess based on metadata.
+pub(crate) fn cached(file: &Path) -> Result<Settings, String> {
+    let mut latest = read_text(file)?;
+    for _ in 0..3 {
+        let Some(text) = latest else {
+            invalidate(file);
+            return Ok(Settings::new());
+        };
+        let cached = CACHE.lock().expect("settings cache").clone();
+        if let Some(hit) = cached.filter(|hit| hit.path == file && hit.text == text) {
+            return Ok(hit.values.clone());
+        }
+
+        // If a writer overtook this parse, retry with its bytes, even on a parse error.
+        let parsed = parse(&text);
+        latest = read_text(file)?;
+        if latest.as_deref() != Some(text.as_str()) {
+            continue;
+        }
+        let values = parsed?;
+        let entry = Arc::new(Cache {
+            path: file.to_owned(),
+            text,
+            values: values.clone(),
+        });
+        *CACHE.lock().expect("settings cache") = Some(entry);
+        return Ok(values);
+    }
+    Err("settings.json changed while it was being read.".into())
+}
+
 /// The exact settings text, including whether the file exists.
 pub fn read_text(file: &Path) -> Result<Option<String>, String> {
-    match std::fs::read_to_string(file) {
+    match read_limited(file, MAX_SETTINGS) {
         Ok(text) => Ok(Some(text)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(format!("Can’t read settings.json: {err}.")),
@@ -36,6 +98,7 @@ fn write_edited_text(file: &Path, base: Option<&str>, text: &mut String) -> Resu
 
 pub(crate) fn stage_edited_text(file: &Path, base: Option<&str>, text: &str) -> Result<StagedReplace, String> {
     check_text_base(file, base)?;
+    check_size(text)?;
     let staged = stage_replace(file, text).map_err(write_problem)?;
     check_text_base(file, base)?;
     Ok(staged)
@@ -46,10 +109,14 @@ pub fn read(file: &Path) -> Result<Settings, String> {
     let Some(text) = read_text(file)? else {
         return Ok(Settings::new());
     };
+    parse(&text)
+}
+
+fn parse(text: &str) -> Result<Settings, String> {
     if text.trim().is_empty() {
         return Ok(Settings::new());
     }
-    serde_json::from_str(&text).map_err(|err| format!("settings.json isn’t a JSON object Oxbow can read: {err}."))
+    serde_json::from_str(text).map_err(|err| format!("settings.json isn’t a JSON object Oxbow can read: {err}."))
 }
 
 /// Save `settings` as `file`.
@@ -65,7 +132,16 @@ fn write_text(file: &Path, text: &str) -> Result<(), String> {
 
 pub(crate) fn stage_settings(file: &Path, settings: &Settings) -> Result<StagedReplace, String> {
     let text = serde_json::to_string_pretty(settings).map_err(|err| err.to_string())?;
-    stage_replace(file, &(text + "\n")).map_err(write_problem)
+    let text = text + "\n";
+    check_size(&text)?;
+    stage_replace(file, &text).map_err(write_problem)
+}
+
+fn check_size(text: &str) -> Result<(), String> {
+    if text.len() > MAX_SETTINGS {
+        return Err("Settings exceed 8 MiB.".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn write_problem(err: std::io::Error) -> String {
@@ -87,12 +163,37 @@ pub(crate) fn stage_replace(file: &Path, text: &str) -> std::io::Result<StagedRe
     std::fs::create_dir_all(file.parent().expect("file has a parent"))?;
     let mut next = file.as_os_str().to_owned();
     next.push(".new");
+    let next = PathBuf::from(next);
+    // Never truncate an abandoned write or a file staged by another process.
+    match stage_at(file, next.clone(), text) {
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && next.is_file() => stage_unique(file, text),
+        result => result,
+    }
+}
+
+/// A private sibling unique to this write, even across app instances.
+pub(crate) fn stage_unique(file: &Path, text: &str) -> std::io::Result<StagedReplace> {
+    let next = file.with_extension(format!("{}.new", uuid::Uuid::new_v4()));
+    stage_at(file, next, text)
+}
+
+fn stage_at(file: &Path, next: PathBuf, text: &str) -> std::io::Result<StagedReplace> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file_out = options.open(&next)?;
     let replace = StagedReplace {
         file: file.to_owned(),
-        next: next.into(),
+        next,
         pending: true,
     };
-    std::fs::write(&replace.next, text)?;
+    let mut file_out = file_out;
+    file_out.write_all(text.as_bytes())?;
+    file_out.sync_all()?;
     Ok(replace)
 }
 
@@ -101,6 +202,7 @@ impl StagedReplace {
         // Replaces `file` on Windows too.
         std::fs::rename(&self.next, &self.file)?;
         self.pending = false;
+        invalidate(&self.file);
         Ok(())
     }
 }
@@ -128,6 +230,53 @@ mod tests {
     fn no_file_is_no_settings() {
         let file = folder("none").join("settings.json");
         assert_eq!(read(&file), Ok(Settings::new()));
+    }
+
+    #[test]
+    fn concurrent_staging_keeps_each_writers_own_bytes() {
+        let dir = folder("staging");
+        let file = dir.join("settings.json");
+        let mut first = stage_replace(&file, "first").unwrap();
+        let mut second = stage_replace(&file, "second").unwrap();
+        first.commit().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "first");
+        second.commit().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "second");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cached_settings_follow_replacements_and_external_changes() {
+        let dir = folder("cache");
+        let file = dir.join("settings.json");
+        let first = Settings::from_iter([("key".into(), json!(true))]);
+        write(&file, &first).unwrap();
+        assert_eq!(cached(&file).unwrap(), first);
+        // An external editor can preserve both the file length and timestamp.
+        let stamp = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let original = std::fs::read_to_string(&file).unwrap();
+        for (next, key) in [(&file, "one"), (&dir.join("external.json"), "two")] {
+            std::fs::write(next, original.replace("key", key)).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(next)
+                .unwrap()
+                .set_modified(stamp)
+                .unwrap();
+            if next != &file {
+                std::fs::rename(next, &file).unwrap();
+            }
+            assert_eq!(std::fs::metadata(&file).unwrap().len(), original.len() as u64);
+            assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), stamp);
+            assert_eq!(cached(&file).unwrap(), Settings::from_iter([(key.into(), json!(true))]));
+        }
+        write(&file, &Settings::new()).unwrap();
+        assert!(cached(&file).unwrap().is_empty());
+        std::fs::write(&file, "{bad").unwrap();
+        assert!(cached(&file).is_err());
+        std::fs::write(&file, " ".repeat(MAX_SETTINGS + 1)).unwrap();
+        assert!(read_text(&file).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

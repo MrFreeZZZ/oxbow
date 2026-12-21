@@ -153,13 +153,55 @@ export async function exerciseComparison(page, step) {
       break;
     case "commits": {
       await open();
+      const key = (key, extra = {}) => document.activeElement.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra }));
+      const filter = async value => {
+        const input = page.all('input[role="combobox"]')[0];
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.paint();
+      };
+      field("Base origin/main").click();
+      const heading = () => page.all('[aria-label="Branches"] button.heading')[0];
+      (await page.until(heading)).click();
+      await page.until(() => heading()?.ariaExpanded === "false");
+      page.all('input[role="combobox"]')[0].focus();
+      key("r", { altKey: true, code: "KeyR" });
+      await page.until(() => page.button("Use Regular Expression")?.ariaPressed === "true");
+      await filter("[");
+      await page.until(() => page.all('[role="alert"]', "Invalid regular expression").length);
+      await filter("^main$");
+      await filter("^");
+      await page.until(() => heading()?.ariaExpanded === "true" && page.all('[role="option"]').length > 1);
+      for (const note of page.all('[role="option"] .note')) {
+        const row = note.closest('[role="option"]');
+        if (row.offsetHeight !== 26 || note.offsetHeight > row.offsetHeight) throw Error("Reference label wraps");
+      }
+      if (page.all('[role="option"] .hit').length) throw Error("Highlighted a zero-width match");
+      await filter("");
+      await page.until(() => heading()?.ariaExpanded === "false", "unfiltered collapse state");
+      key("Escape");
+      await page.until(() => !heading());
       const commits = () => page.all(panel + " button").filter(b => page.words(b) === "Commit");
       commits()[0].click();
       await page.until(() => page.all('[role="option"]').length === 10);
+      const base = page.all('[role="option"]', "Commit 36")[0];
+      await filter(page.words(base.querySelector(".sha")));
+      key("Enter");
+      await page.until(() => field("Base Commit 36"), "SHA submitted during debounce");
+      field("Base Commit 36").click();
       await page.click("Show 25 more");
       await page.until(() => page.all('[role="option"]').length === 35);
       await page.click("Show all 38");
-      for (const key of ["End", "Enter"]) document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      key("End");
+      const listbox = page.all('[role="listbox"][aria-label="Revisions"]')[0];
+      await page.until(() => listbox.scrollTop > 0 && page.all('[role="option"][aria-selected="true"]', "Commit 1").length);
+      listbox.scrollTop = 0;
+      await page.until(() => document.activeElement.getAttribute("aria-activedescendant")?.endsWith("-pinned"));
+      key("ArrowUp");
+      await page.until(() => page.all('[role="option"][aria-selected="true"]', "Commit 2").length);
+      key("End");
+      key("Enter");
       await page.until(() => field("Base Commit 1"), "End followed by Enter selects the last commit");
       commits()[1].click();
       await pick("Feature revision");

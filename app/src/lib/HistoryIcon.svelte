@@ -1,22 +1,30 @@
-<script lang="ts">
-  import assets from "virtual:history-icon-assets";
-  import { materialFileIcon, materialFolderIcon, materialIconSource } from "./historyIcons";
-
-  let { path, folderOpen }: { path: string; folderOpen?: boolean } = $props();
-  const folder = $derived(folderOpen !== undefined);
-  const icon = $derived(folderOpen === undefined ? materialFileIcon(path, false) : materialFolderIcon(path, folderOpen, false));
-  const lightIcon = $derived(folderOpen === undefined ? materialFileIcon(path, true) : materialFolderIcon(path, folderOpen, true));
-
-  function source(id: string) {
-    return assets[materialIconSource(id)];
+<script module lang="ts">
+  function loadIcons() {
+    return Promise.all([import("./historyIcons"), import("virtual:history-icon-assets")]);
+  }
+  let icons = $state.raw<Awaited<ReturnType<typeof loadIcons>>>();
+  let loading: Promise<void> | undefined;
+  function ensureIcons() {
+    loading ??= loadIcons().then(value => { icons = value; }, () => { loading = undefined; });
   }
 </script>
 
-<span class="history-icon" class:history-file-icon={!folder} class:history-folder-icon={folder}
-  data-folder-icon={folder ? icon : undefined} aria-hidden="true">
-  <img src={source(icon)} class:dark={icon !== lightIcon} alt="" draggable="false" />
-  {#if icon !== lightIcon}
-    <img src={source(lightIcon)} class="light" alt="" draggable="false" />
+<script lang="ts">
+  let { path, folderOpen }: { path: string; folderOpen?: boolean } = $props();
+  const folder = $derived(folderOpen !== undefined);
+  ensureIcons();
+  const theme = $derived(icons?.[0]);
+  const icon = $derived(folderOpen === undefined ? theme?.materialFileIcon(path, false) : theme?.materialFolderIcon(path, folderOpen, false));
+  const lightIcon = $derived(folderOpen === undefined ? theme?.materialFileIcon(path, true) : theme?.materialFolderIcon(path, folderOpen, true));
+</script>
+
+<span class="history-icon" class:history-file-icon={!folder} class:history-folder-icon={folder} data-folder-icon={folder ? icon : undefined} aria-hidden="true">
+  {#if icons && theme && icon && lightIcon}
+    {@const assets = icons[1]}
+    <img src={assets.default[theme.materialIconSource(icon)]} class:dark={icon !== lightIcon} alt="" draggable="false" />
+    {#if icon !== lightIcon}
+      <img src={assets.default[theme.materialIconSource(lightIcon)]} class="light" alt="" draggable="false" />
+    {/if}
   {/if}
 </span>
 

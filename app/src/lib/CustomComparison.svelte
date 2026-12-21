@@ -68,7 +68,7 @@
     align();
     const observer = new ResizeObserver(align);
     observer.observe(anchor);
-    observer.observe(anchor.parentElement!);
+    if (anchor.parentElement) observer.observe(anchor.parentElement);
     return () => observer.disconnect();
   });
   onMount(() => buttons[0]?.focus({ preventScroll: true }));
@@ -172,6 +172,7 @@
         if (await scope.api.resolveCommit(value.id) !== value.id) {
           throw new Error("A commit is no longer available. Choose another one.");
         }
+        if (token !== attempt) return;
         if (!value.summary) {
           const [row] = await scope.api.compareCandidates(value.id);
           if (row?.id === value.id) value.summary = row.summary;
@@ -212,6 +213,7 @@
     }
     if (!tab && (!(e.target instanceof Element) || !e.target.closest(".recent") || !["ArrowUp", "ArrowDown"].includes(e.key))) return;
     const targets = [...panel.querySelectorAll<HTMLButtonElement>(tab ? "button:not(:disabled)" : ".recent")];
+    if (!targets.length) return;
     e.preventDefault();
     const i = targets.findIndex(node => node === document.activeElement);
     targets[(i + (e.shiftKey || e.key === "ArrowUp" ? -1 : 1) + targets.length) % targets.length]?.focus();
@@ -249,19 +251,19 @@
       <div class="notice">No commits to compare yet.</div>
     {:else}
       <div class="pair">
-        {#each sides as s, i}
+        {#each sides as s, i (i)}
           {@const value = values[i]}
           {@const title = i ? "Compare" : "Base"}
           {#if i}
             <button class="toolbar-control swap" aria-label="Swap Base and Compare" disabled={working || !values[0] || !values[1]}
-              data-tooltip={working ? "Working Copy is only available on the right" : "Swap"} onclick={() => { resetCheck(); sides = [sides[1], sides[0]]; }}>
+              data-tooltip={working ? "Working Copy is only available on the right" : "Swap"} onclick={() => { resetCheck(); sides = [{ ...sides[1], workingCopy: sides[0].workingCopy }, { ...sides[0], workingCopy: sides[1].workingCopy }]; }}>
               <LucideIcon name="arrow-left-right" size={16} />
             </button>
           {/if}
           <div class="side">
             <div>{title}</div>
             <div class="segmented" role="group" aria-label={title + " type"}>
-              {#each kinds[i] as kind}
+              {#each kinds[i] as kind (kind)}
                 <button aria-pressed={s.kind === kind} class:chosen={s.kind === kind} onclick={() => setKind(i, kind)}>{labels[kind]}</button>
               {/each}
             </div>

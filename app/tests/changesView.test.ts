@@ -1,4 +1,4 @@
-import { commitFilePreview, commitFileTooltip, commitStageOffer, countedFile, commitFooterText, firstShown, keepShown, lineCounts, nextAfter, pickRange, postStageTransition, stepShown, worktreeCountParts, type Lists, type PostStageContext, type Shown } from "../src/lib/changesView.ts";
+import { commitFilePaths, commitFilePreview, commitFileTooltip, commitStageOffer, countedFile, commitFooterText, firstShown, keepShown, lineCounts, nextAfter, pickRange, postStageTransition, stepShown, worktreeCountParts, type Lists, type PostStageContext, type Shown } from "../src/lib/changesView.ts";
 import type { FileChange } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
 
@@ -227,3 +227,8 @@ assert.match(
     { action: "show", next: { kind: "all", side: "staged" }, foldAllStaged: false },
   );
 }
+
+const amended = commitFilePaths([file("dir/a"), file("b")], [file("b"), file("dir/c")]);
+assert.deepEqual(amended, ["dir/a", "b", "dir/c"]);
+assert.equal(commitFilePreview(amended), "a, b, c");
+assert.equal(commitFileTooltip(amended, "3 files"), "3 files\ndir/a\nb\ndir/c\n\nClick to review in diff");

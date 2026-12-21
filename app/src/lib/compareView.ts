@@ -43,6 +43,56 @@ export function lineTotals(files: FileChange[]) {
   return files.reduce((total, f) => ({ add: total.add + f.additions, del: total.del + f.deletions }), { add: 0, del: 0 });
 }
 
+/** Keep eight recent pages plus any additional ones still displayed by DiffView. */
+export function comparisonPages(cache: Map<string, FileDiff>) {
+  const pages = new Set<Set<string>>();
+  const owner = new Map<string, Set<string>>();
+
+  function trim(showing: readonly FileChange[]) {
+    if (showing.length === 1) {
+      const current = owner.get(showing[0].path);
+      if (current) {
+        pages.delete(current);
+        pages.add(current);
+      }
+    }
+    if (pages.size <= 8) return;
+    const displayed = new Set(showing.map(file => owner.get(file.path)));
+    for (const page of pages) {
+      if (pages.size <= 8) break;
+      if (displayed.has(page)) continue;
+      pages.delete(page);
+      for (const path of page) {
+        owner.delete(path);
+        cache.delete(path);
+      }
+    }
+  }
+
+  return {
+    add(diffs: FileDiff[], showing: readonly FileChange[]) {
+      const page = new Set<string>();
+      for (const diff of diffs) {
+        // Filtered ranges may overlap earlier pages. Transfer the path to its newest page.
+        const { path } = diff.file;
+        const previous = owner.get(path);
+        if (previous?.delete(path) && !previous.size) pages.delete(previous);
+        page.add(path);
+        owner.set(path, page);
+        cache.set(path, diff);
+      }
+      if (page.size) pages.add(page);
+      trim(showing);
+    },
+    trim,
+    clear() {
+      owner.clear();
+      cache.clear();
+      pages.clear();
+    },
+  };
+}
+
 export function compareSections(files: FileChange[], loaded: ReadonlyMap<string, FileDiff>) {
   const groups = new Map<FileStatus, { status: FileStatus; paths: string[]; diffs: FileDiff[]; next: string | null }>();
   for (const { status, path } of files) {

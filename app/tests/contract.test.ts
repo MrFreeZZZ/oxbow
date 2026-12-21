@@ -39,7 +39,7 @@ function interfaces(source: string): Map<string, Map<string, boolean>> {
 // mark as one that may be left out.
 {
   const shapes = JSON.parse(read("contract.json")) as Record<string, string[]>;
-  const types = interfaces(read("../src/lib/types.ts"));
+  const types = interfaces(read("../src/lib/types.ts") + "\n" + read("../src/lib/customComparison.ts"));
   assert.ok(Object.keys(shapes).length >= 20, "too few shapes in contract.json");
   for (const [name, fields] of Object.entries(shapes)) {
     const declared = types.get(name);

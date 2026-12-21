@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { stopped } from "./api";
   import { tick, untrack } from "svelte";
   import { useRepoScope } from "./repoScope";
   import { compareLabel, isCompareSha, quoteGitArg } from "./compareRefs";
@@ -50,6 +51,7 @@
   let newer = $state(false);
   let busy = $state(false);
   let manual = false;
+  let laneSeq = 0;
   const pauseLabel = $derived(paused ? "Resume Updates" : "Pause Updates");
   const refreshLabel = $derived(working ? "Refresh Working Copy" : "Refresh Comparison");
   const refreshTip = $derived(withKeys(refreshLabel, combo("reload")) + (newer ? " · New changes available" : ""));
@@ -95,7 +97,10 @@
     const left = base, right = target, selectedMode = mode;
     const previous = untrack(() => loaded);
     const refresh = previous?.key === current && (branches || !!previous.lane);
-    const checkOnly = refresh && paused && !manual;
+    // Consume this click once. An interrupted read must not resume itself on tab activation.
+    const requested = manual;
+    manual = false;
+    const checkOnly = refresh && paused && !requested;
     const source = working ? [workingVersion, baseId, checkout] : [baseId, targetId];
     const revision = JSON.stringify([request, retry, source]);
     if ((working || branches) && !scope.isActive()) return;
@@ -114,16 +119,19 @@
     if (!refresh) error = null;
     commands = false;
     let active = true;
-    const lane = "working-compare-" + instance + (previous?.lane?.endsWith("-a") ? "-b" : "-a");
+    const lane = "working-compare-" + instance + "-" + ++laneSeq;
+    let retiring: string | undefined;
     let pending = false;
     async function read() {
       try {
         let next: Loaded;
         busy = !checkOnly;
+        pending = true;
         if (typeof right === "string") {
-          next = { key: current, revision, result: await api.compare(left, right, selectedMode) };
+          next = { key: current, revision, result: await api.compare(left, right, selectedMode, lane) };
+          if (!active) return;
+          release(lane);
         } else {
-          pending = true;
           const { comparison, unmergedPaths } = await api.compareWorkingTree(left, right.scope, lane);
           if (!active) return;
           if (checkOnly) {
@@ -139,16 +147,20 @@
         }
         if (!active) return;
         pending = false;
+        retiring = previous?.lane;
         loaded = next;
         newer = false;
         error = null;
         onReady?.(next.result.mode);
         await tick();
-        release(previous?.lane);
+        if (!active) return;
+        release(retiring);
+        retiring = undefined;
       } catch (reason) {
         if (!active) return;
         if (pending) release(lane);
         pending = false;
+        if (stopped(reason)) return;
         if (!refresh) {
           loaded = undefined;
           release(previous?.lane);
@@ -156,18 +168,16 @@
         error = String(reason);
         onFailed?.();
       } finally {
-        if (active) {
-          busy = false;
-          manual = false;
-        }
+        if (active) busy = false;
       }
     }
-    const timer = refresh && !manual ? setTimeout(read, 100) : undefined;
+    const timer = refresh && !requested ? setTimeout(read, 100) : undefined;
     if (timer === undefined) void read();
     return () => {
       active = false;
       busy = false;
       clearTimeout(timer);
+      release(retiring);
       if (pending) release(lane);
     };
   });
@@ -221,7 +231,7 @@
   }
 </script>
 
-<svelte:window onpointerdown={e => { if (!(e.target as Element).closest(".compare .terminal")) commands = false; }} />
+<svelte:window onpointerdown={e => { if (!(e.target instanceof Element) || !e.target.closest(".compare .terminal")) commands = false; }} />
 
 {#snippet updateControls()}
   <div class="updates" role="group" aria-label={working ? "Working Copy updates" : "Comparison updates"}>
@@ -256,7 +266,7 @@
     {:else}
     <div class="refs">
       <RefPicker label="Base" value={a} subject={subject(a)} other={b} {history} {colorOf} onPick={(id, text) => change(id, target, mode, text ? { id, text } : undefined)} />
-      <button class="toolbar-control" data-tooltip="Swap" aria-label="Swap Base and Compare" onclick={() => change(b, base)}>
+      <button class="toolbar-control" data-tooltip="Swap" aria-label="Swap Base and Compare" onclick={() => change(b, a)}>
         <LucideIcon name="arrow-left-right" size={16} />
       </button>
       <RefPicker label="Compare" value={b} subject={subject(b)} other={a} {history} {colorOf} onPick={(id, text) => change(base, id, mode, text ? { id, text } : undefined)} />
@@ -275,7 +285,7 @@
       {#if commands && result}
         <div class="popup" use:popoverEscape={closeCommands}>
           <strong>Git Commands</strong>
-          {#each [result.command, "git log " + quoteGitArg(a + ".." + b) + " --", "git log " + quoteGitArg(b + ".." + a) + " --", "git merge-base " + quoteGitArg(a) + " " + quoteGitArg(b)] as cmd}
+          {#each [result.command, "git log " + quoteGitArg(a + ".." + b) + " --", "git log " + quoteGitArg(b + ".." + a) + " --", "git merge-base " + quoteGitArg(a) + " " + quoteGitArg(b)] as cmd, i (i)}
             <button data-tooltip="Copy {cmd}" onclick={() => { copy(cmd); closeCommands(); }}>
               <span class="mono">{cmd}</span><LucideIcon name="copy" size={14} />
             </button>

@@ -173,39 +173,61 @@ export function moveToPlace(
   else void loaded.then(finish, () => finish(false));
 }
 
+// A layout is immutable until the next history or file-height change. Index both the day
+// strips and expanded file blocks once, without attaching metadata to the caller's rows.
+const prefixes = new WeakMap<readonly HistoryGap[], number[]>();
+
+function prefix(rows: readonly HistoryGap[]) {
+  let sums = prefixes.get(rows);
+  if (!sums) {
+    sums = [0];
+    for (const row of rows) sums.push(sums.at(-1)! + row.height);
+    prefixes.set(rows, sums);
+  }
+  return sums;
+}
+
+export function throughRow(rows: readonly HistoryGap[], index: number) {
+  let low = 0, high = rows.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (rows[mid].index <= index) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
 export function historyRowTop(index: number, rowHeight: number, padding: number, gaps: readonly HistoryGap[] = [], headers: readonly HistoryGap[] = []): number {
-  let top = padding + index * rowHeight;
-  for (const gap of gaps) {
-    if (gap.index >= index) break;
-    top += gap.height;
-  }
-  for (const header of headers) {
-    if (header.index > index) break;
-    top += header.height;
-  }
-  return top;
+  return padding + index * rowHeight
+    + (gaps.length ? prefix(gaps)[throughRow(gaps, index - 1)] : 0)
+    + (headers.length ? prefix(headers)[throughRow(headers, index)] : 0);
 }
 
 export function historyIndexAt(top: number, rowHeight: number, padding: number, gaps: readonly HistoryGap[] = [], headers: readonly HistoryGap[] = []): number {
+  // Remove expanded file blocks first. A point inside one still belongs to its commit.
   let offset = top - padding;
-  let gi = 0;
-  let hi = 0;
-  while (gi < gaps.length || hi < headers.length) {
-    const nextG = gi < gaps.length ? gaps[gi].index : Infinity;
-    const nextH = hi < headers.length ? headers[hi].index : Infinity;
-    if (nextH <= nextG) {
-      const { index, height } = headers[hi++];
-      const start = index * rowHeight;
-      if (offset < start) break;
-      if (offset < start + height) return index;
-      offset -= height;
-    } else {
-      const { index, height } = gaps[gi++];
-      const end = (index + 1) * rowHeight;
-      if (offset < end) break;
-      if (offset < end + height) return index;
-      offset -= height;
+  if (gaps.length) {
+    let low = 0, high = gaps.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      const end = historyRowTop(gaps[mid].index, rowHeight, padding, gaps, headers) + rowHeight;
+      if (top < end) high = mid;
+      else if (top < end + gaps[mid].height) return gaps[mid].index;
+      else low = mid + 1;
     }
+    offset -= prefix(gaps)[low];
+  }
+  if (headers.length) {
+    const sums = prefix(headers);
+    let low = 0, high = headers.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      const start = headers[mid].index * rowHeight + sums[mid];
+      if (offset < start) high = mid;
+      else if (offset < start + headers[mid].height) return headers[mid].index;
+      else low = mid + 1;
+    }
+    offset -= sums[low];
   }
   return Math.max(0, Math.floor(offset / rowHeight));
 }

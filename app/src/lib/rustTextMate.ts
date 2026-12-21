@@ -6,11 +6,13 @@ type Theme = Omit<DiffSyntaxTheme, "brackets"> & { name: string };
 /** A worker owns one WASM instance. Terminating it releases the registry, grammars and stacks together. */
 export async function createRustTextMate(bytes: ArrayBuffer, invalidate: () => void) {
   const tm = await loadWASM({ data: bytes });
-  const scopes = new Map<string, string>();
+  const scopes = new Map<string, { scopeName: string }>();
   const registry = new tm.Registry({
     async loadGrammar(scope) {
       const source = scopes.get(scope);
-      return source ? tm.parseRawGrammar(source, scope + ".json") : null;
+      if (!source) return null;
+      scopes.delete(scope);
+      return tm.parseRawGrammar(JSON.stringify(source), scope + ".json");
     },
   });
   const themes = new Map<string, Theme>();
@@ -34,13 +36,19 @@ export async function createRustTextMate(bytes: ArrayBuffer, invalidate: () => v
     },
     async grammar(languages: readonly { scopeName: string }[]) {
       for (const language of languages) {
-        if (!scopes.has(language.scopeName)) scopes.set(language.scopeName, JSON.stringify(language));
+        scopes.set(language.scopeName, language);
       }
-      const grammar = await registry.loadGrammarWithConfiguration(languages.at(-1)!.scopeName, 1, {
-        balancedBracketSelectors: ["*"],
-      });
-      if (!grammar) throw new Error("Missing TextMate grammar");
-      return grammar;
+      try {
+        const grammar = await registry.loadGrammarWithConfiguration(languages.at(-1)!.scopeName, 1, {
+          balancedBracketSelectors: ["*"],
+        });
+        if (!grammar) throw new Error("Missing TextMate grammar");
+        return grammar;
+      } finally {
+        for (const language of languages) {
+          if (scopes.get(language.scopeName) === language) scopes.delete(language.scopeName);
+        }
+      }
     },
   };
 }

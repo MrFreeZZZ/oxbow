@@ -1,21 +1,25 @@
 //! Saved comparison requests for each working directory, shared across repository tabs.
 
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::RwLock;
 
 use oxbow_core::{CompareMode, WorkingScope};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
 
 use crate::CommandResult;
-use crate::session::{RepoRequest, Session, current, workdir_key};
+use crate::session::{RepoRequest, Session};
 
 const FILE: &str = "recent-comparisons.json";
 const LIMIT: usize = 5;
 
 // Order both reads and replacements. A response overtaken by Clear must not restore old entries.
-static REVISION: Mutex<u64> = Mutex::new(0);
+static REVISION: RwLock<u64> = RwLock::new(0);
+const MAX_BYTES: usize = 8 * 1024 * 1024;
+const MAX_REPOS: usize = 1024;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -28,17 +32,23 @@ enum Side {
 impl Side {
     fn is_revision(&self) -> bool {
         match self {
-            Self::Reference { r#ref } => ["refs/heads/", "refs/remotes/", "refs/tags/"]
-                .iter()
-                .any(|prefix| r#ref.strip_prefix(prefix).is_some_and(|name| !name.is_empty())),
-            Self::Commit { id, .. } => matches!(id.len(), 40 | 64) && id.bytes().all(|c| c.is_ascii_hexdigit()),
+            Self::Reference { r#ref } => {
+                r#ref.len() <= 4096
+                    && oxbow_core::valid_reference(r#ref)
+                    && ["refs/heads/", "refs/remotes/", "refs/tags/"]
+                        .iter()
+                        .any(|prefix| r#ref.strip_prefix(prefix).is_some_and(|name| !name.is_empty()))
+            }
+            Self::Commit { id, summary } => {
+                summary.len() <= 16384 && matches!(id.len(), 40 | 64) && id.bytes().all(|c| c.is_ascii_hexdigit())
+            }
             Self::WorkingCopy { .. } => false,
         }
     }
 
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Commit { id: a, .. }, Self::Commit { id: b, .. }) => a == b,
+            (Self::Commit { id: a, .. }, Self::Commit { id: b, .. }) => a.eq_ignore_ascii_case(b),
             _ => self == other,
         }
     }
@@ -54,6 +64,7 @@ pub(crate) struct Query {
 impl Query {
     fn valid(&self) -> bool {
         self.base.is_revision()
+            && !self.base.same(&self.target)
             && match self.target {
                 Side::WorkingCopy { .. } => self.mode == CompareMode::Tips,
                 _ => self.target.is_revision(),
@@ -76,36 +87,133 @@ enum Change {
 pub(crate) struct History {
     revision: u64,
     items: Vec<Query>,
+    #[serde(skip)]
+    changed: bool,
 }
 
-fn repository_key(path: &Path) -> String {
-    workdir_key(path).display().to_string()
+fn load(file: &Path) -> CommandResult<BTreeMap<String, Vec<Query>>> {
+    let text = match crate::settings::read_limited(file, MAX_BYTES) {
+        Ok(data) => data,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(err) => return Err(format!("Can't read {FILE}: {err}.")),
+    };
+    if text.trim().is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let saved: BTreeMap<String, serde_json::Value> =
+        serde_json::from_str(&text).map_err(|err| format!("Can't read {FILE}: {err}."))?;
+    if saved.len() > MAX_REPOS {
+        return Err(format!("Too many repositories in {FILE}."));
+    }
+    // An obsolete entry must not make all other worktrees unreadable.
+    Ok(saved
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let serde_json::Value::Array(entries) = value else {
+                return None;
+            };
+            let items: Vec<_> = entries
+                .into_iter()
+                .filter_map(|v| serde_json::from_value(v).ok())
+                .filter(Query::valid)
+                .take(LIMIT)
+                .collect();
+            (!items.is_empty()).then_some((key, items))
+        })
+        .collect())
+}
+
+fn open_existing(path: &Path) -> io::Result<Option<File>> {
+    match File::open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+// Readers never create files. For an older history without a lock, coordinate via
+// the JSON file until the first writer installs the permanent sibling.
+fn read_guard(file: &Path) -> io::Result<Option<File>> {
+    let path = file.with_extension("lock");
+    let guard = if let Some(guard) = open_existing(&path)? {
+        guard
+    } else {
+        let Some(legacy) = open_existing(file)? else {
+            return Ok(None);
+        };
+        legacy.lock_shared()?;
+        if !path.try_exists()? {
+            return Ok(Some(legacy));
+        }
+        drop(legacy);
+        File::open(path)?
+    };
+    guard.lock_shared()?;
+    Ok(Some(guard))
+}
+
+fn write_guard(file: &Path) -> io::Result<File> {
+    std::fs::create_dir_all(file.parent().expect("config directory"))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let guard = options.open(file.with_extension("lock"))?;
+    guard.lock()?;
+    // Drain readers that started before the sibling existed. Release this handle
+    // before renaming the JSON on Windows. New readers wait on the sibling.
+    if let Some(legacy) = open_existing(file)? {
+        legacy.lock()?;
+    }
+    Ok(guard)
+}
+
+fn read(file: &Path, key: &str) -> CommandResult<History> {
+    let revision = REVISION.read().expect("recent comparisons lock");
+    let guard = read_guard(file).map_err(|e| format!("Can't lock {FILE}: {e}."))?;
+    let items = if guard.is_some() {
+        load(file)?.remove(key).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    Ok(History {
+        revision: *revision,
+        items,
+        changed: false,
+    })
 }
 
 fn access(file: &Path, key: &str, change: Change) -> CommandResult<History> {
-    let mut revision = REVISION.lock().expect("recent comparisons lock");
-    let mut saved: BTreeMap<String, Vec<Query>> = match std::fs::read(file) {
-        Ok(data) => serde_json::from_slice(&data).map_err(|err| format!("Can't read {FILE}: {err}."))?,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-        Err(err) => return Err(format!("Can't read {FILE}: {err}.")),
-    };
-    let mut items = saved.remove(key).unwrap_or_default();
-    if !items.iter().all(Query::valid) {
-        return Err(format!("Invalid comparison in {FILE}."));
+    if matches!(change, Change::Read) {
+        return read(file, key);
     }
-    items.truncate(LIMIT);
-    match change {
-        Change::Read => {
-            return Ok(History {
-                revision: *revision,
-                items,
-            });
+    if let Change::Remember(query) | Change::Remove(query) = &change
+        && !query.valid()
+    {
+        return Err("Invalid comparison.".into());
+    }
+    if !matches!(change, Change::Remember(_)) {
+        // A no-op needs neither a writable config directory nor a new lock file.
+        // Re-read under the process lock below before making any actual change.
+        let current = read(file, key)?;
+        if current.items.is_empty()
+            || matches!(&change, Change::Remove(query) if !current.items.iter().any(|entry| entry.same(query)))
+        {
+            return Ok(current);
         }
+    }
+    let mut revision = REVISION.write().expect("recent comparisons lock");
+    let _guard = write_guard(file).map_err(|e| format!("Can't lock {FILE}: {e}."))?;
+    let mut saved = load(file)?;
+    let mut items = saved.remove(key).unwrap_or_default();
+    let before = items.clone();
+    match change {
+        Change::Read => unreachable!(),
         Change::Clear => items.clear(),
         Change::Remember(ref query) | Change::Remove(ref query) => {
-            if !query.valid() {
-                return Err("Invalid comparison.".into());
-            }
             items.retain(|entry| !entry.same(query));
             if let Change::Remember(query) = change {
                 items.insert(0, query);
@@ -113,40 +221,63 @@ fn access(file: &Path, key: &str, change: Change) -> CommandResult<History> {
             }
         }
     }
+    if items == before {
+        return Ok(History {
+            revision: *revision,
+            items,
+            changed: false,
+        });
+    }
     if !items.is_empty() {
         saved.insert(key.to_owned(), items.clone());
     }
     let text = serde_json::to_string_pretty(&saved).map_err(|err| err.to_string())?;
-    crate::settings::replace(file, &(text + "\n")).map_err(|err| format!("Can't write {FILE}: {err}."))?;
+    if text.len() >= MAX_BYTES || saved.len() > MAX_REPOS {
+        return Err(format!("Storage limit reached for {FILE}."));
+    }
+    crate::settings::stage_unique(file, &(text + "\n"))
+        .and_then(|mut stage| stage.commit())
+        .map_err(|err| format!("Can't write {FILE}: {err}."))?;
     *revision += 1;
     Ok(History {
         revision: *revision,
         items,
+        changed: true,
     })
 }
 
+fn check_key(workdir: &Path, canonical_path: &str) -> CommandResult<()> {
+    if workdir.to_string_lossy() != canonical_path {
+        return Err("The repository changed.".into());
+    }
+    Ok(())
+}
+
 async fn history(window: RepoRequest, canonical_path: String, change: Change) -> CommandResult<History> {
-    let repo = current(&window.state::<Session>(), &window)?;
+    window
+        .state::<Session>()
+        .slot(&window, |slot| check_key(&slot.workdir, &canonical_path))
+        .ok_or("No repository is open")??;
     let file = window
         .path()
         .app_config_dir()
         .map_err(|err| err.to_string())?
         .join(FILE);
-    tauri::async_runtime::spawn_blocking(move || {
-        let key = repository_key(repo.workdir());
-        if key != canonical_path {
-            return Err("The repository changed.".into());
-        }
-        let notify = !matches!(change, Change::Read);
-        let result = access(&file, &key, change)?;
-        if notify {
-            // Only matching tabs read the new list. Commit titles stay out of global events.
-            let _ = window.app_handle().emit("recent-comparisons-changed", key);
-        }
-        Ok(result)
+    let requester = window.clone();
+    let (result, key) = tauri::async_runtime::spawn_blocking(move || {
+        requester.ensure_open()?;
+        access(&file, &canonical_path, change).map(|result| (result, canonical_path))
     })
     .await
-    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())??;
+    if result.changed {
+        // Only matching tabs read the new list. Commit titles stay out of global events.
+        let _ = window
+            .app_handle()
+            .emit("recent-comparisons-changed", (key, result.revision));
+    }
+    window.ensure_open()?;
+    Ok(result)
 }
 
 #[tauri::command]
@@ -183,6 +314,10 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
+    fn repository_key(path: &Path) -> String {
+        crate::session::workdir_key(path).display().to_string()
+    }
+
     fn folder(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!("oxbow-comparisons-{name}-{}", std::process::id()));
         fs::create_dir(&path).unwrap();
@@ -196,6 +331,129 @@ mod tests {
             "mode":"tips"
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn history_contract() {
+        let contract: serde_json::Value = serde_json::from_str(include_str!("../../tests/contract.json")).unwrap();
+        let json = serde_json::to_value(History {
+            revision: 1,
+            items: vec![query(1)],
+            changed: true,
+        })
+        .unwrap();
+        let mut keys: Vec<_> = json.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(serde_json::json!(keys), contract["ComparisonHistory"]);
+    }
+
+    #[test]
+    fn validates_both_sides_and_repository_identity() {
+        let mut entry = query(10);
+        let mut upper = entry.clone();
+        if let Side::Commit { id, .. } = &mut upper.target {
+            id.make_ascii_uppercase();
+        }
+        assert!(entry.same(&upper));
+        entry.base = upper.target;
+        assert!(!entry.valid());
+        let local = Side::WorkingCopy {
+            scope: WorkingScope::AllChanges,
+        };
+        assert!(
+            !Query {
+                base: local.clone(),
+                ..query(1)
+            }
+            .valid()
+        );
+        assert!(
+            !Query {
+                target: local,
+                mode: CompareMode::Split,
+                ..query(1)
+            }
+            .valid()
+        );
+        for name in [
+            "refs/heads/..",
+            "refs/heads/",
+            "refs/tags/bad name",
+            "refs/remotes/a\0b",
+            &format!("refs/heads/{}", "a".repeat(4096)),
+        ] {
+            assert!(!Side::Reference { r#ref: name.into() }.is_revision());
+        }
+        let mut long = query(10);
+        if let Side::Commit { summary, .. } = &mut long.target {
+            *summary = "x".repeat(16385);
+        }
+        assert!(!long.valid());
+        assert!(check_key(Path::new("one"), "two").is_err());
+        assert!(check_key(Path::new("one"), "one").is_ok());
+    }
+
+    #[test]
+    fn reads_empty_and_mixed_lists_without_rewriting_noops() {
+        let dir = folder("empty");
+        let file = dir.join(FILE);
+        for change in [Change::Clear, Change::Remove(query(1))] {
+            assert!(!access(&file, "none", change).unwrap().changed);
+            assert!(!file.exists());
+        }
+        for bytes in ["", "  \n\t"] {
+            fs::write(&file, bytes).unwrap();
+            assert!(access(&file, "here", Change::Read).unwrap().items.is_empty());
+        }
+        let entries = serde_json::json!({"bad": null, "here": [false, {"mode":"unknown"}, query(1),query(2),query(3),query(4),query(5),query(6)]});
+        fs::write(&file, entries.to_string()).unwrap();
+        let result = access(&file, "here", Change::Read).unwrap();
+        assert_eq!(result.items, [query(1), query(2), query(3), query(4), query(5)]);
+        for change in [Change::Clear, Change::Remove(query(1))] {
+            assert!(!access(&file, "other", change).unwrap().changed);
+        }
+        assert!(!access(&file, "here", Change::Remove(query(7))).unwrap().changed);
+        assert!(!file.with_extension("lock").exists());
+        assert_eq!(fs::read_to_string(&file).unwrap(), entries.to_string());
+        assert!(access(&file, "here", Change::Remember(query(7))).unwrap().changed);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [file.clone(), file.with_extension("lock")] {
+                assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+        }
+        fs::write(&file, " ".repeat(MAX_BYTES + 1)).unwrap();
+        assert!(access(&file, "here", Change::Clear).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn readers_share_a_lock_and_exclude_writers_without_creating_a_file() {
+        let dir = folder("read-lock");
+        let file = dir.join(FILE);
+        let lock = file.with_extension("lock");
+        assert!(read_guard(&file).unwrap().is_none());
+        assert!(!lock.exists());
+        fs::write(&file, "{}").unwrap();
+        for path in [&file, &lock] {
+            let first = read_guard(&file).unwrap().unwrap();
+            let second = File::open(path).unwrap();
+            second.try_lock_shared().unwrap();
+            second.unlock().unwrap();
+            drop(second);
+            let writer = File::options().write(true).open(path).unwrap();
+            assert!(matches!(writer.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+            first.unlock().unwrap();
+            drop(first);
+            writer.try_lock().unwrap();
+            drop(writer);
+            if path == &file {
+                assert!(!lock.exists());
+                access(&file, "here", Change::Remember(query(1))).unwrap();
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -365,7 +623,8 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "broken");
         fs::write(&file, "{}").unwrap();
         access(&file, "repo", Change::Remember(query(2))).unwrap();
-        fs::create_dir(dir.join(format!("{FILE}.new"))).unwrap();
+        fs::remove_file(file.with_extension("lock")).unwrap();
+        fs::create_dir(file.with_extension("lock")).unwrap();
         assert!(access(&file, "repo", Change::Clear).is_err());
         assert_eq!(access(&file, "repo", Change::Read).unwrap().items, [query(2)]);
         fs::remove_dir_all(dir).unwrap();

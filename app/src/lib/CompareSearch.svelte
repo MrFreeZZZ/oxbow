@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
-  import { compareRef, isCompareSha, newestRefFirst } from "./compareRefs";
+  import { compareRef, isCompareSha, newestRefFirst, refWindow } from "./compareRefs";
   import { shortId, relativeTime, lane } from "./format";
   import { keys } from "./keys";
   import { popoverEscape } from "./popoverEscape";
@@ -108,6 +108,19 @@
     return hit ? options.find(o => o.value === hit.id) : options[0];
   });
 
+  let scrollTop = $state(0);
+  const windowed = $derived.by(() => {
+    let top = scrollTop;
+    return groups.map(group => {
+      top -= 26;
+      const items = group.items;
+      const window = !items[0]?.row ? refWindow(items, top, current)
+        : { rows: items.map(item => ({ item, before: 0 })), after: 0 };
+      top -= items.length * 26;
+      return { group, window };
+    });
+  });
+
   onMount(() => {
     function align() {
       if (!anchor.isConnected || !anchor.getClientRects().length) {
@@ -168,7 +181,7 @@
   function reset() {
     active = null;
     submitSha = false;
-    list.scrollTop = 0;
+    list.scrollTop = scrollTop = 0;
   }
 
   async function key(event: KeyboardEvent) {
@@ -200,7 +213,7 @@
 
 <svelte:window onblur={onClose} />
 
-{#snippet mark(text: string)}{#each parts(text, words) as part}<span class:hit={part.hit}>{part.text}</span>{/each}{/snippet}
+{#snippet mark(text: string)}{#each parts(text, words) as part, i (i)}<span class:hit={part.hit}>{part.text}</span>{/each}{/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="catcher" onclick={onClose} oncontextmenu={event => { event.preventDefault(); onClose(); }}></div>
@@ -219,11 +232,12 @@
       {#if query}<button class="clear" tabindex="-1" aria-label="Clear the filter" data-tooltip="Clear the filter" onclick={() => { query = ""; reset(); input.focus(); }}><LucideIcon name="x" size={13} /></button>{/if}
     </div>
   </div>
-  <div class="list" id={listId} role="listbox" aria-label="Revisions" bind:this={list}>
-    {#each groups as group (group.title)}
+  <div class="list" id={listId} role="listbox" aria-label="Revisions" bind:this={list} onscroll={() => scrollTop = list.scrollTop}>
+    {#each windowed as { group, window } (group.title)}
       <div role="group" aria-label={group.title}>
         <div class="heading">{group.title}<span>{group.items.length}</span></div>
-        {#each group.items as item (item.value)}
+        {#each window.rows as { item, before } (item.value)}
+          {#if before}<div aria-hidden="true" style:height={before + "px"}></div>{/if}
           {@const row = item.row}
           {@const i = indices.get(item.value) ?? -1}
           <button role="option" aria-selected={current === item} aria-current={field?.value === item.value ? "true" : undefined}
@@ -249,6 +263,7 @@
             {/if}
           </button>
         {/each}
+        {#if window.after}<div aria-hidden="true" style:height={window.after + "px"}></div>{/if}
       </div>
     {/each}
     {#if busy}
@@ -368,6 +383,7 @@
     color: var(--text2);
     white-space: nowrap;
   }
+  .item:not(.commit), .heading { height: 26px; }
   .item:disabled {
     opacity: .62;
     cursor: default;

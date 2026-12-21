@@ -244,28 +244,6 @@ struct Lane {
     fixed: bool,
 }
 
-/// What drawing a lane's line needs, copied for every row without its branch name.
-#[derive(Debug, Clone, Copy)]
-struct Drawn {
-    target: Option<RowIndex>,
-    origin: Option<u16>,
-    color: u8,
-    dashed: bool,
-    trunk: bool,
-}
-
-impl Drawn {
-    fn of(lane: &Lane) -> Drawn {
-        Drawn {
-            target: lane.target,
-            origin: lane.origin,
-            color: lane.color,
-            dashed: lane.dashed,
-            trunk: lane.trunk,
-        }
-    }
-}
-
 /// Stable color for a branch name, never the trunk color.
 pub fn color_for_name(name: &str) -> u8 {
     // FNV-1a: tiny and stable across platforms and releases.
@@ -369,10 +347,17 @@ impl Plan {
                 }
             };
             // Up through the branches stacked on it, which share the line.
-            while let Some(child) = (0..top)
-                .rev()
-                .find(|&r| !commits[r].side && usize::from(plain[r].column) == column && first_parent(r) == Some(top))
-            {
+            while let Some(child) = (0..top).rev().find(|&r| {
+                !commits[r].side
+                    && !commits[r].trunk
+                    && first_parent(r) == Some(top)
+                    && (plain[r].column == plain[top].column
+                        || (plain[r].branch.is_some() && plain[r].branch == plain[top].branch))
+            }) {
+                if plain[child].column != plain[top].column {
+                    plan.rejoins.insert(top);
+                    trunk_column = trunk_column.min(usize::from(plain[child].column));
+                }
                 plan.left[child] = true;
                 top = child;
             }
@@ -397,19 +382,18 @@ impl Plan {
 
 fn place(commits: &[GraphCommit], plan: &Plan) -> Vec<RowLayout> {
     let mut lanes: Vec<Option<Lane>> = vec![None];
-    let mut rows = Vec::with_capacity(commits.len());
-    // Merge lines that join a lane which already exists, per row: (from, to column, color, dashed).
-    let mut joins: Vec<Vec<Segment>> = Vec::with_capacity(commits.len());
-    // Lanes as they are after each row, as much of them as drawing needs.
-    let mut after: Vec<Vec<Option<Drawn>>> = Vec::with_capacity(commits.len());
+    let mut rows: Vec<RowLayout> = Vec::with_capacity(commits.len());
+    let mut waiting = Vec::new();
+    let mut active_lanes = 0;
+    // Only the lines arriving at the very next row need its still unknown column.
+    let mut arriving = Vec::<usize>::new();
 
     for (row, commit) in commits.iter().enumerate() {
         let trunk_column = plan.trunk_column_at(row);
         let focused = plan.focused_at(row);
         let reserved = |c: usize| c == trunk_column || (focused && c == 0);
-        let waiting: Vec<usize> = (0..lanes.len())
-            .filter(|&c| lanes[c].as_ref().is_some_and(|l| l.target == Some(row)))
-            .collect();
+        waiting.clear();
+        waiting.extend((0..lanes.len()).filter(|&c| lanes[c].as_ref().is_some_and(|l| l.target == Some(row))));
 
         // Which of the lines arriving here goes on through this commit: a branch line before a side
         // line or the line of commits on no branch, a line of pushed commits before one of local
@@ -428,6 +412,9 @@ fn place(commits: &[GraphCommit], plan: &Plan) -> Vec<RowLayout> {
         } else {
             free_column(&lanes, &[trunk_column])
         };
+        for index in arriving.drain(..) {
+            rows[row - 1].segments[index].to = column as u16;
+        }
         ensure_len(&mut lanes, column);
         // The commit continues the line in its column, unless that is a side line.
         let continues = waiting.contains(&column) && !lanes[column].as_ref().is_some_and(|l| l.side);
@@ -463,6 +450,7 @@ fn place(commits: &[GraphCommit], plan: &Plan) -> Vec<RowLayout> {
 
         // Lines that end here. A branch line arriving through its first parent marks a fork point.
         let mut fork_colors = Vec::new();
+        active_lanes -= waiting.len();
         for &col in &waiting {
             let lane = lanes[col].take().expect("waiting lane exists");
             // The trunk can change columns and still continue through this commit.
@@ -491,7 +479,7 @@ fn place(commits: &[GraphCommit], plan: &Plan) -> Vec<RowLayout> {
             // A parent the filter left out, or a line past what a row can hold: its line stops
             // just below, heading where it would go. A line going on through this commit gave up
             // its lane above, so only a new one, a merge's or a new branch's, can be too many.
-            let crowded = lanes.iter().flatten().count() >= MAX_LANES
+            let crowded = active_lanes >= MAX_LANES
                 && (index == 0 || !lanes.iter().flatten().any(|l| parent.is_some() && l.target == parent));
             if commit.is_cut(index) || crowded {
                 let (to, cut_color) = if index == 0 {
@@ -516,6 +504,7 @@ fn place(commits: &[GraphCommit], plan: &Plan) -> Vec<RowLayout> {
                 continue;
             }
             if index == 0 {
+                active_lanes += usize::from(lanes[column].is_none());
                 lanes[column] = Some(Lane {
                     target: parent,
                     color,
@@ -577,6 +566,7 @@ fn place(commits: &[GraphCommit], plan: &Plan) -> Vec<RowLayout> {
                 free_column(&lanes, &[column, trunk_column])
             };
             ensure_len(&mut lanes, col);
+            active_lanes += 1;
             lanes[col] = Some(Lane {
                 target: parent,
                 color: merged_color,
@@ -591,18 +581,27 @@ fn place(commits: &[GraphCommit], plan: &Plan) -> Vec<RowLayout> {
         }
 
         trim(&mut lanes);
-        after.push(lanes.iter().map(|l| l.as_ref().map(Drawn::of)).collect());
-        joins.push(row_joins);
-        // A curve leaves its origin only in the row that created the lane.
-        for lane in lanes.iter_mut().flatten() {
-            lane.origin = None;
+        let mut segments = Vec::with_capacity(active_lanes + row_joins.len());
+        for (col, lane) in lanes.iter_mut().enumerate() {
+            let Some(lane) = lane else { continue };
+            if lane.target == Some(row + 1) {
+                arriving.push(segments.len());
+            }
+            segments.push(Segment {
+                from: lane.origin.take().unwrap_or(col as u16),
+                to: col as u16,
+                color: lane.color,
+                dashed: lane.dashed,
+                thick: lane.trunk,
+            });
         }
+        segments.append(&mut row_joins);
         rows.push(RowLayout {
             column: column as u16,
             color,
             fork_colors,
             merge_colors,
-            segments: Vec::new(),
+            segments,
             width: column as u16,
             branch,
             cuts,
@@ -633,36 +632,8 @@ fn place(commits: &[GraphCommit], plan: &Plan) -> Vec<RowLayout> {
                 }
             }
             row.merge_colors = colors;
+            row.segments.iter_mut().for_each(|seg| now(&mut seg.color));
         }
-        for lanes in &mut after {
-            for lane in lanes.iter_mut().flatten() {
-                now(&mut lane.color);
-            }
-        }
-        for row in &mut joins {
-            row.iter_mut().for_each(|seg| now(&mut seg.color));
-        }
-    }
-
-    for row in 0..rows.len() {
-        let next_column = rows.get(row + 1).map(|r| r.column);
-        let mut segments = Vec::new();
-        for (col, lane) in after[row].iter().enumerate() {
-            let Some(lane) = lane else { continue };
-            let to = match (lane.target, next_column) {
-                (Some(target), Some(next)) if target == row + 1 => next,
-                _ => col as u16,
-            };
-            segments.push(Segment {
-                from: lane.origin.unwrap_or(col as u16),
-                to,
-                color: lane.color,
-                dashed: lane.dashed,
-                thick: lane.trunk,
-            });
-        }
-        segments.append(&mut joins[row]);
-        rows[row].segments = segments;
     }
 
     // The commit text starts after the rightmost dot or line entering or leaving the row.
@@ -1002,6 +973,7 @@ mod tests {
         assert_eq!(columns(&layout(&commits, Some(0))), [0, 2, 1, 0, 1, 0]);
         let graph = layout(&commits, Some(1));
         assert_eq!(columns(&graph), [1, 0, 0, 1, 0, 0]);
+        assert_eq!(columns(&layout(&commits, Some(2))), columns(&graph));
         let rows = &graph.rows;
         let color = color_for_name("preview");
         // The merge goes around the local tip on the right, leaving both branches straight.
@@ -1026,6 +998,34 @@ mod tests {
         assert_eq!(wip.rows[0].color, color);
         assert!(wip.rows[1].segments.contains(&curve(1, 2, color)));
         assert!(wip.rows[2].segments.contains(&curve(2, 0, color)));
+    }
+
+    #[test]
+    fn checkout_follows_multiple_rejoins_above_and_below_head() {
+        let merge = |next, topic| {
+            let mut row = commit(&[next, topic], true);
+            row.merged_name = Some("topic".into());
+            row
+        };
+        let commits = [
+            merge(1, 5),
+            merge(6, 4),
+            named(commit(&[3], false), "topic"),
+            commit(&[4], false),
+            named(commit(&[5], false), "topic"),
+            named(commit(&[6], false), "topic"),
+            commit(&[], true),
+        ];
+        let plain = place(&commits, &Plan::plain(commits.len()));
+        for head in [2, 4, 5] {
+            let plan = Plan::focused(&commits, &plain, head).unwrap();
+            assert_eq!(plan.rejoins.into_iter().collect::<Vec<_>>(), [4, 5]);
+            assert!(
+                layout(&commits, Some(head)).rows[2..6]
+                    .iter()
+                    .all(|row| row.column == 0)
+            );
+        }
     }
 
     #[test]

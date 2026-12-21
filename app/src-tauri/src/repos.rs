@@ -236,14 +236,20 @@ pub(crate) struct TabLocation {
 
 /// Look up an open or reserved working folder without opening or activating anything.
 #[tauri::command]
-pub(crate) fn find_repo_tab(
+pub(crate) async fn find_repo_tab(
     window: tauri::WebviewWindow,
     session: State<'_, Session>,
     path: String,
-) -> Option<TabLocation> {
-    let path = workdir_key(Path::new(&path));
+) -> CommandResult<Option<TabLocation>> {
+    let path = tauri::async_runtime::spawn_blocking(move || workdir_key(Path::new(&path)))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(locate_tab(&window, &session, &path))
+}
+
+fn locate_tab(window: &tauri::WebviewWindow, session: &Session, path: &Path) -> Option<TabLocation> {
     let repositories = session.repositories.lock().expect("session lock");
-    let target = repositories.locate(&path, Some(window.label()))?;
+    let target = repositories.locate(path, Some(window.label()))?;
     let id = match &target {
         Located::Open(address) if address.window == window.label() => Some(address.id),
         _ => None,
@@ -256,12 +262,18 @@ pub(crate) fn find_repo_tab(
 
 /// Activate an owned session, or publish it in the background after History has loaded.
 #[tauri::command]
-pub(crate) fn activate_repo_tab(
+pub(crate) async fn activate_repo_tab(
     app: AppHandle,
     window: RepoRequest,
-    session: State<'_, Session>,
     background: Option<bool>,
 ) -> CommandResult<()> {
+    tauri::async_runtime::spawn_blocking(move || activate_tab(&app, &window, background))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn activate_tab(app: &AppHandle, window: &RepoRequest, background: Option<bool>) -> CommandResult<()> {
+    let session = app.state::<Session>();
     let _topology = session.topology()?;
     let address = window
         .address
@@ -279,8 +291,8 @@ pub(crate) fn activate_repo_tab(
         .map(|repo| repo.workdir().display().to_string())
         .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;
     session.activate(address, None)?;
-    remember_main(&app, window.label(), &path);
-    changed(&app);
+    remember_main(app, window.label(), &path);
+    changed(app);
     Ok(())
 }
 

@@ -1225,7 +1225,7 @@
 <!-- A line's code: syntax colors, changed words, and matches of Find. -->
 {#snippet inkText(value: string, mark: boolean)}
   {#if mark && /[ \t]/.test(value)}
-    {#each value.split(/( +|\t)/) as part}{#if part[0] === " " || part === "\t"}<span class="space-mark" data-mark={part === "\t" ? "→" : "·".repeat(part.length)}>{part}</span>{:else}{part}{/if}{/each}
+    {#each value.split(/( +|\t)/) as part, i (i)}{#if part[0] === " " || part === "\t"}<span class="space-mark" data-mark={part === "\t" ? "→" : "·".repeat(part.length)}>{part}</span>{:else}{part}{/if}{/each}
   {:else}{value}{/if}
 {/snippet}
 
@@ -1240,7 +1240,7 @@
   {@const words = wordHighlight && !whole ? partsForLine : null}
   {@const ranges = rangesFor(line, side, text)}
   {@const search = text ? find : null}
-  <span class="text"><span class="ink"><span class="selection-text diff-ink" data-empty={text ? undefined : ""}>{#if ranges.length || words || search}{@const parts = paintWithSyntax(shownText, words, ranges, search, matchCase)}{#if words}{#each wordRuns(parts) as run, w (w)}{#if run.word}<span class="diff-fragment">{@render codePieces(run.parts, counted, mark)}</span>{:else}{@render codePieces(run.parts, counted, mark)}{/if}{/each}{:else}{@render codePieces(parts, counted, mark)}{/if}{:else if text}{@render inkText(shownText, mark)}{:else}{shownText}{/if}</span>{#if invisible && !line.noEol}<span class="ending-mark" data-mark={line.cr ? "␍↵" : "↵"}></span>{/if}{#if line.cr && own(showEol, diff.file.path)}<span class="cr" class:word={!whole && line.kind !== "context"} data-tooltip="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" data-tooltip="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><LucideIcon name="lock" size={11} />{line.secret}</span>{/if}</span></span>{/snippet}
+  <span class="text"><span class="ink"><span class="selection-text diff-ink" data-empty={text ? undefined : ""}>{#if ranges.length || words || search}{@const parts = paintWithSyntax(shownText, words ?? null, ranges, search, matchCase)}{#if words}{#each wordRuns(parts) as run, w (w)}{#if run.word}<span class="diff-fragment">{@render codePieces(run.parts, counted, mark)}</span>{:else}{@render codePieces(run.parts, counted, mark)}{/if}{/each}{:else}{@render codePieces(parts, counted, mark)}{/if}{:else if text}{@render inkText(shownText, mark)}{:else}{shownText}{/if}</span>{#if invisible && !line.noEol}<span class="ending-mark" data-mark={line.cr ? "␍↵" : "↵"}></span>{/if}{#if line.cr && own(showEol, diff.file.path)}<span class="cr" class:word={!whole && line.kind !== "context"} data-tooltip="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" data-tooltip="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><LucideIcon name="lock" size={11} />{line.secret}</span>{/if}</span></span>{/snippet}
 
 {#snippet pickBox(hunk: Hunk, line: DiffLine, i: number, on: boolean)}
   <button

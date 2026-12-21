@@ -116,3 +116,8 @@ pub use trust::{TrustFinding, TrustKind};
 pub use watch::{Changed, Watch};
 pub use worktree::{Side, WorkingTree};
 pub use worktrees::{GoneFolder, GoneWhy, GoneWorktree, Worktree, gone_folder, reconnect_folder};
+
+/// Check a reference name before storing it outside Git.
+pub fn valid_reference(name: &str) -> bool {
+    gix::validate::reference::name(name.into()).is_ok()
+}

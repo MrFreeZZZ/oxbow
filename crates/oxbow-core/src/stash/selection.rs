@@ -113,7 +113,7 @@ impl Repo {
         let scratch = |args: &[&str]| {
             store
                 .command(GitCommand::new(args.iter().copied()))
-                .env("GIT_INDEX_FILE", index.to_string_lossy())
+                .env_path("GIT_INDEX_FILE", &index)
         };
         self.run_with_input(&scratch(args), Some(input.as_bytes()))?;
         Ok(self.run(&scratch(&["write-tree"]))?.stdout.trim().to_owned())
