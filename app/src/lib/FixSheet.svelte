@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   // Fix a Mistake: what happened, in the words people search for. Picking a row opens that
   // fix's sheet, planned from the repository as it is; a row that can't be used says why.
@@ -41,7 +42,7 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="dim">
-  <div class="sheet" use:modal role="dialog" aria-modal="true" aria-labelledby={titleId} bind:this={box}>
+  <div class="sheet" {@attach fromAction(modal)} role="dialog" aria-modal="true" aria-labelledby={titleId} bind:this={box}>
     <div class="top">
       <span class="tile"><LucideIcon name={icons.fix} size={22} /></span>
       <div class="words">

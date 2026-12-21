@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { activateFile, moveHistoryFileFocus } from "./diffFileNavigation";
@@ -300,7 +301,7 @@
       {#snippet tools()}
         {#if shortcut("quickOpen")}<span class="keys">{shortcut("quickOpen")}</span>{/if}
       {/snippet}
-      <div class="list" bind:this={listEl} role="listbox" tabindex="-1" aria-label="Files" use:viewport.attach use:registerHistoryFiles={viewport.view}
+      <div class="list" bind:this={listEl} role="listbox" tabindex="-1" aria-label="Files" {@attach fromAction(viewport.attach, () => true)} {@attach fromAction(registerHistoryFiles, () => viewport.view)}
         onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
         {#if error}
           <p class="note error">{error}</p>

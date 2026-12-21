@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   // A branch's Name box with its prefix as a pop-up at the start, whose menu says what each prefix
   // is for. The name stays one string: a known prefix typed or pasted in the box takes the pop-up's
@@ -238,7 +239,7 @@
     aria-activedescendant={active >= 0 ? `${id}-branch-${active}` : undefined}
     spellcheck="false"
     autocomplete="off"
-    use:focusIf={focus}
+    {@attach fromAction(focusIf, () => focus)}
     onkeydown={onInputKey}
     oninput={onInput}
   />

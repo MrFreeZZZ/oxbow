@@ -1,4 +1,5 @@
 <script lang="ts" generics="T">
+  import { fromAction } from "svelte/attachments";
   import type { Snippet } from "svelte";
   // Compact Undo lists. Warnings and expanded previews can make a row taller.
   let { items, keyOf, children, empty, viewport = $bindable() }: {
@@ -49,7 +50,7 @@
 <div class="list" bind:this={viewport} onscroll={e => top = e.currentTarget.scrollTop}>
   <div style:padding-top={offsets[start] + "px"} style:padding-bottom={offsets[items.length] - offsets[end] + "px"}>
     {#each items.slice(start, end) as item, i (keyOf(item))}
-      <div class="item" use:measure={keyOf(item)}>{@render children(item, start + i)}</div>
+      <div class="item" {@attach fromAction(measure, () => keyOf(item))}>{@render children(item, start + i)}</div>
     {:else}
       {@render empty?.()}
     {/each}

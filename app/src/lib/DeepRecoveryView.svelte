@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import CheckboxMark from "./CheckboxMark.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { save } from "@tauri-apps/plugin-dialog";
@@ -295,8 +296,8 @@
     <FileList bind:this={list} variant="deep" {total} filter={deep.filters} onFilter={filterFiles} onFilterCleared={restore} onkeydown={filterKey}
       tools={popover ? sizePicker : undefined}>
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated file navigation) -->
-      <div class="list" role="group" aria-label="Files" bind:this={root} use:viewport.attach
-        use:registerHistoryFiles={viewport.view} onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
+      <div class="list" role="group" aria-label="Files" bind:this={root} {@attach fromAction(viewport.attach, () => true)}
+        {@attach fromAction(registerHistoryFiles, () => viewport.view)} onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
         {#if !result}
           {@render scanNotice()}
         {:else if !fileRows.length}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import FileFilterIndicator from "./FileFilterIndicator.svelte";
   import Spinner from "./Spinner.svelte";
   import CompareSearch from "./CompareSearch.svelte";
@@ -1167,8 +1168,8 @@
             id={`${rowId}-files-${row.id}`}
             class={["inline-files history-inline-files", { active: row.id === pickedCommit }]}
             data-displayed={row.id === selected ? "" : undefined}
-            use:trackFileBlock={row.id}
-            use:registerHistoryFiles={fileView(row.id)}
+            {@attach fromAction(trackFileBlock, () => row.id)}
+            {@attach fromAction(registerHistoryFiles, () => fileView(row.id))}
             role="region"
             aria-label={`Files in ${row.summary}`}
             onkeydown={(event) => onFileKey(event, row.id)}

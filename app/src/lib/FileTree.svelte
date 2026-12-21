@@ -1,4 +1,5 @@
 <script lang="ts" generics="T extends { path: string }">
+  import { fromAction } from "svelte/attachments";
   import type { Snippet } from "svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { useRepoScope } from "./repoScope";
@@ -109,7 +110,7 @@
   </TreeRow>
 {/snippet}
 
-<div class="file-tree" role="group" aria-label="File tree" bind:this={root} use:registerHistoryFiles={view} onkeydowncapture={onKey}>
+<div class="file-tree" role="group" aria-label="File tree" bind:this={root} {@attach fromAction(registerHistoryFiles, () => view)} onkeydowncapture={onKey}>
   {#if view}
     <HistoryFileRows {rows} {view} row={treeRow} heightOf={matches ? matchHeight : undefined} />
   {:else}

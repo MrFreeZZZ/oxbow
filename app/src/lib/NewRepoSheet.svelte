@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import CheckboxMark from "./CheckboxMark.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   // New Repository: git init in a new or existing folder, starter files, and the first commit,
@@ -259,7 +260,7 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="dim">
-  <div class="sheet" use:modal role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={running}>
+  <div class="sheet" {@attach fromAction(modal)} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={running}>
     <div class="head">
       <span class="title" id={titleId}>New Repository</span>
       <span class="sub">Starts version control in a new folder, or in a folder you already have.</span>

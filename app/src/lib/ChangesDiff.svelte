@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { diffScroll } from "./diffScroll";
@@ -421,7 +422,7 @@
 {#if embedded}
   {@render contents()}
 {:else}
-  <div class="scroll diff-paint-contained" tabindex="-1" bind:this={scroller} use:diffScroll={color}>{@render contents()}</div>
+  <div class="scroll diff-paint-contained" tabindex="-1" bind:this={scroller} {@attach fromAction(diffScroll, () => color)}>{@render contents()}</div>
 {/if}
 
 <style>

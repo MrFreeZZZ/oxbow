@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { canAlignReplacements } from "./diffRows";
   import { useRepoScope } from "./repoScope";
@@ -651,7 +652,7 @@
         </div>
       </div>
       {#if variant === "commit"}<TextFilterNotice />{/if}
-      <div class="scroll diff-paint-contained" tabindex="-1" bind:this={scroller} use:diffScroll={color}>
+      <div class="scroll diff-paint-contained" tabindex="-1" bind:this={scroller} {@attach fromAction(diffScroll, () => color)}>
         {#if error}
           <p class="error" role="alert">{error}</p>
         {/if}
@@ -712,10 +713,10 @@
 {#snippet filesPane(view?: HistoryFilesViewport, title?: HistoryFileTitle)}
     {const viewport = $derived(view ?? standalone.view)}
     <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
-    <div class={["files history-file-list", { "standalone-files": !view, "expanded-capsule": !view, active: !view }]} use:registerHistoryFiles={viewport} bind:this={filesBox}
+    <div class={["files history-file-list", { "standalone-files": !view, "expanded-capsule": !view, active: !view }]} {@attach fromAction(registerHistoryFiles, () => viewport)} bind:this={filesBox}
       data-comparison-files={view ? undefined : ""} aria-label="Changed files" style:--cap-lane={view ? undefined : lane(color)}
       style:--file-deletion-width={fileDeletionWidth(files, totals?.del)}
-      data-steps use:tabStepper={{ step: stepFile, canStep: canStepFiles, available: scope.fileSteppers }} onkeydown={(event) => moveHistoryFileFocus(event, viewport)}>
+      data-steps {@attach fromAction(tabStepper, () => ({ step: stepFile, canStep: canStepFiles, available: scope.fileSteppers }))} onkeydown={(event) => moveHistoryFileFocus(event, viewport)}>
       {#if view && detail && !detail.shallowEnd}
         <FileList variant="history" total={detail.files.length} source={files} noMatches={!shownFiles.length}
           partial={detail.counted ? undefined : "Binary counts may be incomplete."} {filter} onFilter={filterFiles}
@@ -752,7 +753,7 @@
       {/if}
 
       {#snippet contents()}
-        <div class="list" use:standalone.attach={!view} style:--selection-fill={tint(color, "head")}
+        <div class="list" {@attach fromAction(standalone.attach, () => !view)} style:--selection-fill={tint(color, "head")}
           style:--selection-border={`color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`}>
           {#if !detail && error && view}<p class="error" role="alert">{error}</p>{/if}
           {#if !detail && !error}<p class="empty" role="status">Loading changed files…</p>{/if}

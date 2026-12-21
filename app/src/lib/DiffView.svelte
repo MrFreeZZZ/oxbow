@@ -31,6 +31,7 @@
 </script>
 
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { SvelteMap } from "svelte/reactivity";
   import TextFilterMenu from "./TextFilterMenu.svelte";
   import FilteredFile, { type FilterView } from "./FilteredFile.svelte";
@@ -1452,7 +1453,7 @@
   <span style:display="contents">
     <button
       class="button small copy-selection"
-      use:placeDiffOverlay
+      {@attach fromAction(placeDiffOverlay)}
       style:--selection-center="{copySelection.x}px"
       style:top="{copySelection.y}px"
       onmousedown={(event) => event.preventDefault()}
@@ -1511,7 +1512,7 @@
   {const fileContext = $derived(!whole && !isShut && !kind && !diff.submodule && diff.hunks.length ? contextFor(diff) : null)}
   {const cut = $derived(shownCut?.diff === diff ? shownCut : null)}
   {const filePieces = $derived(isShut || kind || diff.submodule || !diff.hunks.length ? [] : piecesOf(diff, drawnHunks(diff, cut), !!cut, fileContext, filter?.total))}
-  <section class={["file", { shut: isShut, compact: compactFileHeaders, "next-file": index + 1 < shown.files.length }]} use:watchFilter={ready} data-path={diff.file.path} data-diff-expanded={isShut ? undefined : ""}>
+  <section class={["file", { shut: isShut, compact: compactFileHeaders, "next-file": index + 1 < shown.files.length }]} {@attach fromAction(watchFilter, () => ready)} data-path={diff.file.path} data-diff-expanded={isShut ? undefined : ""}>
     <!-- Only pinned headers cover code. A fixed background on each scrolling bar jitters in WebKit. -->
     {#if comparison === undefined}
     <header class={{ "background-sticky": !isShut, conflicted: diff.file.status === "conflicted" }}>
@@ -1718,7 +1719,11 @@
       {const near = $derived(reactiveSlot<boolean>())}
       {const focused = $derived(reactiveSlot(false))}
       {const onNear = $derived((value: boolean) => { near.value = value; })}
-      <div class={["code mono selectable numbered-code", { "diff-indicators": indicators, solid, nowrap: !wrap }]} use:syntax.watch={{ diff, split: fileSplit, onNear }} use:copyRoot={[diff, cut]} style:--digits={digs} style:--cols={cols} use:sideways={wrap ? null : `${textLayout}:${fileSplit}:${cols}:${digs}`}
+      <div class={["code mono selectable numbered-code", { "diff-indicators": indicators, solid, nowrap: !wrap }]}
+        {@attach fromAction(syntax.watch, () => ({ diff, split: fileSplit, onNear }))}
+        {@attach fromAction(copyRoot, (): Parameters<typeof copyParts> => [diff, cut])}
+        style:--digits={digs} style:--cols={cols}
+        {@attach fromAction(sideways, () => wrap ? null : `${textLayout}:${fileSplit}:${cols}:${digs}`)}
         onfocusin={() => { focused.value = true; }}
         onfocusout={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) focused.value = false;
@@ -1736,7 +1741,7 @@
             {const hunk = $derived(diff.hunks[piece.h])}
             {const picking = $derived(!!picker?.enabled(hunk))}
             {const picked = $derived(picking ? picker!.picked(hunk) : [])}
-            <div data-diff-change={`${diff.file.path} · Old lines ${hunk.oldStart}–${hunk.oldStart + Math.max(0, hunk.oldLines - 1)} · New lines ${hunk.newStart}–${hunk.newStart + Math.max(0, hunk.newLines - 1)}`} use:previewHunk={hunk}>
+            <div data-diff-change={`${diff.file.path} · Old lines ${hunk.oldStart}–${hunk.oldStart + Math.max(0, hunk.oldLines - 1)} · New lines ${hunk.newStart}–${hunk.newStart + Math.max(0, hunk.newLines - 1)}`} {@attach fromAction(previewHunk, () => hunk)}>
             {#if hunkBar}{@render hunkBar(diff, hunk, !!(near.value || focused.value))}{/if}
             {@render hunkLines(diff, fileSplit, hunk, piece.h, cut ? cut.lines[piece.h] : hunk.lines.length, picking, picked, openLabel)}
             </div>

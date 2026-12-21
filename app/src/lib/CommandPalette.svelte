@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   // The Command Palette (⇧⌘P, F1) as in VS Code: every command Oxbow has here and now, with its
   // shortcut, the ones used lately first. The field starts with ">"; taking it away turns the
@@ -115,7 +116,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="catcher" onclick={onClose}></div>
 <!-- Closed, it gives the focus back to where it was, as a sheet does. -->
-<div class="pop" use:modal role="dialog" aria-label={commands ? "Command Palette" : placeholder}>
+<div class="pop" {@attach fromAction(modal)} role="dialog" aria-label={commands ? "Command Palette" : placeholder}>
   <div class="field">
     <div class="search-control">
       <LucideIcon name="search" size={13} />

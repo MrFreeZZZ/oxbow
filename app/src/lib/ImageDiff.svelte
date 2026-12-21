@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   // Two versions of a picture, the way GitHub and Kaleidoscope compare them: side by side,
   // a divider to swipe, one faded over the other, or their difference (black where nothing changed).
@@ -273,7 +274,7 @@
     <p class="note">{near ? "Loading…" : ""}</p>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Local shortcuts for the focused comparison and its controls.) -->
-    <div class="viewer" use:sizeViewer role="group" aria-label="Image comparison" onkeydown={keys}>
+    <div class="viewer" {@attach fromAction(sizeViewer)} role="group" aria-label="Image comparison" onkeydown={keys}>
       <div class="tools" bind:clientHeight={toolsHeight}>
         <div class="zoom">
           <div class="segmented" role="group" aria-label="Image size">

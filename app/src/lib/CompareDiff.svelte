@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick, untrack } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import { stopped } from "./api";
@@ -198,7 +199,7 @@
   <DiffTools textFilters foldButtons={path === null ? foldButtons : undefined} {whole} onToggleWhole={() => whole = !whole} />
 </div>
 <TextFilterNotice />
-<div class="scroll diff-paint-contained" data-grouped={groups.length > 1 ? "" : undefined} use:diffScroll={color} role="region" aria-label="Diff" tabindex="-1" bind:this={scroller}>
+<div class="scroll diff-paint-contained" data-grouped={groups.length > 1 ? "" : undefined} {@attach fromAction(diffScroll, () => color)} role="region" aria-label="Diff" tabindex="-1" bind:this={scroller}>
   {#if error}
     <p role="alert">{error} <button class="button mini" onclick={() => retry++}>Retry</button></p>
   {:else if !visible.length && filtering}

@@ -8,6 +8,7 @@
 </script>
 
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import CheckboxMark from "./CheckboxMark.svelte";
   import Menu from "./Menu.svelte";
   import { diffFileMenu } from "./changesMenu";
@@ -495,7 +496,7 @@
       {/snippet}
     </FileListPane>
   </div>
-  <div class="diff diff-paint-contained" bind:this={scroller} use:diffScroll={color}>
+  <div class="diff diff-paint-contained" bind:this={scroller} {@attach fromAction(diffScroll, () => color)}>
     {#if reviewed}
       <div class="pushed">
         <LucideIcon name="arrow-up" size={14} color="var(--accent-ink)" />

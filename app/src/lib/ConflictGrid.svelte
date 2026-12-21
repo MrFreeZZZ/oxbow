@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick, untrack, type Snippet } from "svelte";
   import ConflictCombine from "./ConflictCombine.svelte";
   import { combineLine, type Combination } from "./conflictCombine";
@@ -838,7 +839,7 @@
                 {#if hasResult || (open && editing !== i)}
                   {#key open}
                     {const fill = $derived(gradientId + (resolved ? "-resolved" : "-open"))}
-                    <svg class="contour" aria-hidden="true" use:outline>
+                    <svg class="contour" aria-hidden="true" {@attach fromAction(outline)}>
                       <path fill="url(#{fill}-left)" />
                       <path fill="url(#{fill}-right)" />
                       <path fill="none" stroke={hasResult || (active === k && autoRow < 0) ? "currentColor" : "none"} stroke-linejoin="round" />

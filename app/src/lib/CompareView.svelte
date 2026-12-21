@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { stopped } from "./api";
   import { tick, untrack } from "svelte";
   import { useRepoScope } from "./repoScope";
@@ -283,7 +284,7 @@
         <LucideIcon name="square-terminal" size={16} />
       </button>
       {#if commands && result}
-        <div class="popup" use:popoverEscape={closeCommands}>
+        <div class="popup" {@attach fromAction(popoverEscape, () => closeCommands)}>
           <strong>Git Commands</strong>
           {#each [result.command, "git log " + quoteGitArg(a + ".." + b) + " --", "git log " + quoteGitArg(b + ".." + a) + " --", "git merge-base " + quoteGitArg(a) + " " + quoteGitArg(b)] as cmd, i (i)}
             <button data-tooltip="Copy {cmd}" onclick={() => { copy(cmd); closeCommands(); }}>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onMount, tick } from "svelte";
   import BranchName from "./BranchName.svelte";
   import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
@@ -375,7 +376,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="catcher" onclick={onClose} oncontextmenu={event => { event.preventDefault(); onClose(); }}></div>
-<div class="pop" bind:this={popup} use:popoverEscape={onClose}
+<div class="pop" bind:this={popup} {@attach fromAction(popoverEscape, () => onClose)}
   role="dialog" aria-modal="true" aria-label={field.label}>
   <div class="field">
     <div class="search-control">

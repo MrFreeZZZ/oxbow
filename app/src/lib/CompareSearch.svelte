@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onMount, tick } from "svelte";
   import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
   import { compareRef, isCompareSha, newestRefFirst, refWindow } from "./compareRefs";
@@ -217,7 +218,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="catcher" onclick={onClose} oncontextmenu={event => { event.preventDefault(); onClose(); }}></div>
-<div class={["pop", { above }]} bind:this={popup} use:popoverEscape={onClose}
+<div class={["pop", { above }]} bind:this={popup} {@attach fromAction(popoverEscape, () => onClose)}
   role="dialog" aria-modal="true" aria-label={field?.label ?? "Compare with"}>
   {#if !field}
     <div class="context"><LucideIcon name="git-compare-arrows" size={16} /><strong>Compare with</strong><span class="sha">{shortId(otherId)}</span><span class="clip">{summary}</span></div>

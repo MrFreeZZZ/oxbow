@@ -18,6 +18,7 @@
 </script>
 
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import Spinner from "./Spinner.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
@@ -454,7 +455,7 @@
           aria-controls={isPending(tab) ? undefined : `repo-panel-${tab.id}`}
           aria-keyshortcuts={hasShortcut ? `${mac ? "Meta" : "Control"}+${number}` : undefined}
           tabindex={tab.id === focusId ? 0 : -1} data-tab-id={tab.id} data-tab-path={tab.repo.path}
-          use:tooltip={() => describe(tab)}
+          {@attach fromAction(tooltip, () => () => describe(tab))}
           onpointerdown={(event) => beginTabDrag(event, tab.id, entryIds, {
             canSwitch,
             activate: () => activate(tab.id),

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onMount, setContext, tick, untrack } from "svelte";
   import { useRepoScope } from "./repoScope";
   import { compareLabel } from "./compareRefs";
@@ -241,7 +242,7 @@
 
 <button class="backdrop" tabindex="-1" aria-label="Dismiss comparison" onclick={onClose}></button>
 <div role="dialog" aria-label="Custom Comparison" class={["panel", { context: !!recentMenu }]} aria-modal={picker < 0 && !recentMenu ? "true" : undefined}
-  use:popoverEscape={onClose} bind:this={panel} style:left={left + "px"} style:top={top + "px"} style:--point={center - left + "px"}>
+  {@attach fromAction(popoverEscape, () => onClose)} bind:this={panel} style:left={left + "px"} style:top={top + "px"} style:--point={center - left + "px"}>
   <div class="body">
     <div class="heading">
       <span class="value"><strong>Custom Comparison</strong> in {name}</span>

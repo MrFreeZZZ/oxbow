@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick, untrack } from "svelte";
   import ChangesCheckbox from "./ChangesCheckbox.svelte";
   import FileList from "./FileList.svelte";
@@ -177,9 +178,9 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (file buttons delegate vertical navigation) -->
-<div id={filesId} class="stash-files inline-files" bind:this={root} use:registerHistoryFiles={view}
+<div id={filesId} class="stash-files inline-files" bind:this={root} {@attach fromAction(registerHistoryFiles, () => view)}
   role="region" aria-label={`Files in ${item.stash.title}`}
-  data-steps use:tabStepper={{ step: stepFile, canStep, available: scope.fileSteppers }}
+  data-steps {@attach fromAction(tabStepper, () => ({ step: stepFile, canStep, available: scope.fileSteppers }))}
   onkeydown={(event) => moveHistoryFileFocus(event, view)}>
   {#if item.error}
     <p role="alert">{item.error} <button class="button mini" onclick={() => onRetry(id)}>Retry</button></p>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { canAlignReplacements } from "./diffRows";
   import { useRepoScope } from "./repoScope";
@@ -926,7 +927,7 @@
           {@render versionSide(pair.right, "Right", !diff.new)}
         </div>
         <TextFilterNotice />
-        <div class="scroll" use:diffScroll={color}>
+        <div class="scroll" {@attach fromAction(diffScroll, () => color)}>
           <DiffView
             textFilters
             alignReplacements={canAlignReplacements(lookup(pair.left.id), lookup(pair.right.id))}
@@ -967,7 +968,7 @@
         {#if renamedAt(pick)}<p class="note">This commit renamed it from <span class="mono">{pick.oldPath}</span>.</p>{/if}
         {#if outsideHistory(pick)}<p class="note">{base ? `This change is outside the history through ${shortId(base)}.` : `This change is on another branch, not on ${headName}.`}</p>{/if}
         <TextFilterNotice />
-        <div class="scroll" use:diffScroll={color}>
+        <div class="scroll" {@attach fromAction(diffScroll, () => color)}>
           <DiffView
             textFilters
             alignReplacements={canAlignReplacements(lookup(pick.id))}

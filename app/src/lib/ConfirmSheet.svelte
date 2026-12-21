@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import CheckboxMark from "./CheckboxMark.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
@@ -362,7 +363,7 @@
 {#if request && shown}
   <!-- Run without asking: out of sight unless it takes a while, so a quick stage never flashes. -->
   <div class={["dim", { quiet: confirm.quiet && running }]}>
-    <div class="sheet" use:modal role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-busy={running}>
+    <div class="sheet" {@attach fromAction(modal)} role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-busy={running}>
       <div class={["top", { editor: !!request.filterPreview }]}>
         <span
           class="tile"
@@ -468,7 +469,7 @@
                     aria-label={field.label}
                     spellcheck="false"
                     autocomplete="off"
-                    use:focusIf={text.focus}
+                    {@attach fromAction(focusIf, () => text.focus)}
                     oninput={(e) => confirm.edit(text.edit(e.currentTarget.value))}
                   />
                 {/if}

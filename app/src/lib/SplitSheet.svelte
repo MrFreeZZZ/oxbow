@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { diffScroll } from "./diffScroll";
@@ -137,7 +138,7 @@
 {/snippet}
 
 <div class="dim">
-  <div class="sheet" use:modal role="dialog" aria-modal="true" aria-labelledby={titleId}>
+  <div class="sheet" {@attach fromAction(modal)} role="dialog" aria-modal="true" aria-labelledby={titleId}>
     <div class="top">
       <span class="tile"><LucideIcon name="split" size={22} /></span>
       <div class="words">
@@ -169,7 +170,7 @@
             {/snippet}
           </FileListPane>
         </div>
-        <div class="diff" use:diffScroll={color}>
+        <div class="diff" {@attach fromAction(diffScroll, () => color)}>
           {#if current}
             {#if byLine(current)}
               <DiffView diffs={[current]} {color} whole={false} onToggleWhole={() => {}} {picker} {hunkBar} openable={false} history={false} tools={false} solid />

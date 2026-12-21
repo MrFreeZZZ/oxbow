@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   // Clone Repository: a URL checked as it is typed, the folder it goes to, submodules and shallow
   // switches, the exact command, then git's three phases as it runs.
@@ -292,7 +293,7 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="dim">
-  <div class="sheet" use:modal role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={phase === "running"}>
+  <div class="sheet" {@attach fromAction(modal)} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={phase === "running"}>
     <div class="head">
       <span class="title" id={titleId}>Clone Repository</span>
       <span class="sub">Any Git URL works: SSH or HTTPS, GitHub, GitLab, Bitbucket or your own server.</span>

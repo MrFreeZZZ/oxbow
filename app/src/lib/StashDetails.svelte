@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick, untrack, type Snippet } from "svelte";
   import { stopped } from "./api";
   import { diffScroll } from "./diffScroll";
@@ -307,7 +308,7 @@
   {/if}
   <DiffTools {whole} onToggleWhole={() => (whole = !whole)} />
 </div>
-<div class="scroll diff-paint-contained" role="region" aria-label="Stash diff" tabindex="-1" bind:this={scroller} use:diffScroll={row.color} style:--lane={lane(row.color)}>
+<div class="scroll diff-paint-contained" role="region" aria-label="Stash diff" tabindex="-1" bind:this={scroller} {@attach fromAction(diffScroll, () => row.color)} style:--lane={lane(row.color)}>
   {#if error || row.error}
     <p role="alert">{error ?? row.error}
       {#if error}<button class="button mini" onclick={retryDiff}>Retry</button>{/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import Spinner from "./Spinner.svelte";
   import { onDestroy, tick } from "svelte";
   import { api } from "./api";
@@ -466,7 +467,7 @@
 
 {#if session}
   <button class="catcher" aria-label="Dismiss theme picker" tabindex="-1" onmousedown={e => e.preventDefault()} onclick={closePicker}></button>
-  <div bind:this={dialog} class={["picker", { asking, package: details }]} inert={asking} use:modal role="dialog" tabindex="-1" aria-modal="true"
+  <div bind:this={dialog} class={["picker", { asking, package: details }]} inert={asking} {@attach fromAction(modal)} role="dialog" tabindex="-1" aria-modal="true"
     aria-label={title} onkeydowncapture={keyboard}
     onmousedown={event => { if (event.target !== input) event.preventDefault(); }}>
     <div class="top">

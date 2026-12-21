@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onMount } from "svelte";
   import Icon from "./LucideIcon.svelte";
   import { splitPath } from "./format";
@@ -61,7 +62,7 @@
   }));
 </script>
 
-<dialog aria-modal="true" bind:this={dialog} use:modal oncancel={close} aria-labelledby={id}>
+<dialog aria-modal="true" bind:this={dialog} {@attach fromAction(modal)} oncancel={close} aria-labelledby={id}>
   <header>
     <div class="tile"><Icon name="git-merge" size={22} /></div>
     <div class="heading">

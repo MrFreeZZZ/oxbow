@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick, untrack } from "svelte";
   import FileLineCounts from "./FileLineCounts.svelte";
   import LucideIcon from "./LucideIcon.svelte";
@@ -308,7 +309,7 @@
     {const time = $derived(relativeTime(s.time))}
     <div data-stash={key} class={{ "expanded-capsule": open, active: open && picked === key }}
       style:--cap-lane={lane(item.color)} style:--stash-selection={tint(item.color, "head")}
-      data-sha={s.id} use:observe>
+      data-sha={s.id} {@attach fromAction(observe)}>
       <div class={["card-wrap", { open, picked: picked === key }]}>
         <button class="card" role="treeitem" data-id={key} aria-expanded={open} aria-selected={picked === key} aria-controls={open ? filesId : undefined}
           aria-current={target?.id === key && target.path === null ? "true" : undefined}

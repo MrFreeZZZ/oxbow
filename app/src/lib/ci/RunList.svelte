@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { availableActions, stageActions } from "./actions";
   import { onMount, tick } from "svelte";
   import type { CiState } from "./state.svelte";
@@ -85,7 +86,7 @@
       {const selected = $derived(run.key.id === ci.selected?.key.id)}
       {const duration = $derived(ciDuration(run, now))}
       {const groups = $derived(lab ? stages(ci.stagesFor(run)?.jobs ?? []) : [])}
-      <div class={["run", { picked: !compact && selected }]} use:watch={run}>
+      <div class={["run", { picked: !compact && selected }]} {@attach fromAction(watch, () => run)}>
         <button class="run-hit" aria-label={run.title + " · " + statusPresentation(run.status).ariaLabel} aria-current={selected ? "true" : "false"}
           data-tooltip={run.title + " · " + duration} onclick={() => ci.selectRun(run.key)} onkeydown={e => navigate(e,i)}></button>
         <span class="summary">

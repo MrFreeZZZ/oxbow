@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import Spinner from "./Spinner.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   // Sign in to GitHub: in the browser with a one-time code (GitHub's device flow, as
@@ -138,7 +139,7 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="dim">
-  <div class="sheet" use:modal role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={phase !== "ask"}>
+  <div class="sheet" {@attach fromAction(modal)} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={phase !== "ask"}>
     <div class="head">
       <span class="mark" aria-hidden="true">
         <LucideIcon name="github" size={22} />

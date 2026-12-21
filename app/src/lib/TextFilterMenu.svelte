@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { placeDiffOverlay } from "./diffScroll";
   import { prefs } from "./prefs.svelte";
   import { useRepoScope } from "./repoScope";
@@ -69,7 +70,7 @@
 {#if anchor}
   <!-- Leave the conditional block in the header when its fixed overlay moves out. -->
   <div style:display="contents">
-    <div style:display="contents" use:placeDiffOverlay={true}>
+    <div style:display="contents" {@attach fromAction(placeDiffOverlay, () => true)}>
       <Menu {anchor} anchored belowAnchor alignRight label="Text filters" entries={entries()}
         onClose={() => { anchor?.focus({ preventScroll: true }); anchor = undefined; }} />
     </div>

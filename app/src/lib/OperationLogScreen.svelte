@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import CheckboxMark from "./CheckboxMark.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { onDestroy, tick, untrack, type ComponentProps } from "svelte";
@@ -404,7 +405,7 @@
     {/if}
     {#if options}
       <div class="catcher" role="presentation" onclick={closeOptions}></div>
-      <div class="options" role="dialog" aria-modal="true" aria-label="View Options" tabindex="-1" bind:this={dialog} use:modal use:popoverEscape={closeOptions}
+      <div class="options" role="dialog" aria-modal="true" aria-label="View Options" tabindex="-1" bind:this={dialog} {@attach fromAction(modal)} {@attach fromAction(popoverEscape, () => closeOptions)}
         style:--below-tools={toolsHeight + foldHeight + "px"}>
         <strong>Row density</strong>
         <div class="segmented" role="radiogroup" aria-label="Row density">

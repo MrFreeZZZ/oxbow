@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { popoverEscape } from "./popoverEscape";
   // "How to Read the Graph": what each mark of the graph means, each with an example from the
@@ -85,7 +86,7 @@
   {#if open}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="catcher" onclick={() => (open = false)}></div>
-    <div class="pop" role="dialog" use:popoverEscape={() => (open = false)} aria-label="How to read the graph">
+    <div class="pop" role="dialog" {@attach fromAction(popoverEscape, () => () => (open = false))} aria-label="How to read the graph">
       <span class="title">How to Read the Graph</span>
       <span class="lead">Examples come from this repository: click one to find it in the graph.</span>
       <ul>

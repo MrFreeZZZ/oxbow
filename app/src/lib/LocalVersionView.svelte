@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { diffScroll } from "./diffScroll";
@@ -105,7 +106,7 @@
 {#if error}
   <p class="note error" role="alert">{error}</p>
 {:else if v.kept}
-  <div class="scroll" use:diffScroll={color}>
+  <div class="scroll" {@attach fromAction(diffScroll, () => color)}>
     <DiffView
       {ignoring}
       {diffs}

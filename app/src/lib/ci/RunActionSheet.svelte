@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onMount, untrack } from "svelte";
   import { modal } from "../modal";
   import { isImeEscape } from "../shortcuts";
@@ -94,7 +95,7 @@
 
 <svelte:window onkeydowncapture={escape}/>
 <div class="dim">
-  <div class="sheet" bind:this={panel} use:modal role="dialog" aria-modal="true" aria-label={title}>
+  <div class="sheet" bind:this={panel} {@attach fromAction(modal)} role="dialog" aria-modal="true" aria-label={title}>
     <h2 class="flex">
       <Icon name={op==="cancelRun"?"circle-stop":op==="approve"?"lock-open":op==="new"||variables?"square-play":"rotate-cw"} size={22}/>
       {title}{run && !variables && op!=="approve" ? " #"+run.number : ""}

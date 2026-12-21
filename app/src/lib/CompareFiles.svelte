@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick, untrack, type Snippet } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { openMenuWithKey } from "./changesMenu";
@@ -80,7 +81,7 @@
   </FileListRow>
 {/snippet}
 
-<div bind:this={root} use:registerHistoryFiles={view} style:--file-deletion-width={fileDeletionWidth(files)}>
+<div bind:this={root} {@attach fromAction(registerHistoryFiles, () => view)} style:--file-deletion-width={fileDeletionWidth(files)}>
   <FileList variant="compare" sharedMode externalTrigger bind:trigger total={source.length} {source} noMatches={!files.length}
     partial={counted ? undefined : "Binary counts may be incomplete."} filter={query} {onFilter} onFilterCleared={revealSelection} {color}>
     {#if !files.length}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick, untrack, type Snippet } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { stopped } from "./api";
@@ -387,8 +388,8 @@
 
 <div class={["body", { listOnly: layout === "list", diffOnly: layout === "diff" }]}
   data-comparison-files={working ? undefined : ""} style:--cap-lane={lane(colorOf(targetLabel))}
-  use:tabStepper={{ step: fileTabs(visible.map(f => f.path), path, stepTo), canStep: !working && visible.length > 0 && scope.isActive(), available: scope.fileSteppers }}>
-  <div class="list" role="navigation" aria-label="Comparison" use:attach>
+  {@attach fromAction(tabStepper, () => ({ step: fileTabs(visible.map(f => f.path), path, stepTo), canStep: !working && visible.length > 0 && scope.isActive(), available: scope.fileSteppers }))}>
+  <div class="list" role="navigation" aria-label="Comparison" {@attach fromAction(attach, () => true)}>
     {#if hasSearch}
       <div class="find">
         <label class="search-control">
@@ -409,7 +410,7 @@
       </div>
     {/if}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <div role="group" bind:this={rows} bind:offsetHeight={listHeight} use:registerHistoryFiles={view} onkeydown={e => moveHistoryFileFocus(e, view)}>
+    <div role="group" bind:this={rows} bind:offsetHeight={listHeight} {@attach fromAction(registerHistoryFiles, () => view)} onkeydown={e => moveHistoryFileFocus(e, view)}>
       <div class={["cap", { "expanded-capsule": expanded.has("") && hasSummaryList, active: !id }]}>
         <div class="card">
           <button class="label" data-compare-row="" data-file-focus={historyFileKey("", "")} aria-current={!id && !path ? "true" : undefined}
@@ -435,16 +436,17 @@
         </button>
         {#if !folded.has(group.side)}
           {#each batches(group.rows) as batch (batch.map(c => c.id).join())}
-            <div use:observe={batch}>
+            <div {@attach fromAction(observe, () => batch)}>
               {#each batch as c (c.id)}{@render commit(c, colorOf(name))}{/each}
             </div>
           {/each}
           {#if group.loaded < group.total}<div class="explain">Showing the latest {group.loaded} of {group.total} commits.</div>{/if}
         {/if}
       {/each}
-      {#if comparison.mergeBase}
-        {#key comparison.mergeBase.id}
-          <div class="ancestor" use:observe={[comparison.mergeBase]}>{@render commit(comparison.mergeBase, colorOf(comparison.mergeBase.id), true)}</div>
+      {const ancestor = $derived(comparison.mergeBase)}
+      {#if ancestor}
+        {#key ancestor.id}
+          <div class="ancestor" {@attach fromAction(observe, () => [ancestor])}>{@render commit(ancestor, colorOf(ancestor.id), true)}</div>
         {/key}
       {/if}
     </div>

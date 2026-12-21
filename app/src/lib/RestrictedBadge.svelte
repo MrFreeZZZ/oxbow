@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { popoverEscape } from "./popoverEscape";
   // The title bar of a repository open Restricted: a capsule that says so, and under it what
@@ -30,7 +31,7 @@
   {#if open}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="catcher" onclick={() => (open = false)}></div>
-    <div class="pop" role="dialog" use:popoverEscape={() => (open = false)} aria-label="Restricted" bind:this={box}>
+    <div class="pop" role="dialog" {@attach fromAction(popoverEscape, () => () => (open = false))} aria-label="Restricted" bind:this={box}>
       <span class="title">Restricted</span>
       <span class="body">Oxbow runs Git here with this repository’s programs off. Your own Git settings still apply.</span>
       <ul>

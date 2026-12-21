@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import FileList from "./FileList.svelte";
@@ -1713,7 +1714,7 @@
           <FoldAll onFold={foldAllSections} disabled={totalLoadedSectionDiffs === 0} />
           <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
         </div>
-        <div class="all-diffs diff-paint-contained" tabindex="-1" bind:this={allDiffsScroller} use:amendViewport={!!amending} use:diffScroll={color}>
+        <div class="all-diffs diff-paint-contained" tabindex="-1" bind:this={allDiffsScroller} {@attach fromAction(amendViewport, () => !!amending)} {@attach fromAction(diffScroll, () => color)}>
           {#if error}<p class="empty" role="alert">{error}</p>{/if}
           {#if amending}
             <div class="wide-amend">
@@ -1874,8 +1875,8 @@
 
   {#snippet filesPane(view: HistoryFilesViewport, title: HistoryFileTitle)}
     <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
-    <div class={["files history-file-list", { dragging: !!dragging }]} use:registerHistoryFiles={view} bind:this={filesBox} aria-label="Working copy"
-      data-steps use:tabStepper={{ step: stepper, canStep: canStepFiles, available: scope.fileSteppers }} style:--file-deletion-width={deletionWidth}
+    <div class={["files history-file-list", { dragging: !!dragging }]} {@attach fromAction(registerHistoryFiles, () => view)} bind:this={filesBox} aria-label="Working copy"
+      data-steps {@attach fromAction(tabStepper, () => ({ step: stepper, canStep: canStepFiles, available: scope.fileSteppers }))} style:--file-deletion-width={deletionWidth}
       style:--selection-fill={tint(color, "head")} onkeydown={(event) => moveHistoryFileFocus(event, view)}
       style:--changes-row-cursor={dragging ? "grabbing" : null}>
       <FileList variant="worktree" total={fileFilterCount(filterSource)} source={filterSource}

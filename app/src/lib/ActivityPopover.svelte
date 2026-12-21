@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { popoverEscape } from "./popoverEscape";
@@ -78,7 +79,7 @@
 {#if activity.open}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="catcher" onclick={() => (activity.open = false)}></div>
-  <div class="pop" role="dialog" use:popoverEscape={() => (activity.open = false)} aria-label="Activity">
+  <div class="pop" role="dialog" {@attach fromAction(popoverEscape, () => () => (activity.open = false))} aria-label="Activity">
     <div class="head">
       <span class="h">Activity</span>
       <span class="every">{auto ? `Auto-fetch every ${every} min` : "Auto-fetch is off"}</span>

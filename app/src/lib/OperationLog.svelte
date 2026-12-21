@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import OperationList from "./OperationList.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import DeepRecoveryView from "./DeepRecoveryView.svelte";
@@ -354,7 +355,7 @@
   {#if oplog.open}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="catcher" onclick={() => (oplog.open = false)}></div>
-    <div class="pop" role="dialog" use:popoverEscape={escape} aria-label="Operation Log">
+    <div class="pop" role="dialog" {@attach fromAction(popoverEscape, () => escape)} aria-label="Operation Log">
       {@render body()}
     </div>
   {/if}

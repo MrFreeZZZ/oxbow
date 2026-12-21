@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { tick, untrack, type Snippet } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
@@ -225,7 +226,7 @@
       </div>
     {/snippet}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegates navigation from row buttons) -->
-    <div class="list" bind:this={list} use:viewport.attach use:registerHistoryFiles={viewport.view}
+    <div class="list" bind:this={list} {@attach fromAction(viewport.attach, () => true)} {@attach fromAction(registerHistoryFiles, () => viewport.view)}
       role="group" aria-label="Matches in {shortId(rev)}" aria-busy={busy}
       onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
       {#if tree}
