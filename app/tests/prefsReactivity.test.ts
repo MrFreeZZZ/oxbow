@@ -531,7 +531,7 @@ const { problemOf: realProblemOf, knownSetting } = Function(
   TAB_TAG_STYLE_KEY,
   TAB_TAG_ASSIGNMENT_KEY,
   () => null,
-  () => null,
+  Function(ts.transpile(source.slice(source.indexOf("function patternsProblem"), source.indexOf("function shortcutsProblem"))) + "return patternsProblem;")(),
   () => null,
   tabTagSettingProblem,
   () => null,
@@ -1215,3 +1215,44 @@ test("a package change retires an open preview of the old revision, even if the 
   assert.equal(store.active.theme.palette.bg, "#BBAACC");
   assert.equal(installedKeys.at(-1), renderKey(revised));
 });
+
+{
+  const key = "oxbow.secrets.patterns";
+  const patterns = [{ kind: "text", pattern: "(?i)acme" }];
+  for (const row of [["text", "abc"], { kind: { text: null }, pattern: "abc" }]) {
+    assert.ok(realProblemOf(key, [row]));
+    const invalid = check(JSON.stringify({ [key]: [row] }), knownSetting, realProblemOf);
+    assert.equal(invalid.problems[0].level, "error");
+  }
+  assert.equal(realProblemOf(key, patterns), null);
+  const first: AllSettings = { revision: ++revision, values: { [key]: patterns }, problem: null, secretRulesRevision: 7 };
+  emit("settings-replaced", first);
+  const original = prefs.patternSnapshot();
+  assert.deepEqual(original, { revision: 7, patterns });
+  assert.deepEqual(otherWindow.patternSnapshot(), original);
+  const diffSettings = Function("prefs", ts.transpile(source.slice(source.indexOf("export function diffSettings"),
+    source.indexOf("export function wholeByDefault")).replace("export ", "")) + "return diffSettings;")(otherWindow);
+  const working: number[] = [];
+  let history = 0;
+  const stop = runtime.effect_root(() => {
+    runtime.user_effect(() => { diffSettings(); history++; });
+    runtime.user_effect(() => { diffSettings(); working.push(otherWindow.secretRulesRevision); });
+  });
+  runtime.flush();
+  for (const [index, values] of [
+    { ...first.values, "oxbow.commit.checkSecrets": false },
+    first.values,
+    {},
+  ].entries()) {
+    emit("settings-replaced", { ...first, revision: ++revision, values, secretRulesRevision: 8 + index });
+    runtime.flush();
+  }
+  emit("settings-replaced", first);
+  runtime.flush();
+  stop();
+  assert.deepEqual(working, [7, 8, 9, 10]);
+  assert.equal(history, 1);
+  assert.deepEqual(prefs.patternSnapshot(), { revision: 10, patterns: [] });
+  assert.equal(otherWindow.secretRulesRevision, 10);
+  assert.deepEqual(original, { revision: 7, patterns });
+}

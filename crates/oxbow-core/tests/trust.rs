@@ -59,7 +59,7 @@ fn a_restricted_repository_runs_none_of_its_own_programs() {
         amend: false,
         empty: false,
         no_verify: false,
-        allow_secrets: true,
+        secret_approval: None,
         skip_checks: false,
         sign_off: false,
         changelist: None,

@@ -90,9 +90,9 @@ pub enum Action {
         /// Skip the pre-commit and commit-msg hooks this one time.
         #[serde(default)]
         no_verify: bool,
-        /// Commit even though the secrets check finds something, this one time.
-        #[serde(default)]
-        allow_secrets: bool,
+        /// One attempt against the exact snapshot reviewed by the user.
+        #[serde(default, skip_serializing)]
+        secret_approval: Option<String>,
         /// Commit without running the checks before commit, this one time.
         #[serde(default)]
         skip_checks: bool,
@@ -242,6 +242,8 @@ pub enum Action {
     /// resolved. `message` replaces the one git prepared.
     Continue {
         message: Option<String>,
+        #[serde(default, skip_serializing)]
+        secret_approval: Option<String>,
     },
     /// Give up the operation in progress: everything goes back to how it was before it.
     Abort,
@@ -488,9 +490,9 @@ pub enum Action {
     /// Fold the staged changes into `commit`, an older commit of the checked-out branch.
     AddToCommit {
         commit: String,
-        /// Add them even though the secrets check finds something, this one time.
-        #[serde(default)]
-        allow_secrets: bool,
+        /// One attempt against the exact snapshot reviewed by the user.
+        #[serde(default, skip_serializing)]
+        secret_approval: Option<String>,
         /// Add them without running the checks before commit, this one time.
         #[serde(default)]
         skip_checks: bool,

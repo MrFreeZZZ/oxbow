@@ -1,6 +1,6 @@
 <script lang="ts" generics="Row extends HistoryFileRow">
   import type { Snippet } from "svelte";
-  import { historyFileHeight, historyFileStep, historyFileCoordinate, historyFileOffsets, historyFileIndex, historyFilePosition, historyListTop, type HistoryFilePosition, type HistoryFileRow, type HistoryFilesViewport } from "./historyFiles";
+  import { fileRenderKey, historyFileHeight, historyFileStep, historyFileCoordinate, historyFileOffsets, historyFileIndex, historyFilePosition, historyListTop, type HistoryFilePosition, type HistoryFileRow, type HistoryFilesViewport } from "./historyFiles";
 
   let { rows, view, row, heightOf }: {
     rows: readonly Row[];
@@ -55,7 +55,7 @@
 </script>
 
 <div class="history-file-rows" bind:this={block} style:height={`${historyFileHeight(rows.length, step, offsets)}px`} onfocusin={focusIn} onfocusout={focusOut}>
-  {#each visible as { value, index } (value.key)}
+  {#each visible as { value, index } (fileRenderKey(value.key, index))}
     <div class="row" data-history-file-key={value.key} data-history-file-index={index} data-last-history-file={index === rows.length - 1 ? "" : undefined}
       style:top={`${offset(index)}px`} style:height={`${historyFileHeight(index + 1, step, offsets) - offset(index)}px`}>
       {@render row(value)}

@@ -28,7 +28,7 @@
   import { updates } from "./lib/updates.svelte";
   import DetachedBanner from "./lib/DetachedBanner.svelte";
   import OperationBanner from "./lib/OperationBanner.svelte";
-  import { abortRequest, continueRequest, describe, skipRequest } from "./lib/merge";
+  import { abortRequest, clearContinuationDraft, describe, resumeOperation, skipRequest } from "./lib/merge";
   import { applyPatchesRequest as applyPatchesRequestInRepo, choosePatchFiles, savePatchesRequest as savePatchesRequestInRepo, type PatchTarget } from "./lib/patches";
   import { stashRequest, restoreRequest as restoreStashRequest } from "./lib/stash";
   import { openInFileManagerLabel } from "./lib/openFile";
@@ -399,6 +399,7 @@
     // Finished or aborted: the decisions made in it go too, the draft on disk with them. Not
     // while git's state couldn't be read: the operation may still be there.
     if (!history || history.problems.some((p) => p.part === "operation")) return;
+    if (operation?.kind !== "merge" && operation?.kind !== "squash") clearContinuationDraft(scope);
     if (operation) {
       draftGone = null;
       return;
@@ -2283,7 +2284,7 @@
     else if (fix === "newBranch") newBranch();
     else if (fix === "finishBisect" && history?.bisect && branchCtx) run(bisectResetRequest(branchCtx, history.bisect));
     else if (fix === "resolve" && op) resolving = true;
-    else if (fix === "continue" && op && branchCtx) run(continueRequest(branchCtx, op));
+    else if (fix === "continue" && op && branchCtx) run(resumeOperation(scope, branchCtx, op));
     else if (fix === "abort" && op && branchCtx) run(abortRequest(branchCtx, op));
     else if (fix === "retry") void retryRead("tracking");
   }
@@ -3291,7 +3292,7 @@
           onResolve={() => (resolving = true)}
           onAbort={() => run(abortRequest(branchCtx!, op))}
           onSkip={() => run(skipRequest(branchCtx!, op))}
-          onContinue={() => run(continueRequest(branchCtx!, op))}
+          onContinue={() => run(resumeOperation(scope, branchCtx!, op))}
         />
       {:else if !history.bisect && !history.head.branch && history.head.commit && branchCtx}
         <DetachedBanner {history} back={backTo} onBack={() => backTo && run(switchRequest(branchCtx!, backTo))} onKeep={newBranch} />

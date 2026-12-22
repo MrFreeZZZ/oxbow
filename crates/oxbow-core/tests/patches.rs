@@ -155,7 +155,11 @@ fn patches_that_conflict_stop_and_are_resolved_and_continued() {
         stages: repo.conflict_file("a.txt").unwrap().stages,
     })
     .unwrap();
-    repo.perform(&Action::Continue { message: None }).unwrap();
+    repo.perform(&Action::Continue {
+        secret_approval: None,
+        message: None,
+    })
+    .unwrap();
     assert!(repo.operation().unwrap().is_none());
     assert_eq!(read(&fx, "a.txt"), "one\nTWO on feature\nthree\n");
     assert_eq!(fx.git(&["log", "-1", "--format=%s %an"]), "Shout two Alexander");

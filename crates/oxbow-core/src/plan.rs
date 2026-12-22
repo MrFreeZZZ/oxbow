@@ -106,7 +106,7 @@ pub(crate) fn is_backup_branch(name: &str) -> bool {
     !source.is_empty() && matches!(reason, "reset" | "stack" | "delete" | "rebase")
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct BackupBranch {
     pub name: String,
     pub source: Option<String>,
@@ -791,7 +791,7 @@ impl Repo {
                 method,
                 message,
             } => self.plan_merge(branch, *method, message.as_deref())?,
-            Action::Continue { message } => self.plan_continue(message.as_deref())?,
+            Action::Continue { message, .. } => self.plan_continue(message.as_deref())?,
             Action::Abort => self.plan_abort()?,
             Action::Skip => self.plan_skip()?,
             Action::Resolve { path, .. } => vec![GitCommand::new(["add", "--", &literal(path)]).comment(format!(

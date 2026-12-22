@@ -241,13 +241,22 @@ fn a_pop_that_conflicts_is_resolved_and_finished() {
         stages: repo.conflict_file("a.txt").unwrap().stages,
     })
     .unwrap();
-    let finish = repo.plan(&Action::Continue { message: None }).unwrap();
+    let finish = repo
+        .plan(&Action::Continue {
+            secret_approval: None,
+            message: None,
+        })
+        .unwrap();
     let shown: Vec<String> = finish.commands.iter().map(|c| c.display()).collect();
     assert_eq!(
         shown,
         ["git reset --quiet -- a.txt", "git stash drop --quiet stash@{0}"]
     );
-    repo.perform(&Action::Continue { message: None }).unwrap();
+    repo.perform(&Action::Continue {
+        secret_approval: None,
+        message: None,
+    })
+    .unwrap();
 
     assert!(repo.operation().unwrap().is_none());
     assert!(repo.stashes().unwrap().is_empty());

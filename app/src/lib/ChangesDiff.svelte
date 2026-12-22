@@ -171,6 +171,24 @@
     const visible = new Set(sideFiles.map((file) => file.path));
     return diffs.filter((diff) => visible.has(diff.file.path)).map(scopedDiff);
   });
+  // When only secret highlights change, reattach picked lines to the same hunk
+  // in this section. Never transfer a pick to a file whose bytes changed.
+  let picked: { hunk: Hunk; path: string; target: Shown } | null = null;
+  $effect(() => {
+    if (!sel?.hunk.check) { picked = null; return; }
+    if (!diffsOf) return;
+    const hunk = sel.hunk;
+    const owner = scopedDiffs.find(diff => diff.hunks.includes(hunk));
+    if (owner) {
+      picked = { hunk, path: owner.file.path, target: diffsOf };
+      return;
+    }
+    if (picked?.hunk !== hunk || !sameShown(picked.target, diffsOf)) return;
+    const file = scopedDiffs.find(diff => diff.file.path === picked?.path);
+    const next = file?.hunks.find(candidate => candidate.header === hunk.header && candidate.check === hunk.check);
+    if (next) sel = { ...sel, hunk: next };
+    else if (file || !pending) sel = null;
+  });
   const changedLines = (hunk: Hunk) => hunk.lines.flatMap((line, index) => line.kind === "context" ? [] : [index]);
 
   function hunkFeedback(path: string, hunk: Hunk, side: Side) {

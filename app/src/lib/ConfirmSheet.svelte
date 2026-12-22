@@ -118,6 +118,9 @@
   const recovery = $derived(failed ? confirm.recovery : null);
   const consoleTarget = $derived(failed ? confirm.failure?.console : undefined);
   const recoveryAction = $derived(recovery?.button ?? recovery?.act);
+  // A bypass can be the alternative, the only recovery, or the final confirmation.
+  const primaryException = $derived(failed ? recovery?.button?.exception : request?.exception);
+  const exception = $derived(primaryException || recovery?.alt?.exception);
   // What the sheet says: the request, or after a failure the way out of it.
   const shown = $derived.by(() => {
     if (!request) return null;
@@ -302,7 +305,8 @@
       ))
     ) {
       event.preventDefault();
-      confirm.go();
+      if (request?.focusCancel) confirm.cancel();
+      else confirm.go();
     }
   }
 
@@ -319,22 +323,30 @@
   $effect(() => {
     // A closed sheet forgets, so the same sheet opened again gets the focus again.
     if (!request) focusedFor = null;
-    const key = request && (confirm.phase === "ask" || recoveryAction || consoleTarget)
-      ? `${confirm.phase}:${request.title}:${consoleTarget?.id ?? ""}`
+    const key = request && (confirm.phase === "ask" || recoveryAction || consoleTarget || recovery?.secrets)
+      ? `${confirm.phase}:${request.title}:${consoleTarget?.id ?? ""}:${recovery?.secrets ? "secrets" : ""}`
       : null;
-    if (!scope.isActive()) { focusedFor = null; return; }
-    if (!key || key === focusedFor) return;
+    if (!scope.isActive() || !key) { focusedFor = null; return; }
+    if (key === focusedFor) return;
     // A disabled primary button can't take focus. Wait for the plan if there's no text field.
     if (confirm.planning && !request?.fields?.some((field) => field.text)) return;
+    // A background WebView may defer animation frames. Focus the safe button
+    // as soon as it is mounted, before Return can reach the form underneath.
+    if (exception) {
+      if (!cancelButton) return;
+      focusedFor = key;
+      cancelButton.focus({ preventScroll: true });
+      return;
+    }
     focusedFor = key;
     requestAnimationFrame(() => {
-      if (!scope.isActive()) return;
+      if (!scope.isActive() || key !== focusedFor) return;
       // The first text box, when a sheet has several.
       const textBox = fieldsBox?.querySelector<HTMLInputElement | HTMLTextAreaElement>(".text");
       if (confirm.phase === "ask" && textBox) {
         textBox.focus();
         textBox.select();
-      } else if (request?.focusCancel && cancelButton) cancelButton.focus();
+      } else if ((recovery?.secrets || recovery?.button?.checkOnly || request?.focusCancel) && cancelButton) cancelButton.focus({ preventScroll: true });
       else (goButton ?? consoleButton)?.focus();
     });
   });
@@ -386,7 +398,9 @@
       </div>
 
       {#if recovery?.secrets?.length}
-        <div class="secrets" aria-label="Possible secrets">
+        <!-- Keyboard users need to scroll the entire report without moving to an action. -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="secrets" tabindex="0" role="region" aria-label="Possible secrets">
           {#each recovery.secrets as found, i (i)}
             <div class="secret">
               <div class="secret-head">
@@ -725,7 +739,17 @@
           <button class="button" onclick={() => confirm.stop()} data-tooltip={withKeys("Stop", "Escape")}>Stop</button>
         </div>
       {:else}
-        <div class="foot">
+        {#snippet actionButton()}
+          {#if !failed}
+            <button class={["button primary", { danger: request.danger, exception: primaryException }]} bind:this={goButton} disabled={!confirm.canGo} data-tooltip={request.invalid ?? (request.focusCancel ? request.button : withKeys(request.button, multiline ? "Mod+Enter" : "Enter"))} onclick={() => confirm.go()}>{request.button}</button>
+          {:else if recovery?.button}
+            <button class={["button primary", { danger: recovery.button.danger, exception: primaryException }]} bind:this={goButton} disabled={!!recovery.button.blocked} data-tooltip={recovery.button.blocked} onclick={() => confirm.recover()}>{recovery.button.label}</button>
+          {:else if recovery?.act}
+            <button class="button primary" bind:this={goButton} onclick={() => confirm.act()}>{recovery.act.label}</button>
+          {/if}
+        {/snippet}
+        <div class={["foot", { "exception-actions": !!recovery?.secrets || exception }]}>
+          {#if primaryException}{@render actionButton()}{/if}
           {#if !failed && request.back}
             {const back = $derived(request.back)}
             <button
@@ -737,7 +761,7 @@
             >
           {/if}
           {#if recovery?.alt}
-            <button class={["alt", { danger: recovery.alt.danger }]} onclick={() => confirm.alternative()}>{recovery.alt.label}</button>
+            <button class={[recovery.alt.exception ? "button primary exception" : "alt", { danger: recovery.alt.danger }]} onclick={() => confirm.alternative()}>{confirm.alternativeLabel}</button>
           {:else if !failed && request.alt}
             {const alt = $derived(request.alt)}
             <button class="alt" onclick={() => confirm.change(alt.request())}>{alt.label}</button>
@@ -748,19 +772,14 @@
             <span class="note">{failed ? (recovery?.note ?? "Nothing else was run.") : ""}</span>
           {/if}
           {#if failed}
-            <button class="button" onclick={() => confirm.cancel()} data-tooltip={withKeys(recovery?.close ?? "Close", "Escape")}>{recovery?.close ?? "Close"}</button>
+            <button class="button" bind:this={cancelButton} onclick={() => confirm.cancel()} data-tooltip={withKeys(recovery?.close ?? "Close", "Escape")}>{recovery?.close ?? "Close"}</button>
             {#if consoleTarget}
               <button class={["button", { primary: !recoveryAction }]} bind:this={consoleButton} onclick={() => confirm.openConsole()}>Open in Console</button>
             {/if}
-            {#if recovery?.button}
-              <button class={["button primary", { danger: recovery.button.danger }]} bind:this={goButton} onclick={() => confirm.recover()}>{recovery.button.label}</button>
-            {:else if recovery?.act}
-              <button class="button primary" bind:this={goButton} onclick={() => confirm.act()}>{recovery.act.label}</button>
-            {/if}
           {:else}
             <button class="button" bind:this={cancelButton} onclick={() => confirm.cancel()} data-tooltip={withKeys("Cancel", "Escape")}>Cancel</button>
-            <button class={["button primary", { danger: request.danger }]} bind:this={goButton} disabled={!confirm.canGo} data-tooltip={request.invalid ?? withKeys(request.button, multiline ? "Mod+Enter" : "Enter")} onclick={() => confirm.go()}>{request.button}</button>
           {/if}
+          {#if !primaryException}{@render actionButton()}{/if}
         </div>
       {/if}
     </div>
@@ -785,6 +804,9 @@
         <LucideIcon name={toastIcons[toast.tone]} size={16} />
       </span>
       <span class="words">{toast.text}</span>
+      {#if toast.action}
+        <button class="undo" onclick={() => { const action = toast.action; confirm.dismiss(); action?.run(); }}>{toast.action.label}</button>
+      {/if}
       {#if confirm.toastUndo}<button class="undo" onclick={() => confirm.undo()}>Undo</button>{/if}
       <button class="close" data-tooltip="Close" aria-label="Close" onclick={() => confirm.dismiss()}>
         <LucideIcon name="x" size={11} />
@@ -1317,7 +1339,33 @@
     margin-left: 58px;
     border-radius: var(--radius-l);
     background: var(--field);
-    overflow: hidden;
+    overflow-y: auto;
+    max-height: clamp(128px, 38dvh, 350px);
+    min-height: 84px;
+  }
+  .exception-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .exception-actions .note:empty {
+    display: none;
+  }
+  .exception-actions .note {
+    flex-basis: 100%;
+    order: -1;
+  }
+  .exception-actions .exception,
+  .exception-actions .alt {
+    margin-right: auto;
+  }
+  @media (max-width: 560px) {
+    .sheet:has(.secrets) {
+      padding: 16px;
+    }
+    .sheet:has(.secrets) .term,
+    .sheet .secrets {
+      margin-left: 0;
+    }
   }
   .secret {
     display: flex;
@@ -1330,15 +1378,16 @@
   }
   .secret-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
     min-width: 0;
   }
   .where-line {
     font-size: var(--text-small);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    min-width: 100px;
+    flex: 1;
+    overflow-wrap: anywhere;
   }
   .line-no {
     color: var(--text2);

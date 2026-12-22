@@ -1,11 +1,12 @@
+import { secretRecovery } from "./secretRecovery.ts";
 // The actions of the working copy: whole files and hunks, single lines of a hunk, ignoring a
 // file, stashing a few files, and the way out when a commit hook or the secrets check says no.
 
 import type { Part, Recovery, Request } from "./confirm.svelte";
-import { checkRecovery } from "./commitChecks";
-import { quoted } from "./stashLines";
-import { splitPath } from "./format";
-import type { Action, Failure, FileChange, Hunk, SecretFinding } from "./types";
+import { checkRecovery, commitAlternative, commitVerb } from "./commitChecks.ts";
+import { quoted } from "./stashLines.ts";
+import { splitPath } from "./format.ts";
+import type { Action, Failure, FileChange, Hunk } from "./types";
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -239,7 +240,11 @@ export function linesRequest(kind: LinesKind, path: string, hunk: Hunk, lines: n
 /** The way out when a pre-commit or commit-msg hook, the secrets check or a check before commit
  *  stopped a commit. */
 export function commitRecovery(failure: Failure, action: Action & { kind: "commit" }, summary: string, branch: string): Recovery | null {
-  if (failure.kind === "secrets") return secretsRecovery(failure.secrets ?? [], action, summary, branch);
+  if (failure.kind === "secrets") return secretRecovery(failure, action, {
+    body: [action.amend ? "Amends the last commit with " : "Commits ", { quote: summary }, ` on ${branch}.`],
+    status: `Committing to ${branch}…`, done: `Committed to ${branch}.`,
+    recover: (again) => commitRecovery(again, action, summary, branch),
+  });
   if (failure.kind === "check") return checkRecovery(failure, action, summary, branch, (again, next) => commitRecovery(again, next, summary, branch));
   if (failure.kind !== "hook") return null;
   const hook = failure.hook ?? "pre-commit";
@@ -252,67 +257,22 @@ export function commitRecovery(failure: Failure, action: Action & { kind: "commi
     icon: "hook",
     tone: "err",
     button: { label: "Try Again", action, status: `Committing to ${branch}…`, done: "Committed." },
-    alt: { label: "Commit Without Hook…", danger: true, request: () => noVerifyRequest(action, summary, branch, hook) },
+    alt: commitAlternative(action, "Without Hook", () => noVerifyRequest(action, summary, branch, hook)),
     note: "Your message is kept.",
     close: "Close",
-  };
-}
-
-/** The way out when Oxbow found what looks like a password or key in the staged lines. */
-function secretsRecovery(found: SecretFinding[], action: Action & { kind: "commit" }, summary: string, branch: string): Recovery {
-  const paths = [...new Set(found.map((f) => f.path))];
-  const files = paths.length === 1 ? splitPath(paths[0]).name : plural(paths.length, "file");
-  // A changelist's lines aren't staged: they stay as they are, and the list is fixed in its files.
-  const list = !!action.changelist;
-  return {
-    title: found.length === 1 ? `Possible ${found[0].kind} in ${files}` : `Possible secrets in ${files}`,
-    body: [
-      list ? "Oxbow checked the changelist’s lines before committing and stopped: " : "Oxbow checked the staged lines before committing and stopped: ",
-      found.length === 1 ? "this one looks" : "these look",
-      " like a password or key. Once pushed, a secret has to be revoked: deleting it from history is not enough.",
-    ],
-    icon: "key",
-    tone: "warn",
-    secrets: found,
-    checked: [{ kind: "hint", text: "# Oxbow searched the lines this commit adds; git commit did not run" }],
-    button: list
-      ? undefined
-      : {
-          label: paths.length === 1 ? "Unstage File" : `Unstage ${plural(paths.length, "File")}`,
-          action: { kind: "unstage", paths },
-          status: "Unstaging…",
-          done: `Unstaged ${paths.length === 1 ? files : plural(paths.length, "file")}. Your files do not change.`,
-        },
-    alt: { label: "Commit Anyway…", danger: true, request: () => allowSecretsRequest(action, summary, branch, found.length) },
-    note: list ? "Your message is kept: fix the file, or move the line out of the changelist. A line with oxbow:allow is never flagged." : "Your message is kept. A line with oxbow:allow is never flagged.",
-    close: "Close",
-  };
-}
-
-function allowSecretsRequest(action: Action & { kind: "commit" }, summary: string, branch: string, n: number): Request {
-  const next = { ...action, allowSecrets: true };
-  return {
-    title: `Commit with ${n === 1 ? "a possible secret" : `${n} possible secrets`}?`,
-    body: ["Commits ", { quote: summary }, ` to ${branch} as it is. If ${n === 1 ? "it is a real secret" : "they are real secrets"}, revoke ${n === 1 ? "it" : "them"} before pushing.`],
-    icon: "key",
-    button: action.amend ? "Amend Anyway" : "Commit Anyway",
-    danger: true,
-    note: "Oxbow checks again on your next commit.",
-    status: `Committing to ${branch}…`,
-    done: `Committed to ${branch}.`,
-    recover: (failure) => commitRecovery(failure, next, summary, branch),
-    action: next,
   };
 }
 
 function noVerifyRequest(action: Action & { kind: "commit" }, summary: string, branch: string, hook: string): Request {
   const next = { ...action, noVerify: true };
   return {
-    title: `Commit without the ${hook.includes(" or ") ? "commit hooks" : `${hook} hook`}?`,
+    title: `${commitVerb(action)} without the ${hook.includes(" or ") ? "commit hooks" : `${hook} hook`}?`,
     body: ["Skips the hook this once, so ", { quote: summary }, " is committed without the checks it runs."],
     icon: "hook",
-    button: action.amend ? "Amend Anyway" : "Commit Anyway",
+    button: commitVerb(action) + " Anyway",
     danger: true,
+    exception: true,
+    focusCancel: true,
     note: "The hook runs again on your next commit.",
     status: `Committing to ${branch}…`,
     done: `Committed to ${branch} without the hook.`,

@@ -5,6 +5,7 @@
   // New Repository: git init in a new or existing folder, starter files, and the first commit,
   // with the exact commands. A folder that is a repository already is opened instead.
 
+  import { reportSize } from "./secretRecovery.ts";
   import { useRepoScope } from "./repoScope";
   import { modal } from "./modal";
   import { open as chooseFolder } from "@tauri-apps/plugin-dialog";
@@ -180,12 +181,24 @@
     try {
       const created = await api.createRepo(asked);
       path = created.path;
-      const secret = created.secrets[0];
-      if (secret) {
-        // The files are staged without a commit: Changes shows them, and the commit asks there.
+      if (created.secrets.length || created.secretScanError) {
         made = path;
-        const more = created.secrets.length > 1 ? ` and ${created.secrets.length - 1} more` : "";
-        failure = `The repository is made, but the secrets check held back the first commit: ${secret.kind} in ${secret.path}, line ${secret.line}${more}. The files are staged; check them in Changes, then commit.`;
+        const title = "First commit stopped";
+        const detail = created.secretScanError ?? reportSize(created);
+        const body = ["The repository was created locally. The files are staged. Nothing was published. ", detail];
+        if (scope.confirm.request) {
+          failure = body.join("");
+          return;
+        }
+        onClose();
+        await scope.confirm.show({
+          title, icon: "key", body, button: "Open Changes",
+          recover: () => ({
+            title, body, icon: "key", tone: "warn", secrets: created.secrets,
+            close: "Close", note: "Review the files in Changes.",
+            act: { label: "Open Changes", run: async () => onDone(created.path) },
+          }),
+        }, { kind: "secrets", incoming: [], remoteTip: null, hook: null, output: "" });
         return;
       }
       if (toGitHub) {

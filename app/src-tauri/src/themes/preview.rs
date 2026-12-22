@@ -654,11 +654,11 @@ fn save_selection(
     if !active() {
         return Err(EXPIRED.into());
     }
-    let values = read_for_write(file)?;
+    let (values, base) = read_for_write(file)?;
     if !selection.matches(&values, selection.slot == DARK_THEME) {
         return Err(EXPIRED.into());
     }
-    apply_setting_change(file, &selection.slot, values, value)
+    apply_setting_change(file, &selection.slot, values, value, base)
 }
 
 #[cfg(test)]

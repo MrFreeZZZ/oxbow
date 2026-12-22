@@ -501,6 +501,7 @@ fn directory(path: &Path) -> CommandResult<std::path::PathBuf> {
 }
 
 fn settings_text(values: &settings::Settings) -> CommandResult<String> {
+    preferences::validate_secret_settings(values)?;
     Ok(serde_json::to_string_pretty(values).map_err(|e| e.to_string())? + "\n")
 }
 
@@ -1034,6 +1035,11 @@ mod tests {
         fs::write(&file, "{broken").unwrap();
         assert!(apply().is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), "{broken");
+        assert_eq!(ThemeCatalog::read(root).unwrap(), current);
+        let invalid = r#"{"oxbow.secrets.patterns":[{"kind":"text","pattern":"["}]}"#;
+        fs::write(&file, invalid).unwrap();
+        assert_eq!(apply().unwrap_err(), "Secret pattern 1 is invalid.");
+        assert_eq!(fs::read_to_string(&file).unwrap(), invalid);
         assert_eq!(ThemeCatalog::read(root).unwrap(), current);
         fs::write(file, text).unwrap();
         let (next, values) = apply().unwrap();

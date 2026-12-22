@@ -22,7 +22,7 @@ import { codeThemeSetting, defaultCodeTheme, resolveCodeTheme, themeVariables } 
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, type NotificationPosition, type NotificationStyle } from "./notifications";
 import { themeStore } from "./themeStore.svelte";
 import { LOOK_KEYS, THEME_SLOTS, readLookCache, writeLookCache, type CachedTheme, type LookKey } from "./lookCache";
-import type { AllSettings } from "./types";
+import type { AllSettings, SecretPatternProblem, SecretStatus } from "./types";
 
 export const defaults = {
   "oxbow.commands": [] as UserCommand[],
@@ -320,6 +320,8 @@ class Prefs {
   #batchSaves = $state(0);
   /** True once settings.json has been read. */
   loaded = $state(false);
+  secretRulesRevision = $state(0);
+  secretPatternsProblem = $state.raw<SecretPatternProblem | null>(null);
   /** Why settings.json can't be read, so the defaults are in use; null when it can. */
   unreadable = $state<string | null>(null);
   /** The last save that failed, until the setting is saved or the note is closed. */
@@ -327,13 +329,15 @@ class Prefs {
 
   constructor() {
     void Promise.allSettled([
-      listen<{ key: string; value: unknown; revision: number; themeGeneration?: number }>("settings-changed", ({ payload }) => {
+      listen<SecretStatus & { key: string; value: unknown; revision: number; themeGeneration?: number }>("settings-changed", ({ payload }) => {
         const { key, value, revision, themeGeneration } = payload;
         if (themeGeneration) themeStore.requireGeneration(themeGeneration);
+        this.#takeSecretStatus(payload);
         this.#take(revision, { [key]: value });
       }),
-      listen<{ keys: string[]; revision: number }>("settings-group-reset", ({ payload: { keys, revision } }) => {
-        this.#takeReset(keys, revision);
+      listen<SecretStatus & { keys: string[]; revision: number }>("settings-group-reset", ({ payload }) => {
+        this.#takeSecretStatus(payload);
+        this.#takeReset(payload.keys, payload.revision);
       }),
       listen<AllSettings>("settings-replaced", ({ payload }) => this.#applySnapshot(payload)),
     ]).then(() => this.reload());
@@ -356,6 +360,7 @@ class Prefs {
   #applySnapshot(all: AllSettings) {
     if (all.themeGeneration) themeStore.requireGeneration(all.themeGeneration);
     if (all.revision < this.#loadedAt) return;
+    this.#takeSecretStatus(all);
     for (const [key, slot] of this.#slots) {
       if ((this.#revisions[key] ?? -1) <= all.revision && !Object.hasOwn(all.values, key)) {
         this.#putStored(key, undefined, slot);
@@ -370,6 +375,34 @@ class Prefs {
     this.#loadedAt = all.revision;
     this.unreadable = all.problem;
     this.loaded = true;
+  }
+
+  #takeSecretStatus(status: SecretStatus) {
+    if (status.secretRulesRevision === undefined || status.secretRulesRevision < this.secretRulesRevision) return;
+    this.secretRulesRevision = status.secretRulesRevision;
+    this.secretPatternsProblem = status.secretPatternsProblem ?? null;
+  }
+
+  /** Keep the raw value for a reset, even when a malformed list can't be displayed. */
+  patternSnapshot(): PatternSnapshot {
+    const stored = this.#slots.get("oxbow.secrets.patterns")!.stored;
+    return { revision: this.secretRulesRevision, patterns: stored === undefined ? [] : stored };
+  }
+
+  async savePatterns(expected: PatternSnapshot, patterns: SecretPattern[]): Promise<void> {
+    const key = "oxbow.secrets.patterns";
+    this.#batchSaves++;
+    try {
+      await this.#saves.after([key], async () => {
+        const value = patterns.length ? patterns : null;
+        const revision = await api.setSetting(key, value, expected);
+        // A command reply can arrive before the full snapshot with its rule revision.
+        if (revision > this.#loadedAt) await this.reload();
+        if (this.failure?.key === key) this.failure = null;
+      });
+    } finally {
+      this.#batchSaves--;
+    }
   }
 
   /** A change the backend wrote, `null` for a key put back to its default. */
@@ -847,18 +880,25 @@ export interface SecretPattern {
   pattern: string;
 }
 
+export interface PatternSnapshot {
+  revision: number;
+  patterns: unknown;
+}
+
+export function patternMessage(problem: SecretPatternProblem): string {
+  switch (problem.reason) {
+    case "duplicate": return "This pattern is already in the list.";
+    case "empty": return "Type a pattern";
+    case "invalid": return "Unsupported regular expression. Check the syntax and remove any look-around.";
+    case "unreadable": return "Check the secrets settings in settings.json.";
+  }
+}
+
 function patternsProblem(list: unknown[]): string | null {
   for (const item of list) {
     const p = item as Partial<SecretPattern> | null;
     if (!p || typeof p !== "object" || (p.kind !== "name" && p.kind !== "text") || typeof p.pattern !== "string" || !p.pattern.trim())
       return 'Expected items like { "kind": "name", "pattern": "CLIENT_ID" } or { "kind": "text", "pattern": "pk_live_\\w+" }';
-    if (p.kind === "text") {
-      try {
-        new RegExp(p.pattern);
-      } catch {
-        return `“${p.pattern}” is not a regular expression`;
-      }
-    }
   }
   return null;
 }

@@ -459,7 +459,13 @@ impl Repo {
         let mut file = [file];
         self.count_some(&mut file, side)?;
         let [file] = file;
-        self.diff_of(file, side, whole_file, &AtomicBool::new(false))
+        self.diff_of(
+            file,
+            side,
+            whole_file,
+            &AtomicBool::new(false),
+            &crate::secrets::rules_snapshot(),
+        )
     }
 
     /// The diffs of the files on one side of the working copy, in the order of `paths`, for
@@ -582,6 +588,7 @@ impl Repo {
             patches.extend(self.untracked_patches(&fresh, cancel)?);
         }
 
+        let rules = crate::secrets::rules_snapshot();
         let mut diffs = Vec::with_capacity(page.len());
         let mut lines = 0usize;
         let mut next = (end < files.len()).then_some(end);
@@ -595,10 +602,10 @@ impl Repo {
             }
             let file = file.clone().into_owned();
             let diff = match patches.remove(&file.path) {
-                Some(patch) => self.diff_from_patch(file, side, &patch, false),
+                Some(patch) => self.diff_from_patch(file, side, &patch, false, &rules),
                 // Files outside the batch, or whose part of it git did not print as expected,
                 // take a command of their own.
-                None => self.diff_of(file, side, whole_file, cancel)?,
+                None => self.diff_of(file, side, whole_file, cancel, &rules)?,
             };
             // A card (binary, too large, a submodule) takes about as much room as a few lines.
             lines += diff.hunks.iter().map(|h| h.lines.len()).sum::<usize>().max(8);
@@ -753,7 +760,14 @@ impl Repo {
     }
 
     /// The diff of `file`, one entry of the working tree, on `side`.
-    fn diff_of(&self, file: FileChange, side: Side, whole_file: bool, cancel: &AtomicBool) -> Result<FileDiff> {
+    fn diff_of(
+        &self,
+        file: FileChange,
+        side: Side,
+        whole_file: bool,
+        cancel: &AtomicBool,
+        rules: &crate::secrets::RuleSet,
+    ) -> Result<FileDiff> {
         if let Some(sub) = file.submodule {
             return Ok(self.submodule_diff(file, sub, side));
         }
@@ -784,21 +798,28 @@ impl Repo {
             });
         }
         let (patch, cut) = self.raw_diff_within(&file, side, whole_file, MAX_PATCH_BYTES, cancel)?;
-        Ok(self.diff_from_patch(file, side, &patch, cut))
+        Ok(self.diff_from_patch(file, side, &patch, cut, rules))
     }
 
     /// The diff of `file` on `side` from its `patch`, which was `cut` short when too long.
-    fn diff_from_patch(&self, file: FileChange, side: Side, patch: &str, cut: bool) -> FileDiff {
+    fn diff_from_patch(
+        &self,
+        file: FileChange,
+        side: Side,
+        patch: &str,
+        cut: bool,
+        rules: &crate::secrets::RuleSet,
+    ) -> FileDiff {
         let max_lines = self.diff_options().max_lines;
         // Past this many lines nothing is shown, so the rest of the patch is not turned into lines.
         let mut parsed = parse_patch_within(patch, MAX_DIFF_LINES);
         parsed.cut |= cut;
         let mut hunks: Vec<Hunk> = parsed.hunks.into_iter().map(|h| h.hunk).collect();
         // Lines the secrets check would stop a commit on get a mark before they are staged.
-        if crate::secrets::check_secrets() && !parsed.cut {
+        if rules.enabled && !parsed.cut {
             for line in hunks.iter_mut().flat_map(|h| &mut h.lines) {
                 if line.kind == LineKind::Added {
-                    line.secret = crate::secrets::check_line(&line.text).map(|(kind, _)| kind);
+                    line.secret = rules.check_line(&line.text, Some(&file.path)).map(|(kind, _)| kind);
                 }
             }
         }
@@ -1238,23 +1259,19 @@ pub(crate) fn path_field(field: &str) -> String {
     }
 }
 
-/// The path of a `---`/`+++` line of a patch: quoted C-style when it has a tab, a line break,
-/// a quote or a byte outside ASCII, and followed by a tab when it has a space.
-pub(crate) fn header_path(field: &str) -> Option<String> {
-    if field.starts_with('"') {
-        return unquote(field).map(|(path, _)| path);
-    }
-    Some(field.strip_suffix('\t').unwrap_or(field).to_owned())
-}
-
 /// A path git quoted C-style (`"dir/\303\244.txt"`), and what follows it.
 fn unquote(text: &str) -> Option<(String, &str)> {
+    let (path, rest) = unquote_bytes(text)?;
+    Some((String::from_utf8_lossy(&path).into_owned(), rest))
+}
+
+pub(crate) fn unquote_bytes(text: &str) -> Option<(Vec<u8>, &str)> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 1;
     loop {
         match *bytes.get(i)? {
-            b'"' => return Some((String::from_utf8_lossy(&out).into_owned(), &text[i + 1..])),
+            b'"' => return Some((out, &text[i + 1..])),
             b'\\' => {
                 let c = *bytes.get(i + 1)?;
                 if c.is_ascii_digit() {

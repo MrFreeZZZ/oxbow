@@ -17,6 +17,12 @@ use crate::repos::tell_others;
 use crate::session::{RepoRequest, Session, at, current, logged, read, workdir_key};
 use crate::turns::{GiveWay, Running};
 
+/// Closing an old sheet must not revoke a newer prompt for this worktree.
+#[tauri::command]
+pub(crate) fn dismiss_secret_approval(id: String) {
+    oxbow_core::perform::dismiss_secret_approval(&id);
+}
+
 /// The git commands an action will run, for the confirmation sheet.
 #[tauri::command]
 pub(crate) async fn plan_action(
@@ -58,6 +64,46 @@ pub(crate) async fn perform_action(
     without_undo: Option<bool>,
     expected_log_tip: Option<String>,
 ) -> Result<String, Box<Failure>> {
+    run_action(
+        app,
+        window,
+        session,
+        action,
+        backup,
+        Intent::Perform {
+            without_undo: without_undo.unwrap_or(false),
+        },
+        expected_log_tip,
+    )
+    .await
+}
+
+/// A separate command so a missing IPC flag can never turn a recheck into a write.
+#[tauri::command]
+pub(crate) async fn recheck_secrets(
+    app: AppHandle,
+    window: RepoRequest,
+    session: State<'_, Session>,
+    action: Action,
+    backup: Option<oxbow_core::plan::BackupBranch>,
+) -> Result<String, Box<Failure>> {
+    run_action(app, window, session, action, backup, Intent::Recheck, None).await
+}
+
+enum Intent {
+    Recheck,
+    Perform { without_undo: bool },
+}
+
+async fn run_action(
+    app: AppHandle,
+    window: RepoRequest,
+    session: State<'_, Session>,
+    action: Action,
+    backup: Option<oxbow_core::plan::BackupBranch>,
+    intent: Intent,
+    expected_log_tip: Option<String>,
+) -> Result<String, Box<Failure>> {
     // Only the window that asked shows the output: Settings runs actions of its own.
     let from_settings = window.label() == "settings";
     let progress = window.clone();
@@ -70,6 +116,9 @@ pub(crate) async fn perform_action(
             hook: None,
             ssh: None,
             secrets: None,
+            secrets_truncated: false,
+            secret_approval: None,
+            retry_fix_expect: None,
             check: None,
             tracking: None,
             console: None,
@@ -107,7 +156,11 @@ pub(crate) async fn perform_action(
     let turn_window = window.turn_key();
     let joined = tauri::async_runtime::spawn_blocking(move || {
         let _stop = stop;
-        let title = repo.action_title(&action);
+        let title = if matches!(intent, Intent::Recheck) {
+            "Check staged changes for secrets".to_owned()
+        } else {
+            repo.action_title(&action)
+        };
         // A change running in the repository goes first, from this window, Settings or another.
         let common = repo.common_dir();
         let change = Running::new(&turn_window, repo.name(), title.clone());
@@ -138,6 +191,12 @@ pub(crate) async fn perform_action(
         }
         let kind = console::EntryKind::Action;
         let (mut done, target) = console::scope_with_reference(Some(repo.workdir()), kind, title, || {
+            let Intent::Perform { without_undo } = intent else {
+                return repo
+                    .recheck_secrets(&action, backup.as_ref(), &cancel)
+                    .map(|()| String::new())
+                    .map_err(|err| Box::new(repo.explain_failure(&action, &err)));
+            };
             let mut emit = |event| {
                 progress.progress("action-event", event);
             };
@@ -154,13 +213,7 @@ pub(crate) async fn perform_action(
                 Action::Fetch { remote } => Some((remote.as_deref(), repo.fetch_targets(remote.as_deref()))),
                 _ => None,
             };
-            let result = repo.perform_with_backup(
-                &action,
-                &mut emit,
-                &cancel,
-                without_undo.unwrap_or(false),
-                backup.as_ref(),
-            );
+            let result = repo.perform_with_backup(&action, &mut emit, &cancel, without_undo, backup.as_ref());
             if let Some((remote, targets)) = manual
                 && !cancel.load(Ordering::Relaxed)
                 && let Ok(fresh) = repo.reopen()
@@ -288,6 +341,9 @@ fn fetch_failure_names_the_newly_paused_target_in_activity() {
             hook: None,
             ssh: None,
             secrets: None,
+            secrets_truncated: false,
+            secret_approval: None,
+            retry_fix_expect: None,
             check: None,
             tracking: None,
             console: None,
@@ -334,6 +390,9 @@ pub(crate) async fn fetch_in_background(
         hook: None,
         ssh: None,
         secrets: None,
+        secrets_truncated: false,
+        secret_approval: None,
+        retry_fix_expect: None,
         check: None,
         tracking: None,
         console: None,

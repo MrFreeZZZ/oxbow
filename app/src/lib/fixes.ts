@@ -1,3 +1,4 @@
+import { secretRecovery } from "./secretRecovery.ts";
 import type { RepoScope } from "./repoScope";
 // Fix a Mistake: the list of typical mistakes, and the sheet of each fix. Every fix is planned
 // from how the repository looks right now (`fixState`): the core checks that state again before
@@ -464,32 +465,27 @@ function forgotSheet(fc: FixContext, picked: Set<string>): Request {
   };
 }
 
-/** The way out when the secrets check or a check before commit stopped adding forgotten files;
- *  going on anyway keeps what was allowed before (`allowed`). */
-function forgotRecovery(fc: FixContext, failure: Failure, paths: string[], allowed: { allowSecrets?: boolean; skipChecks?: boolean }, summary: string): Recovery | null {
-  const anyway = (more: typeof allowed) => {
-    const next = { ...allowed, ...more };
-    return {
-      label: "Add Anyway",
-      danger: true,
-      action: fixAction(fc, { kind: "addToLast", paths, ...next }),
-      status: "Adding to the last commit…",
-      done: `Added to “${summary}”.`,
-      recover: (again: Failure) => forgotRecovery(fc, again, paths, next, summary),
-    };
+/** Only the core can supply the post-stage expectation for the next attempt. */
+function forgotRecovery(fc: FixContext, failure: Failure, paths: string[], allowed: { skipChecks?: boolean }, summary: string): Recovery | null {
+  const follow = failure.retryFixExpect ? { ...fc, state: { ...fc.state, expect: failure.retryFixExpect } } : fc;
+  const again = (flags: typeof allowed) => ({
+    action: fixAction(follow, { kind: "addToLast", paths, ...flags }),
+    status: "Adding to the last commit…",
+    done: `Added to “${summary}”.`,
+    recover: (next: Failure) => forgotRecovery(follow, next, paths, flags, summary),
+  });
+  if (failure.kind === "secrets") {
+    const { action, ...retry } = again(allowed);
+    return secretRecovery(failure, action, {
+      ...retry, stepWords: stepWords(fc.ctx),
+      body: ["Adds the selected changes to ", { quote: summary }, "."],
+    });
+  }
+  if (failure.kind === "check") return {
+    ...checkFailed(failure, "changing the commit"),
+    button: { label: "Add Anyway", danger: true, exception: true, ...again({ skipChecks: true }) },
+    note: "The files stay staged.", close: "Close",
   };
-  if (failure.kind === "secrets")
-    return {
-      title: "Possible secrets in the files",
-      body: ["Oxbow checked the staged lines before changing the commit and stopped: these look like a password or key. Once pushed, a secret has to be revoked."],
-      icon: "key",
-      tone: "warn",
-      secrets: failure.secrets ?? [],
-      button: anyway({ allowSecrets: true }),
-      note: "The files stay staged. A line with oxbow:allow is never flagged.",
-      close: "Close",
-    };
-  if (failure.kind === "check") return { ...checkFailed(failure, "changing the commit"), button: anyway({ skipChecks: true }), note: "The files stay staged.", close: "Close" };
   return fixRecovery(fc, "forgot", failure);
 }
 

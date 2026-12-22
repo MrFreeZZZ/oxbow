@@ -31,6 +31,7 @@ export interface Segment {
 export interface Checked {
   tokens: Token[];
   problems: Problem[];
+  secretPatterns?: unknown[];
 }
 
 const SPACE = /\s+/y;
@@ -95,6 +96,7 @@ const STOP = Symbol("stop");
 export function check(
   text: string, known: (key: string) => boolean, problemOf: (key: string, value: unknown) => string | null,
   knownTheme?: (id: string) => boolean,
+  patternProblem?: { index: number; message: string },
 ): Checked {
   const tokens = tokenize(text);
   const problems: Problem[] = [];
@@ -146,7 +148,7 @@ export function check(
     fail(token, token.wrong ?? `Expected a value, not “${word(token)}”`);
   }
 
-  function array(): unknown[] {
+  function array(ranges?: { from: number; to: number }[]): unknown[] {
     expect("[", "Expected [");
     const items: unknown[] = [];
     if (peek() && word(peek()!) === "]") {
@@ -154,7 +156,9 @@ export function check(
       return items;
     }
     for (;;) {
+      const start = peek();
       items.push(value());
+      if (start) ranges?.push({ from: start.from, to: meaningful[i - 1].to });
       const comma = peek();
       if (comma && word(comma) === ",") {
         i += 1;
@@ -167,6 +171,7 @@ export function check(
   }
 
   type Entry = { key: string; keyToken: Token; from: number; to: number; value: unknown };
+  let patternRanges: { from: number; to: number }[] = [];
 
   /** An object; the top one's settings go into `entries`. */
   function object(entries: Entry[] | null): Record<string, unknown> {
@@ -184,7 +189,9 @@ export function check(
       const key = string(keyToken);
       expect(":", `Expected : after "${key}"`);
       const start = meaningful[i];
-      const item = value();
+      const patterns = entries && key === "oxbow.secrets.patterns" && start && word(start) === "[";
+      if (patterns) patternRanges = [];
+      const item = patterns ? array(patternRanges) : value();
       out[key] = item;
       if (entries && start) entries.push({ key, keyToken, from: start.from, to: meaningful[i - 1].to, value: item });
       const comma = peek();
@@ -217,6 +224,7 @@ export function check(
       problems.push({ from: entry.keyToken.from, to: entry.keyToken.to, message: `Oxbow has no setting “${entry.key}”`, level: "warn" });
       continue;
     }
+    if (entry.key === "oxbow.secrets.patterns" && patternProblem && Array.isArray(entry.value) && entry.value.length) continue;
     const problem = problemOf(entry.key, entry.value);
     if (problem) problems.push({ from: entry.from, to: entry.to, message: problem, level: "error" });
     else if (knownTheme && /^oxbow\.theme\.(manual|light|dark)$/.test(entry.key)
@@ -224,8 +232,13 @@ export function check(
       problems.push({ from: entry.from, to: entry.to, message: "This color theme is not installed", level: "warn" });
     }
   }
+  const patterns = seen.get("oxbow.secrets.patterns")?.value;
+  const range = patternProblem && patternRanges[patternProblem.index];
+  if (range && patternProblem && Array.isArray(patterns)) {
+    problems.push({ ...range, message: patternProblem.message, level: "error" });
+  }
   problems.sort((a, b) => a.from - b.from);
-  return { tokens, problems };
+  return { tokens, problems, secretPatterns: Array.isArray(patterns) ? patterns : undefined };
 }
 
 /** The text cut into runs of one color and one problem, for drawing under the editor. */

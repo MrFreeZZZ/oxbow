@@ -97,7 +97,7 @@ pub fn probe_remote(url: &str, github: &crate::github::Client) -> Result<RemoteP
         std::thread::sleep(PROBE_TIMEOUT);
         timer.store(true, Ordering::Relaxed);
     });
-    let out = match run_streaming_in(&neutral_dir(), &command, &mut |_| {}, &cancel) {
+    let out = match crate::cli::run_cancellable_in(&neutral_dir(), &command, &cancel) {
         Err(Error::Cancelled) => {
             return Err(Error::Git(
                 "No answer from the remote. Check the address and your network".into(),
@@ -346,6 +346,10 @@ pub fn plan_new_repo(options: &NewRepoOptions) -> Result<NewRepoPlan> {
 /// That commit goes through the secrets check like any other: what it finds is returned, and the
 /// files stay staged, without a commit, for the user to look at in Changes.
 pub fn create_repo(options: &NewRepoOptions) -> Result<Vec<crate::secrets::SecretFinding>> {
+    Ok(create_repo_with_report(options)?.findings)
+}
+
+pub fn create_repo_with_report(options: &NewRepoOptions) -> Result<crate::SecretReport> {
     let plan = plan_new_repo(options)?;
     if let Some(repo) = plan.repository {
         return Err(Error::Git(format!("{repo} is a repository already")));
@@ -373,14 +377,16 @@ pub fn create_repo(options: &NewRepoOptions) -> Result<Vec<crate::secrets::Secre
     }
     for command in commands {
         if command.args.first().is_some_and(|a| a == "commit") && crate::secrets::check_secrets() {
-            let found = Repo::open(path)?.staged_secrets()?;
-            if !found.is_empty() {
-                return Ok(found);
+            let repo = Repo::open(path)?;
+            let target = crate::secrets::guard::SecretTarget::Index;
+            match repo.check_secret_target(&target) {
+                Err(Error::Secrets(report)) => return Ok(report),
+                result => repo.verify_secret_state(&target, &result?)?,
             }
         }
         run_in(path, &command, None)?;
     }
-    Ok(Vec::new())
+    Ok(crate::SecretReport::default())
 }
 
 /// The starter `.gitignore`: the chosen template, then the Finder's files.

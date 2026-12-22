@@ -1,3 +1,4 @@
+import { commitRecovery } from "../src/lib/changes.ts";
 import { checkCommands, checkFailed, checkProblem, checkRecovery, checkSub, movedCheck, withCheck } from "../src/lib/commitChecks.ts";
 import { trustWhy } from "../src/lib/trust.ts";
 import type { Action, CommitCheck, Failure } from "../src/lib/types.ts";
@@ -57,8 +58,13 @@ test("a failed check offers Try Again and Commit Anyway, which skips the checks 
   assert.deepEqual(recovery.button?.action, action);
   recovery.button?.recover?.(failure);
   assert.equal(recovery.alt?.label, "Commit Anyway…");
+  assert.equal(recovery.alt?.danger, true);
+  assert.equal(recovery.alt?.exception, true);
   const anyway = await recovery.alt!.request();
   assert.equal(anyway.button, "Commit Anyway");
+  assert.equal(anyway.danger, true);
+  assert.equal(anyway.exception, true);
+  assert.equal(anyway.focusCancel, true);
   assert.deepEqual(anyway.action, { ...action, skipChecks: true });
   // Should a hook then stop it, its way out keeps the checks skipped.
   anyway.recover?.({ ...failure, kind: "hook" });
@@ -66,5 +72,49 @@ test("a failed check offers Try Again and Commit Anyway, which skips the checks 
 
   const amend = checkRecovery(failure, { ...action, amend: true }, "Add banner", "main", again);
   assert.equal(amend.alt?.label, "Amend Anyway…");
+  assert.equal(amend.alt?.exception, true);
+  const confirmAmend = await amend.alt!.request();
+  assert.equal(confirmAmend.button, "Amend Anyway");
+  assert.deepEqual(confirmAmend.action, { ...action, amend: true, skipChecks: true });
+  assert.equal(confirmAmend.exception, true);
+  assert.equal(confirmAmend.focusCancel, true);
   assert.match(String(checkFailed(failure, "making the fixup commit").body.at(-1)), /before making the fixup commit/);
+});
+
+test("the hook override names the actual action on both red buttons", async () => {
+  const failed: Failure = { kind: "hook", hook: "pre-commit", output: "", incoming: [], remoteTip: null };
+  for (const amend of [false, true]) {
+    const action = { kind: "commit", message: "Add banner", amend } as const;
+    const warning = commitRecovery(failed, action, action.message, "main")!;
+    assert.equal(warning.alt?.label, amend ? "Amend Without Hook…" : "Commit Without Hook…");
+    assert.equal(warning.alt?.danger, true);
+    assert.equal(warning.alt?.exception, true);
+    const confirmation = await warning.alt!.request();
+    assert.equal(confirmation.button, amend ? "Amend Anyway" : "Commit Anyway");
+    assert.match(confirmation.title, amend ? /^Amend without/ : /^Commit without/);
+    assert.equal(confirmation.danger, true);
+    assert.equal(confirmation.exception, true);
+    assert.equal(confirmation.focusCancel, true);
+    assert.deepEqual(confirmation.action, { ...action, noVerify: true });
+  }
+});
+
+test("chained failures keep the selected commit mode and only the requested exceptions", async () => {
+  const failed: Failure = { kind: "check", output: "", incoming: [], remoteTip: null, hook: null };
+  for (const amend of [false, true]) {
+    const action = { kind: "commit", message: "Add banner", amend, changelist: "one", signOff: true } as const;
+    const verb = amend ? "Amend" : "Commit";
+    const check = commitRecovery(failed, action, action.message, "main")!;
+    const skipped = await check.alt!.request();
+    const hook = skipped.recover!({ ...failed, kind: "hook", hook: "commit-msg" })!;
+    assert.equal(hook.alt?.label, verb + " Without Hook…");
+    const bypass = await hook.alt!.request();
+    assert.equal(bypass.button, verb + " Anyway");
+    const warning = bypass.recover!({ ...failed, kind: "secrets", secretApproval: "once", secretsTruncated: true })!;
+    assert.equal(warning.alt?.label, verb + " Anyway…");
+    assert.ok(warning.body.join("").includes(verb + " Anyway includes"));
+    const approved = await warning.alt!.request();
+    assert.equal(approved.button, verb + " Anyway");
+    assert.deepEqual(approved.action, { ...action, skipChecks: true, noVerify: true, secretApproval: "once" });
+  }
 });

@@ -750,7 +750,11 @@ fn a_copied_commit_resolved_by_hand_is_not_copied_again() {
     assert_eq!(repo.explain_failure(&action, &err).kind, FailureKind::Conflict);
     team.me.write("b.txt", "his, better\n");
     team.me.git(&["add", "b.txt"]);
-    repo.perform(&Action::Continue { message: None }).unwrap();
+    repo.perform(&Action::Continue {
+        secret_approval: None,
+        message: None,
+    })
+    .unwrap();
 
     let tracking = repo.tracking().unwrap().unwrap();
     assert_eq!(tracking.rewritten.as_deref(), Some(tip.as_str()));
@@ -857,8 +861,19 @@ fn a_copy_made_before_the_next_conflict_is_still_counted() {
     // Continue makes the copy of Peer one, then stops on Peer two's conflict.
     team.me.write("one.txt", "peer one, improved\n");
     team.me.git(&["add", "one.txt"]);
-    let err = repo.perform(&Action::Continue { message: None }).unwrap_err();
-    let failure = repo.explain_failure(&Action::Continue { message: None }, &err);
+    let err = repo
+        .perform(&Action::Continue {
+            secret_approval: None,
+            message: None,
+        })
+        .unwrap_err();
+    let failure = repo.explain_failure(
+        &Action::Continue {
+            secret_approval: None,
+            message: None,
+        },
+        &err,
+    );
     assert_eq!(failure.kind, FailureKind::Conflict);
     assert_eq!(team.me.git(&["log", "-1", "--format=%s"]), "Peer one");
     assert_eq!(
@@ -870,7 +885,11 @@ fn a_copy_made_before_the_next_conflict_is_still_counted() {
 
     team.me.write("two.txt", "peer two, improved\n");
     team.me.git(&["add", "two.txt"]);
-    repo.perform(&Action::Continue { message: None }).unwrap();
+    repo.perform(&Action::Continue {
+        secret_approval: None,
+        message: None,
+    })
+    .unwrap();
     assert_eq!(still_to_copy(&repo), Vec::<String>::new());
 
     // Undo of the last two copies: only their sources have to be copied again.
@@ -893,14 +912,26 @@ fn a_continue_stopped_before_its_commit_counts_nothing_as_copied() {
     team.me.write("one.txt", "peer one, improved\n");
     team.me.git(&["add", "one.txt"]);
     let head = team.me.git(&["rev-parse", "HEAD"]);
-    assert!(repo.perform(&Action::Continue { message: None }).is_err());
+    assert!(
+        repo.perform(&Action::Continue {
+            secret_approval: None,
+            message: None
+        })
+        .is_err()
+    );
     assert_eq!(team.me.git(&["rev-parse", "HEAD"]), head);
     assert_eq!(still_to_copy(&repo), peers);
 
     // The conflict back in the file: Continue refuses, still nothing copied.
     std::fs::remove_file(&hook).unwrap();
     team.me.git(&["checkout", "-q", "-m", "--", "one.txt"]);
-    assert!(repo.perform(&Action::Continue { message: None }).is_err());
+    assert!(
+        repo.perform(&Action::Continue {
+            secret_approval: None,
+            message: None
+        })
+        .is_err()
+    );
     assert_eq!(team.me.git(&["rev-parse", "HEAD"]), head);
     assert_eq!(still_to_copy(&repo), peers);
 }
@@ -957,7 +988,12 @@ fn a_continue_whose_copy_cant_be_noted_is_still_in_the_operation_log() {
     team.me.write("b.txt", "his, better\n");
     team.me.git(&["add", "b.txt"]);
 
-    let err = repo.perform(&Action::Continue { message: None }).unwrap_err();
+    let err = repo
+        .perform(&Action::Continue {
+            secret_approval: None,
+            message: None,
+        })
+        .unwrap_err();
     writable(&record);
     assert!(err.to_string().contains("replay"), "{err}");
     assert_ne!(team.me.git(&["rev-parse", "HEAD"]), head);

@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileListDefaults, fileListVariables, fileRowHeight } from "../src/lib/fileListSettings.ts";
-import { HISTORY_FILE_ROW, historyFileAt, historyFileHeight, historyFileStep, historyFileTop, type HistoryFilesViewport } from "../src/lib/historyFiles.ts";
+import { fileRenderKey, HISTORY_FILE_ROW, historyFileAt, historyFileHeight, historyFileStep, historyFileTop, type HistoryFilesViewport } from "../src/lib/historyFiles.ts";
+
+test("decoded Git names cannot collide in the file list and working diff", () => {
+  const keys = ["0", "m\ufffd.env", "m\ufffd.env", "2"].map(fileRenderKey);
+  assert.equal(new Set(keys).size, keys.length);
+  assert.equal(fileRenderKey("a.env", 1), fileRenderKey("a.env", 0));
+});
 
 test("CSS and virtual file positions use the same height including the match preview", () => {
   assert.equal(HISTORY_FILE_ROW, fileRowHeight("file"));

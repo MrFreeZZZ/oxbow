@@ -1,6 +1,7 @@
 <script lang="ts" module>
   export const DIFF_RENDER_BUDGET = 4_000;
   import LucideIcon from "./LucideIcon.svelte";
+  import { fileRenderKey } from "./historyFiles";
   import PathName from "./PathName.svelte";
   import type { Snippet as SnippetOf } from "svelte";
   import type { DiffLine as LineOf, FileDiff as FileOf, Hunk as HunkOf } from "./types";
@@ -1497,7 +1498,7 @@
   {#if why && why !== badge.title}<span class="why">· {why}</span>{/if}
 {/snippet}
 
-{#each shown.files as diff, index (diff.file.path)}
+{#each shown.files as diff, index (fileRenderKey(diff.file.path, index))}
   {const source = $derived(originals[index])}
   {const filter = $derived(textFilters ? filtered.get(source) : undefined)}
   {const isShut = $derived(isFolded(source))}

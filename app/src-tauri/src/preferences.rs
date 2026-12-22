@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use oxbow_core::DiffOptions;
 use oxbow_core::config;
+use oxbow_core::secrets::PatternProblem;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State, Theme, WebviewUrl, WebviewWindowBuilder};
@@ -16,6 +17,10 @@ use crate::{CommandResult, open_in, settings, tab_settings, themes};
 
 #[path = "themes/preview.rs"]
 pub(crate) mod preview;
+#[path = "secret_settings.rs"]
+mod secret_settings;
+pub(crate) use secret_settings::validate_secret_settings;
+use secret_settings::{ExpectedPatterns, PATTERNS, SecretSettings, SecretStatus};
 
 pub(crate) const DETECT_SYSTEM: &str = "oxbow.theme.detectSystem";
 const MANUAL_THEME: &str = "oxbow.theme.manual";
@@ -33,6 +38,7 @@ pub(crate) struct SettingsVersion {
     look: [Option<Value>; LOOK_KEYS.len()],
     appearance: Option<Theme>,
     problem: Option<String>,
+    secrets: SecretSettings,
 }
 
 impl SettingsVersion {
@@ -50,7 +56,13 @@ impl SettingsVersion {
     }
 }
 
-pub(crate) fn initialize_look(session: &Session, settings: &settings::Settings) {
+pub(crate) fn initial_settings(app: &AppHandle, session: &Session) -> settings::Settings {
+    let loaded = settings_file(app).and_then(|file| settings::cached(&file));
+    settings_snapshot(session, loaded).0.values
+}
+
+#[cfg(test)]
+fn initialize_look(session: &Session, settings: &settings::Settings) {
     let mut live = session.settings.lock().expect("session lock");
     live.update_look(settings, |_| true);
     live.appearance = appearance(settings);
@@ -153,6 +165,8 @@ pub(crate) async fn get_setting(app: AppHandle, key: String) -> Option<Value> {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AllSettings {
     theme_generation: u64,
+    #[serde(flatten)]
+    secrets: SecretStatus,
     /// The number of the last change in them, as `settings-changed` sends it.
     revision: u64,
     /// Every setting that differs from its default.
@@ -209,8 +223,8 @@ fn settings_snapshot(session: &Session, loaded: CommandResult<settings::Settings
     };
     let native = appearance(&values);
     let mut live = session.settings.lock().expect("session lock");
-    // Keep windows on the same revision when a read discovers a different look or file error.
-    let replace = live.update_look(&values, |_| false) || live.problem != problem;
+    let secrets_changed = live.secrets.update(&values, problem.is_some());
+    let replace = live.update_look(&values, |_| false) || live.problem != problem || secrets_changed;
     let appearance_changed = std::mem::replace(&mut live.appearance, native) != native;
     if replace {
         live.problem.clone_from(&problem);
@@ -219,6 +233,7 @@ fn settings_snapshot(session: &Session, loaded: CommandResult<settings::Settings
     (
         AllSettings {
             theme_generation: themes::generation(session),
+            secrets: live.secrets.status,
             revision: live.revision,
             values,
             problem,
@@ -258,36 +273,56 @@ pub(crate) fn display_options() -> DisplayOptions {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SettingChanged {
     theme_generation: u64,
+    #[serde(flatten)]
+    secrets: SecretStatus,
     key: String,
     value: Value,
     revision: u64,
 }
 
-fn read_for_write(file: &Path) -> CommandResult<settings::Settings> {
-    settings::read(file)
-        .map(migrate_theme_settings)
-        .map_err(|problem| format!("{problem} Oxbow doesn’t write over it until it is fixed in Edit in settings.json."))
+fn read_for_write(file: &Path) -> CommandResult<(settings::Settings, Option<String>)> {
+    let base = settings::read_text(file)?;
+    let values = base.as_deref().map(settings::parse).transpose().map_err(|problem| {
+        format!("{problem} Oxbow doesn’t write over it until it is fixed in Edit in settings.json.")
+    })?;
+    Ok((migrate_theme_settings(values.unwrap_or_default()), base))
 }
+
+fn stage_change(
+    file: &Path,
+    values: &settings::Settings,
+    base: Option<&str>,
+) -> CommandResult<settings::StagedReplace> {
+    let staged = settings::stage_settings(file, values)?;
+    // An external editor doesn't take our lock and can save while tabs prepare to close.
+    settings::check_text_base(file, base)?;
+    Ok(staged)
+}
+
+#[cfg(test)]
+static POLICY_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn record_settings_changes(
     session: &Session,
     settings: &settings::Settings,
     includes: impl Fn(&str) -> bool,
-) -> (u64, bool, bool) {
+) -> (u64, bool, bool, SecretStatus) {
     let mut live = session.settings.lock().expect("session lock");
     let native = appearance(settings);
     let was_unreadable = live.problem.take().is_some();
-    let replace = live.update_look(settings, includes) || was_unreadable;
+    let secrets_changed = live.secrets.update(settings, false);
+    let replace = live.update_look(settings, includes) || was_unreadable || secrets_changed;
     let appearance_changed = std::mem::replace(&mut live.appearance, native) != native;
     live.revision += 1;
-    (live.revision, appearance_changed, replace)
+    (live.revision, appearance_changed, replace, live.secrets.status)
 }
 
-fn publish_snapshot(app: &AppHandle, values: settings::Settings, revision: u64) {
+fn publish_snapshot(app: &AppHandle, values: settings::Settings, revision: u64, secrets: SecretStatus) {
     let _ = app.emit(
         "settings-replaced",
         &AllSettings {
             theme_generation: themes::generation(&app.state::<Session>()),
+            secrets,
             revision,
             values,
             problem: None,
@@ -300,14 +335,25 @@ async fn persist_settings(
     session: &Session,
     file: PathBuf,
     values: &settings::Settings,
+    base: Option<String>,
 ) -> CommandResult<()> {
     let enabled = tab_settings::enabled(values);
     let values = values.clone();
     tab_settings::persist(app, session, enabled, move || {
-        let mut staged = settings::stage_settings(&file, &values)?;
+        let mut staged = stage_change(&file, &values, base.as_deref())?;
         Ok(move || staged.commit().map_err(settings::write_problem))
     })
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn validate_secret_patterns(patterns: Value) -> CommandResult<Option<PatternProblem>> {
+    // Limit expensive concurrent previews across settings windows. Never compile on the WebView thread.
+    static PREVIEW: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _preview = PREVIEW.lock().await;
+    tokio::task::spawn_blocking(move || secret_settings::decode(&patterns).1)
+        .await
+        .map_err(|_| "Couldn’t validate secret patterns.".to_string())
 }
 
 /// Save a setting (`null` puts it back to its default) and tell every window. Returns the
@@ -319,9 +365,24 @@ pub(crate) async fn set_setting(
     session: State<'_, Session>,
     key: String,
     value: Value,
+    expected_patterns: Option<ExpectedPatterns>,
 ) -> CommandResult<u64> {
-    let change = write_setting(&app, &session, key, |_| Ok(value)).await?;
+    let edit = setting_edit(key == PATTERNS, value, expected_patterns);
+    let change = write_setting(&app, &session, key, edit).await?;
     Ok(change.revision)
+}
+
+fn setting_edit(
+    editing_patterns: bool,
+    value: Value,
+    expected_patterns: Option<ExpectedPatterns>,
+) -> impl FnOnce(Option<&Value>) -> CommandResult<Value> {
+    move |previous| {
+        if editing_patterns {
+            ExpectedPatterns::check(expected_patterns.as_ref(), previous)?;
+        }
+        Ok(value)
+    }
 }
 
 fn known_theme(catalog: &themes::ThemeCatalog, id: &str) -> bool {
@@ -348,6 +409,7 @@ fn validate_setting(catalog: &themes::ThemeCatalog, key: &str, value: Value) -> 
 }
 
 struct SettingEdit {
+    base: Option<String>,
     values: settings::Settings,
     value: Value,
     unchanged: bool,
@@ -359,9 +421,9 @@ fn prepare_setting_change(
     key: &str,
     edit: impl FnOnce(Option<&Value>) -> CommandResult<Value>,
 ) -> CommandResult<SettingEdit> {
-    let values = read_for_write(file)?;
+    let (values, base) = read_for_write(file)?;
     let value = edit(values.get(key))?;
-    apply_setting_change(file, key, values, value)
+    apply_setting_change(file, key, values, value, base)
 }
 
 fn apply_setting_change(
@@ -369,6 +431,7 @@ fn apply_setting_change(
     key: &str,
     mut values: settings::Settings,
     value: Value,
+    base: Option<String>,
 ) -> CommandResult<SettingEdit> {
     let theme_setting = LOOK_KEYS.contains(&key);
     let previous_channel = (!theme_setting).then(|| Channel::configured(&values, Channel::built()));
@@ -379,12 +442,16 @@ fn apply_setting_change(
         } else {
             values.insert(key.into(), value.clone());
         }
-        // Theme changes never run the repository tab transition before writing settings.
-        if theme_setting {
-            settings::write(file, &values)?;
-        }
+    }
+    validate_secret_settings(&values)?;
+    // Theme changes never run the repository tab transition before writing settings.
+    if !unchanged && theme_setting {
+        stage_change(file, &values, base.as_deref())?
+            .commit()
+            .map_err(settings::write_problem)?;
     }
     Ok(SettingEdit {
+        base,
         values,
         value,
         unchanged,
@@ -443,30 +510,34 @@ async fn publish_setting(
     edit: SettingEdit,
 ) -> CommandResult<SettingChanged> {
     let SettingEdit {
+        base,
         values: settings,
         value,
         unchanged,
         previous_channel,
     } = edit;
     if let Some(previous_channel) = previous_channel {
-        persist_settings(app, session, file, &settings).await?;
+        persist_settings(app, session, file, &settings, base).await?;
         crate::updates::channel_changed(app, previous_channel, Channel::configured(&settings, Channel::built()));
     } else if unchanged {
         let snapshot = refresh_settings(app, session, Ok(settings));
         return Ok(SettingChanged {
             theme_generation: snapshot.theme_generation,
+            secrets: snapshot.secrets,
             key,
             value,
             revision: snapshot.revision,
         });
     }
-    let (revision, appearance_changed, replace) = record_settings_changes(session, &settings, |member| member == key);
+    let (revision, appearance_changed, replace, secrets) =
+        record_settings_changes(session, &settings, |member| member == key);
     if previous_channel.is_some() {
         apply_settings(app, session, &settings, appearance_changed);
     } else if appearance_changed {
         apply_appearance(app, appearance(&settings));
     }
     let change = SettingChanged {
+        secrets,
         key,
         value,
         revision,
@@ -474,7 +545,7 @@ async fn publish_setting(
     };
     let end_preview = preview::invalidated(session, &settings);
     if replace {
-        publish_snapshot(app, settings, revision);
+        publish_snapshot(app, settings, revision, secrets);
     } else {
         let _ = app.emit("settings-changed", &change);
     }
@@ -510,16 +581,21 @@ fn reset_group_file(file: &Path, keys: &[String]) -> CommandResult<settings::Set
     {
         return Err("Unknown settings group.".into());
     }
-    let mut settings = read_for_write(file)?;
+    let (mut settings, base) = read_for_write(file)?;
     for key in keys {
         settings.remove(key);
     }
-    settings::write(file, &settings)?;
+    validate_secret_settings(&settings)?;
+    stage_change(file, &settings, base.as_deref())?
+        .commit()
+        .map_err(settings::write_problem)?;
     Ok(settings)
 }
 
 #[derive(Clone, Serialize)]
 struct SettingsGroupReset {
+    #[serde(flatten)]
+    secrets: SecretStatus,
     keys: Vec<String>,
     revision: u64,
 }
@@ -537,16 +613,23 @@ pub(crate) async fn reset_settings_group(
         tokio::task::spawn_blocking(move || reset_group_file(&file, &keys).map(|values| (keys, values)))
             .await
             .map_err(|err| err.to_string())??;
-    let (revision, appearance_changed, replace) =
+    let (revision, appearance_changed, replace, secrets) =
         record_settings_changes(&session, &settings, |member| keys.iter().any(|key| key == member));
     if appearance_changed {
         apply_appearance(&app, appearance(&settings));
     }
     let end_preview = keys.iter().any(|key| key == DETECT_SYSTEM) || preview::invalidated(&session, &settings);
     if replace {
-        publish_snapshot(&app, settings, revision);
+        publish_snapshot(&app, settings, revision, secrets);
     } else {
-        let _ = app.emit("settings-group-reset", SettingsGroupReset { keys, revision });
+        let _ = app.emit(
+            "settings-group-reset",
+            SettingsGroupReset {
+                keys,
+                revision,
+                secrets,
+            },
+        );
     }
     if end_preview {
         preview::finish(&app, &session);
@@ -566,7 +649,7 @@ fn group_reset_removes_only_its_keys_from_the_latest_file() {
         "oxbow.repositoryTabTags.styles": null,
         "oxbow.repositoryTabTags.colors": { "red": "#abcdef" },
         "oxbow.repositoryTabTags.assignments": { "/repo": "red" },
-        "oxbow.secrets.patterns": [{ "name": "Custom", "pattern": "prefix-.*" }],
+        "oxbow.secrets.patterns": [{ "kind": "text", "pattern": "prefix-.*" }],
         "oxbow.updates.channel": "preview",
         "oxbow.windows.repositoryTabs": false,
         "unknown": { "keep": true }
@@ -797,16 +880,6 @@ pub(crate) fn apply_settings(
             .get("oxbow.git.runHooks")
             .and_then(Value::as_bool)
             .unwrap_or(true),
-    );
-    oxbow_core::set_secrets_check(
-        settings
-            .get("oxbow.commit.checkSecrets")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
-        &settings
-            .get("oxbow.secrets.patterns")
-            .and_then(|list| serde_json::from_value::<Vec<oxbow_core::SecretPattern>>(list.clone()).ok())
-            .unwrap_or_default(),
     );
     oxbow_core::oplog::set_keep_days(
         settings
@@ -1137,7 +1210,7 @@ pub(crate) async fn save_settings_text(
     base: Option<String>,
     mut text: String,
 ) -> CommandResult<String> {
-    let settings: serde_json::Map<String, Value> = serde_json::from_str(&text).map_err(|err| err.to_string())?;
+    let settings = validated_settings_text(&text)?;
     let styles = TabTagSetting::Styles;
     if let Some(value) = settings.get(styles.key())
         && !value.as_object().is_some_and(|entries| styles.valid_entries(entries))
@@ -1192,12 +1265,19 @@ pub(crate) async fn save_settings_text(
     Ok(text)
 }
 
+fn validated_settings_text(text: &str) -> CommandResult<settings::Settings> {
+    let values = settings::parse(text)?;
+    validate_secret_settings(&values)?;
+    Ok(values)
+}
+
 fn record_replacement(session: &Session, values: settings::Settings, was_unreadable: bool) -> (AllSettings, bool) {
     let values = migrate_theme_settings(values);
-    let (revision, appearance_changed, _) = record_settings_changes(session, &values, |_| true);
+    let (revision, appearance_changed, _, secrets) = record_settings_changes(session, &values, |_| true);
     (
         AllSettings {
             theme_generation: themes::generation(session),
+            secrets,
             revision,
             values,
             problem: None,
@@ -1210,6 +1290,7 @@ fn record_replacement(session: &Session, values: settings::Settings, was_unreada
 #[test]
 fn settings_replacement_reconciles_appearance_and_publishes_defaults_after_a_read_error() {
     use serde_json::json;
+    let _lock = POLICY_TEST.lock().unwrap();
 
     let dir = oxbow_core::cli::private_temp_folder("oxbow-look-snapshot-").unwrap();
     let file = dir.path().join("settings.json");
@@ -1369,7 +1450,7 @@ pub(crate) async fn restore_settings_backup(app: AppHandle, session: State<'_, S
     let (file, backup, before, text, after) = tokio::task::spawn_blocking(move || {
         let text = settings::read_limited(&backup, settings::MAX_SETTINGS)
             .map_err(|_| "There is no copy of the old settings.".to_owned())?;
-        let after = serde_json::from_str(&text).map_err(|err| err.to_string())?;
+        let after = validated_settings_text(&text)?;
         let before = settings::read(&file).ok();
         Ok::<_, String>((file, backup, before, text, after))
     })
@@ -1558,7 +1639,7 @@ fn theme_edit_skips_noop_writes_and_notifies_windows_of_external_look() {
     assert_eq!(change.values, latest);
     assert!(!next.exists());
     assert!(settings::check_text_base(&file, editor_base.as_deref()).is_err());
-    let (revision, native, replace) = record_settings_changes(&session, &change.values, |key| key == MANUAL_THEME);
+    let (revision, native, replace, _) = record_settings_changes(&session, &change.values, |key| key == MANUAL_THEME);
     assert_eq!(revision, snapshot.revision + 1);
     assert!(native && replace);
     assert_eq!(appearance(&change.values), Some(Theme::Dark));
@@ -1566,7 +1647,7 @@ fn theme_edit_skips_noop_writes_and_notifies_windows_of_external_look() {
     // Publishing a non-theme setting does not replace the rest of the window's settings.
     let edit = prepare_setting_change(&file, "external", |_| Ok(json!(false))).unwrap();
     assert!(edit.previous_channel.is_some());
-    let (next_revision, native, replace) = record_settings_changes(&session, &edit.values, |key| key == "external");
+    let (next_revision, native, replace, _) = record_settings_changes(&session, &edit.values, |key| key == "external");
     assert_eq!(next_revision, revision + 1);
     assert!(!native && !replace);
 

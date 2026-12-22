@@ -63,7 +63,7 @@ fn commit_list(id: &str, message: &str) -> Action {
         amend: false,
         empty: false,
         no_verify: false,
-        allow_secrets: false,
+        secret_approval: None,
         skip_checks: false,
         sign_off: false,
         changelist: Some(id.into()),
@@ -74,6 +74,40 @@ fn commit_list(id: &str, message: &str) -> Action {
 fn run_keys(repo: &Repo, path: &str) -> Vec<String> {
     let diff = repo.working_diff(path, Side::Unstaged, false).unwrap();
     diff.hunks.iter().flat_map(|h| h.runs.clone()).collect()
+}
+
+#[test]
+fn private_index_preparation_hides_filter_output() {
+    let (mut fx, repo) = setup();
+    let head = fx.git(&["rev-parse", "HEAD"]);
+    fx.write("b.txt", "from list\n");
+    let id = create(&repo, "Filter", &["b.txt"]);
+    fx.write(".gitattributes", "b.txt filter=test\n");
+    fx.git(&["config", "filter.test.required", "true"]);
+    fx.git(&[
+        "config",
+        "filter.test.clean",
+        "if test -n \"$GIT_OBJECT_DIRECTORY\"; then echo private-filter-diagnostic >&2; exit 1; fi; cat",
+    ]);
+    let action = commit_list(&id, "From list");
+    let error = oxbow_core::console::scope(
+        Some(fx.path()),
+        oxbow_core::console::EntryKind::Action,
+        "Commit",
+        || repo.perform(&action),
+    )
+    .unwrap_err();
+    let failure = repo.explain_failure(&action, &error);
+    let log = std::fs::read_to_string(fx.path().join(".git/oxbow/console.jsonl")).unwrap();
+    assert!(
+        !serde_json::to_string(&failure)
+            .unwrap()
+            .contains("private-filter-diagnostic")
+    );
+    assert!(!log.contains("private-filter-diagnostic"));
+    assert!(matches!(error, oxbow_core::Error::SecretScan { .. }));
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "");
 }
 
 #[test]
@@ -774,9 +808,6 @@ fn a_check_rejects_bad_lines_in_the_list_even_when_nothing_is_staged() {
     let id = create(&repo, "Login", &["b.txt"]);
     let head = fx.git(&["rev-parse", "HEAD"]);
     let mut action = commit_list(&id, "Login");
-    if let Action::Commit { allow_secrets, .. } = &mut action {
-        *allow_secrets = true;
-    }
     let err = repo.perform(&action).unwrap_err();
     assert!(
         matches!(err, oxbow_core::error::Error::Check(ref check) if check.output.contains("b.txt")),

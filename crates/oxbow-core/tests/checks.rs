@@ -11,7 +11,7 @@ fn commit(skip_checks: bool) -> Action {
         amend: false,
         empty: false,
         no_verify: false,
-        allow_secrets: false,
+        secret_approval: None,
         skip_checks,
         sign_off: false,
         changelist: None,
@@ -59,6 +59,43 @@ fn commit_reads_checks_once_when_executing() {
     let repo = Repo::open(fx.path()).unwrap();
     perform_counting_checks(&repo, &commit(false), 1).unwrap();
     assert_eq!(fx.git(&["show", "HEAD:b.txt"]), "b");
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_checks_mask_both_streams_before_events_and_failure() {
+    let mut fx = staged();
+    let repo = Repo::open(fx.path()).unwrap();
+    let token = concat!("gh", "p_0123456789abcdefABCDEF");
+    let cut = format!("{}{token}", "x".repeat(16 * 1024 - 11));
+    fx.write("check-output", &format!("{cut}\n{token}\r{token}\nsafe …\n"));
+    repo.set_commit_checks(&[check("cat check-output; cat check-output >&2; exit 3", true)])
+        .unwrap();
+    let mut lines = Vec::new();
+    let err = repo
+        .perform_with(
+            &commit(false),
+            &mut |event| {
+                if let ActionEvent::Line(line) = event {
+                    lines.push(line);
+                }
+            },
+            &Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap_err();
+    let Error::Check(failed) = err else { panic!("{err}") };
+    assert!(!failed.output.contains("ghp_012"));
+    assert_eq!(failed.output.matches("safe …").count(), 2);
+    assert_eq!(failed.output.matches("••••••").count(), 4);
+    assert!(lines.iter().all(|l| !l.text.contains("ghp_012")));
+    for stderr in [false, true] {
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.stderr == stderr && l.progress && l.text == "••••••")
+        );
+    }
+    assert_eq!(fx.git(&["log", "-1", "--format=%s"]), "First");
 }
 
 #[cfg(unix)]
@@ -374,7 +411,7 @@ fn adding_to_an_older_commit_and_to_the_last_one_runs_the_checks_too() {
     fx.git(&["add", "c.txt"]);
     let add = |skip_checks| Action::AddToCommit {
         commit: first.clone(),
-        allow_secrets: false,
+        secret_approval: None,
         skip_checks,
     };
     assert_eq!(
@@ -392,7 +429,7 @@ fn adding_to_an_older_commit_and_to_the_last_one_runs_the_checks_too() {
     fx.git(&["add", "c.txt"]);
     let update = Action::AddToCommit {
         commit: fx.git(&["rev-parse", "HEAD~1"]),
-        allow_secrets: false,
+        secret_approval: None,
         skip_checks: false,
     };
     perform_counting_checks(&repo, &update, 1).unwrap();
@@ -403,16 +440,117 @@ fn adding_to_an_older_commit_and_to_the_last_one_runs_the_checks_too() {
     let last = |skip_checks| Action::Fix {
         fix: Fix::AddToLast {
             paths: vec!["d.txt".into()],
-            allow_secrets: false,
+            secret_approval: None,
             skip_checks,
         },
         expect: repo.fix_state().unwrap().expect,
     };
     let preview = repo.plan(&last(false)).unwrap();
     assert_eq!(preview.commands.last().unwrap().before.as_deref(), Some("exit 1"));
-    let err = perform_counting_checks(&repo, &last(false), 1).unwrap_err();
+    let initial = last(false);
+    let err = perform_counting_checks(&repo, &initial, 1).unwrap_err();
     assert!(matches!(err, Error::Check(_)), "{err}");
     assert_eq!(fx.git(&["show", "--format=", "--name-only", "HEAD"]), "b.txt");
-    repo.perform(&last(true)).unwrap();
+    let retry = repo.explain_failure(&initial, &err).retry_fix_expect.unwrap();
+    let Action::Fix {
+        fix: Fix::AddToLast { paths, .. },
+        ..
+    } = initial
+    else {
+        unreachable!()
+    };
+    repo.perform(&Action::Fix {
+        expect: *retry,
+        fix: Fix::AddToLast {
+            paths,
+            skip_checks: true,
+            secret_approval: None,
+        },
+    })
+    .unwrap();
     assert_eq!(fx.git(&["show", "--format=", "--name-only", "HEAD"]), "b.txt\nd.txt");
+}
+
+#[test]
+fn checks_cannot_introduce_secrets() {
+    for case in ["commit", "amend", "fixup"] {
+        let mut fx = staged();
+        let head = fx.git(&["rev-parse", "HEAD"]);
+        let repo = Repo::open(fx.path()).unwrap();
+        let mut action = commit(false);
+        if case == "fixup" {
+            action = Action::AddToCommit {
+                commit: head.clone(),
+                secret_approval: None,
+                skip_checks: false,
+            };
+        } else if let Action::Commit { amend, .. } = &mut action {
+            *amend = case == "amend";
+        }
+        repo.set_commit_checks(&[check(
+            "echo DB_PASSWORD=examplePass4321 > b.txt && git add b.txt && echo ran >> runs",
+            true,
+        )])
+        .unwrap();
+        let result = repo.perform(&action);
+        assert!(matches!(result, Err(Error::Secrets(_))), "{case}: {result:?}");
+        assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(fx.git(&["show", ":b.txt"]), "DB_PASSWORD=examplePass4321");
+        assert_eq!(fs::read_to_string(fx.path().join("runs")).unwrap().lines().count(), 1);
+        assert!(repo.operation_log().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn only_uses_the_checked_worktree_version() {
+    let mut fx = staged();
+    let head = fx.git(&["rev-parse", "HEAD"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    fx.write("a.txt", "edit\n");
+    let other = fx.git(&["rev-parse", ":b.txt"]);
+    repo.set_commit_checks(&[check("echo DB_PASSWORD=examplePass4321 > a.txt", true)])
+        .unwrap();
+    let action = Action::Fix {
+        fix: Fix::AddToLast {
+            paths: vec!["a.txt".into()],
+            secret_approval: None,
+            skip_checks: false,
+        },
+        expect: repo.fix_state().unwrap().expect,
+    };
+    let result = repo.perform(&action);
+    assert!(matches!(result, Err(Error::Changed(_))), "{result:?}");
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(fx.git(&["rev-parse", ":b.txt"]), other);
+}
+
+#[test]
+fn only_uses_one_path_set_across_staging() {
+    for create in [true, false] {
+        let mut fx = Fixture::new();
+        let original = "one\ntwo\nthree\nfour\n";
+        let head = fx.commit("source", original, "First");
+        fx.git(&["mv", "source", "target"]);
+        if create {
+            fx.write("target", "unrelated\n");
+            fx.git(&["add", "target"]);
+            fx.write("target", original);
+        } else {
+            fx.write("target", "unrelated\n");
+        }
+        let repo = Repo::open(fx.path()).unwrap();
+        let action = Action::Fix {
+            fix: Fix::AddToLast {
+                paths: vec!["target".into()],
+                secret_approval: None,
+                skip_checks: false,
+            },
+            expect: repo.fix_state().unwrap().expect,
+        };
+        let result = repo.perform(&action);
+        assert!(matches!(result, Err(Error::Changed(_))), "{result:?}");
+        assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(fx.git(&["ls-tree", "--name-only", "HEAD"]), "source");
+        assert_eq!(fx.git(&["ls-files"]), "target");
+    }
 }

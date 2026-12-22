@@ -65,7 +65,7 @@ function setup() {
   const { ChangesReads, pagingView } = Function("$", "api", "sameShown", "stopped", "untrack",
     `${compiled}; return { ChangesReads, pagingView };`)(
     runtime, api, sameShown, (err: unknown) => err === "stopped", runtime.untrack);
-  const panel = () => new ChangesReads(api, () => listed++, () => {});
+  const panel = (reset = () => {}) => new ChangesReads(api, () => listed++, reset);
   const state = panel();
   const section = (name: string) => state.section(name);
   return { state, panel, section, pagingView, reads, counts, stops, files, pages, get listed() { return listed; } };
@@ -838,4 +838,120 @@ test("returning to Changes resumes the count, but closing an inactive panel does
   await turn();
   assert.equal(counts.length, 3);
   assert.equal(state.tree.counted, false);
+});
+
+test("open_working_diffs_follow_rule_revision", async () => {
+  const config = (path: string, mark: string | null) => ({
+    path, hunks: [{ lines: [{ kind: "added", text: ["DB_PASS", "WORD=", "a1b2c"].join(""), secret: mark }] }],
+  });
+  const custom = config("a", "Custom text rule 1");
+  const builtin = config("a", "Password");
+  const disabled = config("a", null);
+  for (const side of ["staged", "unstaged"] as const) {
+    for (const sectioned of [false, true]) {
+      const { state, section, reads, pages, stops, files, counts } = setup();
+      const paths = ["a", "b"];
+      const changes = paths.map(path => ({ path }));
+      const load = state.load({ ...tree("a"), staged: changes, unstaged: changes }, 7);
+      reads[0].resolve(null);
+      await load;
+      const panel = sectioned ? section(side) : state;
+      const target = { kind: "files", side, paths };
+      const show = (revision: number) => panel.show(target, false, "3:false:100", {}, undefined, revision);
+      show(1);
+      pages[0].reply.resolve({ diffs: [custom], next: 1, files: 2 });
+      await turn();
+      panel.loadMore();
+      show(2);
+      assert.deepEqual(panel.diffs, []);
+      assert.equal(panel.more, null);
+      assert.deepEqual(stops[0].lanes, [pages[0].lane]);
+      stops[0].resolve();
+      await turn();
+      pages[2].reply.resolve({ diffs: [disabled], next: 1, files: 2 });
+      await turn();
+      panel.loadMore();
+      assert.equal(pages[3].from, 1);
+      pages[1].reply.resolve({ diffs: [config("b", "Custom text rule 1")], next: null, files: 2 });
+      await turn();
+      assert.deepEqual(panel.diffs, [disabled]);
+      pages[3].reply.resolve({ diffs: [config("b", null)], next: null, files: 2 });
+      await turn();
+      assert.deepEqual(panel.diffs, [disabled, config("b", null)]);
+      assert.deepEqual(panel.diffsOf, target);
+      show(2);
+      assert.equal(pages.length, 4);
+      show(3);
+      for (const stop of stops) stop.resolve();
+      await turn();
+      pages[4].reply.resolve({ diffs: [custom], next: 1, files: 2 });
+      await turn();
+      assert.deepEqual(panel.diffs, [custom]);
+      panel.loadMore();
+      show(4);
+      for (const stop of stops) stop.resolve();
+      await turn();
+      pages[6].reply.resolve({ diffs: [builtin], next: 1, files: 2 });
+      pages[5].reply.reject(new Error("late"));
+      await turn();
+      assert.equal(panel.diffError, null);
+      assert.deepEqual(panel.diffs, [builtin]);
+      assert.deepEqual(panel.diffsOf, target);
+      assert.deepEqual([reads.length, files.length, counts.length], [1, 0, 0]);
+    }
+  }
+});
+
+test("only a rule refresh keeps the picked lines available to the matching hunk", async () => {
+  const { panel, reads, pages, stops } = setup();
+  let resets = 0;
+  const state = panel(() => resets++);
+  const load = state.load(tree("a"), 1);
+  reads[0].resolve(null);
+  await load;
+  const show = (revision: number, whole = false) => state.show({ kind: "file", side: "unstaged", path: "a" }, whole, "", {}, undefined, revision);
+  const page = { diffs: [], next: null, files: 0 };
+  show(1);
+  pages[0].reply.resolve(page);
+  await turn();
+  assert.equal(resets, 1);
+  show(2);
+  stops[0].resolve();
+  await turn();
+  pages[1].reply.resolve(page);
+  await turn();
+  assert.equal(resets, 1);
+  show(2, true);
+  pages[2].reply.resolve(page);
+  await turn();
+  assert.equal(resets, 2);
+});
+
+test("picked lines follow matching bytes only in the same file and section", () => {
+  const component = fs.readFileSync(new URL("../src/lib/ChangesDiff.svelte", import.meta.url), "utf8");
+  const source = component.slice(component.indexOf("  let picked: { hunk:"), component.indexOf("  const changedLines ="));
+  const old = { check: "abc", header: "@@" };
+  const reloaded = { ...old };
+  const selection = { hunk: old, lines: [3], anchor: 3 };
+  const target = { kind: "file", side: "unstaged", path: "a" };
+  const diff = (path: string, hunk: typeof old) => ({ file: { path }, hunks: [hunk] });
+  const bind = Function("sameShown", "sel", "diffsOf", "scopedDiffs", `
+    let pending = 0, update;
+    const $effect = (run) => update = run;
+    ${ts.transpile(source)}
+    update();
+    return (view, diffs, left = 0) => {
+      diffsOf = view; scopedDiffs = diffs; pending = left; update(); return sel;
+    };
+  `);
+  const reload = () => bind(sameShown, selection, target, [diff("a", old)]);
+  const show = reload();
+  show(null, []);
+  show(target, [diff("b", reloaded)], 1);
+  const next = show(target, [diff("b", reloaded), diff("a", reloaded)]);
+  assert.equal(next.hunk, reloaded);
+  assert.deepEqual(next.lines, selection.lines);
+  assert.equal(reload()(target, [diff("b", reloaded)]), null);
+  assert.equal(reload()(target, [diff("a", { ...reloaded, check: "changed" })]), null);
+  assert.notEqual(reload()({ ...target, side: "staged" }, [diff("a", reloaded)])?.hunk, reloaded);
 });

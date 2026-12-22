@@ -23,6 +23,7 @@ interface Ask {
   settings: string;
   round: number;
   target: Shown;
+  keepPicked?: boolean;
 }
 
 function sameAsk(a: Ask, b: Ask) {
@@ -77,6 +78,8 @@ export class ChangesReads {
   #countWanted = 0;
   #count: { load: number; running: boolean } | null = null;
   #asked: Ask | null = null;
+  #secretRulesRevision = 0;
+  #stoppingDiff: Promise<void> | null = null;
   #loadingMore = false;
   #listed: (next: WorkingTree) => void;
   #diffsIn: () => void;
@@ -212,7 +215,20 @@ export class ChangesReads {
 
   /** Read the diffs of `target` for the diff column; `matches` filters every file of a side. Runs
    *  in an effect: it reads again when what it reads changes. */
-  show(target: Shown | null, wholeFile: boolean, settings: string, grouped: Grouped, matches?: (file: FileChange) => boolean) {
+  show(target: Shown | null, wholeFile: boolean, settings: string, grouped: Grouped, matches?: (file: FileChange) => boolean, secretRulesRevision = 0) {
+    let previous: Ask | null = null;
+    if (this.#secretRulesRevision !== secretRulesRevision) {
+      this.#secretRulesRevision = secretRulesRevision;
+      previous = this.#asked;
+      // Old highlights cannot remain visible while a new page or file list loads.
+      this.#start(null);
+      this.diffs = [];
+      this.diffsOf = null;
+      if (previous && !this.#stoppingDiff) {
+        const lane = this.sectionOf?.lane ?? LANES[previous.side];
+        this.#stoppingDiff = this.api.stopReads([lane]).catch(() => {}).finally(() => { this.#stoppingDiff = null; });
+      }
+    }
     const source = this.sectionOf?.source ?? this;
     const round = source.loads;
     const early = source.#pendingFiles;
@@ -241,6 +257,7 @@ export class ChangesReads {
       .filter((f) => (target.kind === "file" ? f.path === target.path : chosen ? chosen.has(f.path) : !matches || matches(f)))
       .map((f) => f.path);
     const ask: Ask = { side: target.side, paths, whole: wholeFile, reading: early ? early.reading : source.reading, settings, round, target };
+    if (previous && sameAsk(previous, ask)) ask.keepPicked = true;
     if (this.#asked && sameAsk(this.#asked, ask)) {
       if (!sameShown(this.#asked.target, target)) {
         this.#asked.target = target;
@@ -272,6 +289,14 @@ export class ChangesReads {
       this.diffsOf = null;
     }
     if (!ask) return;
+    if (this.#stoppingDiff) {
+      void this.#stoppingDiff.then(() => {
+        if (this.#asked === ask) this.#firstPage(ask);
+      });
+    } else this.#firstPage(ask);
+  }
+
+  #firstPage(ask: Ask) {
     const first = ask.paths.length ? this.api.workingDiffPage(ask.paths, ask.side, ask.whole, ask.reading, 0, PAGE_LINES, this.sectionOf?.lane ?? LANES[ask.side]) : Promise.resolve({ diffs: [], next: null, files: 0 });
     first.then(
       (page) => {
@@ -280,7 +305,7 @@ export class ChangesReads {
         this.diffsOf = ask.target;
         this.more = page.next;
         this.pending = page.files - page.diffs.length;
-        this.#diffsIn();
+        if (!ask.keepPicked) this.#diffsIn();
         this.#diffResult = { round: ask.round, ready: true };
       },
       (err) => {

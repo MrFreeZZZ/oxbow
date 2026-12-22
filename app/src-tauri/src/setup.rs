@@ -132,21 +132,35 @@ pub(crate) async fn plan_new_repo(options: oxbow_core::NewRepoOptions) -> Comman
 /// The repository New Repository made, and what the secrets check found that held back its
 /// first commit.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct CreatedRepo {
     path: String,
     secrets: Vec<oxbow_core::SecretFinding>,
+    secrets_truncated: bool,
+    secret_scan_error: Option<String>,
 }
 
 #[tauri::command]
 pub(crate) async fn create_repo(app: AppHandle, options: oxbow_core::NewRepoOptions) -> CommandResult<CreatedRepo> {
     let path = options.path.display().to_string();
-    let secrets = logged(
+    let (report, secret_scan_error) = logged(
         Some(options.path.clone()),
         console::EntryKind::Action,
         "Create a repository",
-        move || oxbow_core::setup::create_repo(&options),
+        move || match oxbow_core::setup::create_repo_with_report(&options) {
+            Ok(report) => Ok((report, None)),
+            Err(error @ (oxbow_core::Error::SecretScan { .. } | oxbow_core::Error::Changed(_))) => {
+                Ok((oxbow_core::SecretReport::default(), Some(error.to_string())))
+            }
+            Err(error) => Err(error),
+        },
     )
     .await?;
     trusted::remember(&app, Path::new(&path), &[]);
-    Ok(CreatedRepo { path, secrets })
+    Ok(CreatedRepo {
+        path,
+        secrets: report.findings,
+        secrets_truncated: report.truncated,
+        secret_scan_error,
+    })
 }

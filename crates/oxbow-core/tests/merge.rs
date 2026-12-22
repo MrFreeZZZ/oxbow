@@ -272,7 +272,10 @@ fn a_merge_that_conflicts_is_resolved_pick_by_pick_and_committed() {
     assert_eq!(read(&fx, "a.txt"), "one\nTWO on feature\n2 on main\nthree\n");
     assert_eq!(repo.operation().unwrap().unwrap().conflicted, 0);
 
-    let finish = Action::Continue { message: None };
+    let finish = Action::Continue {
+        secret_approval: None,
+        message: None,
+    };
     assert_eq!(
         repo.plan(&finish).unwrap().commands[0].display(),
         "git commit -m 'Bring in feature'"
@@ -399,11 +402,21 @@ fn a_rebase_that_conflicts_names_the_sides_and_continues() {
     .unwrap();
     assert_eq!(read(&fx, "a.txt"), "one\nTWO on feature\nthree\n");
     assert_eq!(
-        repo.plan(&Action::Continue { message: None }).unwrap().commands[0].display(),
+        repo.plan(&Action::Continue {
+            secret_approval: None,
+            message: None
+        })
+        .unwrap()
+        .commands[0]
+            .display(),
         "git rebase --continue"
     );
     // No editor opens: the commit keeps its message.
-    repo.perform(&Action::Continue { message: None }).unwrap();
+    repo.perform(&Action::Continue {
+        secret_approval: None,
+        message: None,
+    })
+    .unwrap();
     assert!(repo.operation().unwrap().is_none());
     assert_eq!(fx.git(&["branch", "--show-current"]), "feature");
     assert_eq!(fx.git(&["log", "--format=%s", "-3"]), "Add b\nShout two\nNumber two");
@@ -417,7 +430,10 @@ fn a_squash_that_conflicts_keeps_the_chosen_message() {
     let plan = repo.plan(&action).unwrap();
     let source = fx.git(&["rev-parse", "refs/heads/feature"]);
     assert_eq!(plan.commands[0].display(), format!("git merge --squash {source}"));
-    assert_eq!(plan.commands[1].display(), "git commit -m 'Feature in one commit'");
+    assert_eq!(
+        plan.commands[1].display(),
+        "git commit --cleanup=verbatim -m 'Feature in one commit'"
+    );
     repo.perform(&action).unwrap_err();
 
     let op = repo.operation().unwrap().expect("a squash in progress");
@@ -432,7 +448,11 @@ fn a_squash_that_conflicts_keeps_the_chosen_message() {
     })
     .unwrap();
     let message = op.message.clone();
-    repo.perform(&Action::Continue { message }).unwrap();
+    repo.perform(&Action::Continue {
+        secret_approval: None,
+        message,
+    })
+    .unwrap();
     assert!(repo.operation().unwrap().is_none());
     assert_eq!(fx.git(&["log", "-1", "--format=%s %P"]).split(' ').count(), 5);
     assert_eq!(fx.git(&["log", "-1", "--format=%s"]), "Feature in one commit");
@@ -463,6 +483,7 @@ fn a_squash_whose_commit_is_stopped_still_names_the_branch_and_the_message() {
     // Finished, the note goes with it.
     std::fs::remove_file(&hook).unwrap();
     repo.perform(&Action::Continue {
+        secret_approval: None,
         message: op.message.clone(),
     })
     .unwrap();
@@ -1491,7 +1512,11 @@ fn finishing_the_merge_does_not_make_resolved_operation_snapshots_restorable() {
     })
     .unwrap();
     let resolve = repo.operation_log().unwrap()[0].clone();
-    repo.perform(&Action::Continue { message: None }).unwrap();
+    repo.perform(&Action::Continue {
+        secret_approval: None,
+        message: None,
+    })
+    .unwrap();
     assert!(repo.operation().unwrap().is_none());
     let finish = repo.operation_log().unwrap()[0].clone();
     let head = repo.head().unwrap().commit;
@@ -1705,4 +1730,67 @@ fn base_restores_a_modified_deleted_file_byte_for_byte() {
     })
     .unwrap();
     assert_eq!(fx.git(&["rev-parse", ":a"]), original);
+}
+
+#[test]
+fn clean_squash_checks_index_before_commit() {
+    let mut fx = Fixture::new();
+    fx.commit("base", "base", "Root");
+    fx.git(&["switch", "-c", "feature"]);
+    let source = fx.commit(
+        "feature.env",
+        concat!("DB_PASS", "WORD=", "syntheticSample789\n"),
+        "Add settings",
+    );
+    fx.git(&["switch", "main"]);
+    let head = fx.commit("other", "other", "Unrelated work");
+    let repo = Repo::open(fx.path()).unwrap();
+    let result = repo.perform(&merge("feature", MergeMethod::Squash, Some("#123 demo")));
+    assert!(matches!(result, Err(oxbow_core::Error::Secrets(_))), "{result:?}");
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "feature.env");
+    let op = repo.operation().unwrap().unwrap();
+    assert_eq!(op.kind, OperationKind::Squash);
+    assert_eq!(op.message.as_deref(), Some("#123 demo"));
+    assert!(
+        std::fs::read_to_string(fx.path().join(".git/OXBOW_SQUASH_SOURCE"))
+            .unwrap()
+            .lines()
+            .any(|id| id == source)
+    );
+    fx.write("feature.env", "region=demo\n");
+    fx.git(&["add", "feature.env"]);
+    repo.perform(&Action::Continue {
+        secret_approval: None,
+        message: None,
+    })
+    .unwrap();
+    assert_eq!(fx.git(&["log", "-1", "--format=%s"]), "#123 demo");
+    assert_eq!(fx.git(&["show", "HEAD:feature.env"]), "region=demo");
+}
+
+#[test]
+fn continue_checks_resolved_index() {
+    for kind in [MergeMethod::Merge, MergeMethod::Squash] {
+        let mut fx = diverged();
+        let head = fx.git(&["rev-parse", "HEAD"]);
+        let repo = Repo::open(fx.path()).unwrap();
+        repo.perform(&merge("feature", kind, Some("Resolve"))).unwrap_err();
+        fx.write("a.txt", concat!("DB_PASS", "WORD=", "syntheticSample789\n"));
+        fx.git(&["add", "a.txt"]);
+        let before = operation_files(&fx);
+        let action = Action::Continue {
+            secret_approval: None,
+            message: None,
+        };
+        let result = repo.perform(&action);
+        assert!(matches!(result, Err(oxbow_core::Error::Secrets(_))), "{result:?}");
+        assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(operation_files(&fx), before);
+        fx.write("a.txt", "Resolved\n");
+        fx.git(&["add", "a.txt"]);
+        repo.perform(&action).unwrap();
+        assert_eq!(fx.git(&["show", "HEAD:a.txt"]), "Resolved");
+        assert!(repo.operation().unwrap().is_none());
+    }
 }

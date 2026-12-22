@@ -39,6 +39,7 @@ pub struct CheckFailure {
     pub command: String,
     pub code: Option<i32>,
     pub output: String,
+    pub(crate) retry_fix_expect: Option<Box<crate::fix::FixExpect>>,
 }
 
 /// A value of `oxbow.check` as a check; `None` for an empty one.
@@ -254,6 +255,7 @@ impl Repo {
                     return Err(Error::Check(Box::new(CheckFailure {
                         command: check,
                         code,
+                        retry_fix_expect: None,
                         output: Vec::from(lines).join("\n").trim_end().to_owned(),
                     })));
                 }

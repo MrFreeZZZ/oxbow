@@ -80,7 +80,7 @@ Click a branch in the sidebar to locate its tip. Double-click a local branch to 
 
 ### Prepare a commit
 
-Stage a file, a hunk or individual lines. Use changelists to group related edits. Oxbow checks staged lines for secrets by default.
+Stage a file, a hunk or individual lines. Use changelists to group related edits. By default, Oxbow checks added lines before committing. It looks for credentials such as tokens, private keys and passwords. Add your own patterns in **Settings → Git → Secrets Check**. Review the diff too. The check can miss secrets and does not scan existing history.
 
 In **Uncommitted changes**, click **Commit…** or press Command+Shift+Enter on macOS or Ctrl+Shift+Enter on Windows and Linux. **Stage Selected** stages the visible files you checked. **Stage Shown** stages every visible file in the group.
 

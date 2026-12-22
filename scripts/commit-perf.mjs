@@ -29,6 +29,14 @@ function git(repo, args, input) {
   return execFileSync('git', args, { cwd: repo, input, env, encoding: 'utf8', maxBuffer: 8 << 20 });
 }
 
+// The same patch options as Repo::scan_frozen, replayed against the two verified
+// trees. Keep raw bytes even if a repository contains non-UTF-8 lines.
+export function scannerPatch(repo, before, after) {
+  return execFileSync('git', ['-c', 'core.quotePath=true', 'diff', '--no-color', '--no-ext-diff', '--no-textconv',
+    '--full-index', '--no-renames', '--submodule=short', '--text', '-U0', '--src-prefix=a/', '--dst-prefix=b/',
+    before, after, '--'], { cwd: repo, env: { ...env, GIT_NO_REPLACE_OBJECTS: '1' }, maxBuffer: 8 << 20 });
+}
+
 export function stats(values) {
   const sorted = values.slice().sort((a, b) => a - b);
   const n = sorted.length;
@@ -96,6 +104,20 @@ export function fixture(repo, s) {
   writeEdits(repo, s.edits);
 }
 
+// The bridge can accept connections before Tauri registers the main window.
+// Probe only for startup. Never replay a measured click or a partially run batch.
+export async function waitForMainWindow(probe, deadline) {
+  for (;;) {
+    try {
+      await probe();
+      return;
+    } catch (error) {
+      if (!error.message?.includes("Window 'main' not found") || Date.now() >= deadline) throw error;
+      await sleep(100);
+    }
+  }
+}
+
 export async function launch(dir, binary, repo, trace, run) {
   const profile = mkdtempSync(join(dir, 'profile-'));
   const childEnv = { ...env, HOME: profile, TMPDIR: profile, OXBOW_MCP_SMOKE_PROFILE: profile };
@@ -129,6 +151,7 @@ export async function launch(dir, binary, repo, trace, run) {
       web.resetInitialization();
       const js = async expression => JSON.parse(await web.executeInWebview(
         'return JSON.stringify(' + expression + ')', 'main', mcpTestIdentifier));
+      await waitForMainWindow(() => js('document.readyState'), deadline);
       await js('((' + install + ')(' + [trace, JSON.stringify(pauses), ready, checkTime, lineCounts, currentTab, commitTarget].join(',') + '),true)');
       await run(js);
     } finally {
@@ -205,7 +228,9 @@ export function jobs(s, codes, mode, block = 0) {
     const subject = code === 'C' ? 'Perf ' + s.name + ' ' + block + '-' + (++commits) : undefined;
     const pause = fast ? 0 : code === 'C' ? pauses.commit : s.name === 'bulk' ? pauses.bulk
       : heavy && 'SU'.includes(code) ? pauses.heavy : pauses.normal;
-    return { code, mode, last: i === codes.length - 1, path: file(index), subject, before, expected, pause, reverse, filter: s.edits > 3, fast };
+    const job = { code, mode, last: i === codes.length - 1, path: file(index), subject, before, expected, pause, reverse, filter: s.edits > 3, fast };
+    if (mode === 'warm' && code === 'C') job.commit_number = commits;
+    return job;
   });
 }
 
@@ -270,6 +295,12 @@ function validate(repo, rows) {
       verifyCommit({ previous: head, subject: row.subject, tree: index }, { sha, parent, tree, subject });
       assert.ok(!commits.has(sha));
       commits.add(sha);
+      if (row.mode === 'warm') {
+        // Reconstruct the verified staged diff outside click timers, before advancing clean.
+        const patch = scannerPatch(repo, clean, index);
+        row.patch_bytes = Buffer.byteLength(patch);
+        row.patch_hash = createHash('sha256').update(patch).digest('hex');
+      }
       head = sha;
       clean = tree;
       row.sha = sha;
@@ -315,15 +346,78 @@ function csv(path, rows) {
   writeFileSync(path, [keys.join(','), ...rows.map(r => keys.map(k => field(r[k])).join(','))].join('\n') + '\n');
 }
 
+const summaryMetrics = ['ui_ms', 'diff_ms', 'counts_backend_ms', 'counts_ui_ms', 'action_processes', 'undo_processes', 'undo_ms', 'non_git_ms',
+  'pre_status', 'refresh_status', 'background_status', 'background_ms', 'fast_import'];
+
 function summarize(rows) {
   const result = {};
   for (const [key, list] of Object.entries(Object.groupBy(rows, r => [r.name, r.mode, r.code].join('/')))) {
     result[key] = {};
-    for (const metric of ['ui_ms', 'diff_ms', 'counts_backend_ms', 'counts_ui_ms', 'action_processes', 'undo_processes', 'undo_ms', 'non_git_ms',
-      'pre_status', 'refresh_status', 'background_status', 'background_ms', 'fast_import']) {
+    for (const metric of summaryMetrics) {
       const values = list.map(r => r[metric]).filter(Number.isFinite);
       if (values.length) result[key][metric] = stats(values);
     }
+  }
+  return result;
+}
+
+function pairedMetric(pairs, metric) {
+  const excluded = [], a = [], b = [];
+  for (const { block, commit_number, A, B } of pairs) {
+    const invalid = [];
+    if (!Number.isFinite(A[metric])) invalid.push('A');
+    if (!Number.isFinite(B[metric])) invalid.push('B');
+    if (invalid.length) excluded.push({ block, commit_number, reason: 'invalid ' + invalid.join('+') });
+    else {
+      a.push(A[metric]);
+      b.push(B[metric]);
+    }
+  }
+  const summary = values => {
+    const { p50, p95 } = stats(values);
+    return { min: Math.min(...values), p50, ...(p95 !== undefined && { p95 }), max: Math.max(...values) };
+  };
+  const sample = a.length ? { n: a.length, A: summary(a), B: summary(b) } : { reason: 'No valid measurements' };
+  return { excluded_count: excluded.length, excluded, ...sample };
+}
+
+function pairIssue(left, right) {
+  if (!left && !right) return 'missing A+B';
+  if (!left || !right) return left ? 'missing B' : 'missing A';
+  if (left.length !== 1 || right.length !== 1) return left.length !== 1 ? 'duplicate A' : 'duplicate B';
+  const A = left[0], B = right[0];
+  if ([A, B].some(r => !r.patch_hash || !Number.isSafeInteger(r.patch_bytes) || r.patch_bytes <= 0)) return 'invalid patch';
+  const inputs = ['patch_hash', 'patch_bytes', 'path', 'reverse', 'edits', 'tracked', 'extra'];
+  if (inputs.some(field => A[field] !== B[field])) return 'different input';
+}
+
+export function pairedCommits(before, after, series, blocks) {
+  const key = r => [r.name, r.block, r.commit_number].join('/');
+  const group = rows => Object.groupBy(rows.filter(r => r.mode === 'warm' && r.code === 'C'), key);
+  const a = group(before), b = group(after);
+  const result = {};
+  for (const { name, warm } of series) {
+    const excluded = [], pairs = [];
+    const count = [...warm].filter(code => code === 'C').length;
+    let warmups = 0;
+    // Visit planned slots, including gaps in both files, in original click order.
+    for (let block = 0; block < blocks; block++) {
+      for (let commit_number = 1; commit_number <= count; commit_number++) {
+        const id = key({ name, block, commit_number });
+        let reason = pairIssue(a[id], b[id]);
+        if (!reason && warmups < 3) {
+          reason = 'warmup';
+          warmups++;
+        }
+        if (reason) excluded.push({ block, commit_number, reason });
+        else pairs.push({ block, commit_number, A: a[id][0], B: b[id][0] });
+      }
+    }
+    const metrics = {};
+    for (const metric of [...summaryMetrics, 'action_ms', 'secrets_ms', 'secrets_processes']) {
+      metrics[metric] = pairedMetric(pairs, metric);
+    }
+    result[name] = { excluded_count: excluded.length, excluded, metrics };
   }
   return result;
 }
@@ -554,6 +648,7 @@ async function main() {
     if (runs.B) {
       const differences = compare(summarize(runs.A.rows), summarize(runs.B.rows));
       csv(join(runs.B.dir, 'comparison.csv'), differences);
+      if (pairedRun) save(join(runs.B.dir, 'paired-commits.json'), pairedCommits(runs.A.rows, runs.B.rows, series, blocks));
       runs.B.manifest.baseline = runs.A.dir;
     }
     for (const run of Object.values(runs)) {

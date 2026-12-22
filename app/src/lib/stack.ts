@@ -1,3 +1,4 @@
+import { secretRecovery } from "./secretRecovery.ts";
 import { offerBackup } from "./backup.ts";
 import type { RepoScope } from "./repoScope";
 // Edit Stack: a stack's commits and branch lines as a plan the user rearranges, the plan as git
@@ -333,18 +334,12 @@ export async function rewordRequest(scope: RepoScope, ctx: BranchContext, row: H
 /** The way out when the secrets check or a check before commit stopped Add to Commit, or the
  *  rebase stopped on conflicts. Going on anyway keeps what was allowed before. */
 function addToCommitRecovery(failure: Failure, action: Action & { kind: "addToCommit" }, status: string, done: string): Recovery | null {
-  const anyway = (next: Action & { kind: "addToCommit" }) => ({ label: "Add Anyway", danger: true, action: next, status, done, recover: (again: Failure) => addToCommitRecovery(again, next, status, done) });
-  if (failure.kind === "secrets")
-    return {
-      title: "Possible secrets in the staged changes",
-      body: ["Oxbow checked the staged lines before making the fixup commit and stopped: these look like a password or key. Once pushed, a secret has to be revoked."],
-      icon: "key",
-      tone: "warn",
-      secrets: failure.secrets ?? [],
-      button: anyway({ ...action, allowSecrets: true }),
-      note: "The changes stay staged. A line with oxbow:allow is never flagged.",
-      close: "Close",
-    };
+  const anyway = (next: Action & { kind: "addToCommit" }) => ({ label: "Add Anyway", danger: true, exception: true, action: next, status, done, recover: (again: Failure) => addToCommitRecovery(again, next, status, done) });
+  if (failure.kind === "secrets") return secretRecovery(failure, action, {
+    status, done, resolveConflicts: true,
+    body: ["Adds the staged changes to ", { code: shortId(action.commit) }, " and rewrites the commits above it."],
+    recover: (again) => addToCommitRecovery(again, action, status, done),
+  });
   if (failure.kind === "check")
     return { ...checkFailed(failure, "making the fixup commit"), button: anyway({ ...action, skipChecks: true }), note: "The changes stay staged.", close: "Close" };
   return stoppedOnConflicts(failure, "rebase");

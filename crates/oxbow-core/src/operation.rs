@@ -8,7 +8,8 @@ pub use analysis::{ConflictDiff, ConflictHistory, ConflictRevision};
 
 use conflicts_parse::{RawChunk, bare, crlf, ends_open, marker_size, parse_merged};
 
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use gix::bstr::ByteSlice;
@@ -22,6 +23,45 @@ use crate::repo::{HeadInfo, RefInfo, RefKind, Repo, branch_label};
 
 /// The label and source commit of a squash merge; `SQUASH_MSG` does not reliably name either.
 const SQUASH_SOURCE: &str = "OXBOW_SQUASH_SOURCE";
+/// Written first, so an incomplete Oxbow squash can't pass as an external one.
+const SQUASH_START: &str = "OXBOW_SQUASH_START";
+
+struct SquashSource {
+    label: String,
+    revision: Option<String>,
+    user_message: bool,
+}
+
+fn forget_squash(dir: &Path) {
+    for name in [SQUASH_SOURCE, SQUASH_START] {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+}
+
+fn write_squash_file(dir: &Path, name: &str, text: &str) -> Result<()> {
+    let error = |e| Error::Git(format!("Could not save {name}: {e}"));
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(error)?;
+    temp.write_all(text.as_bytes()).map_err(error)?;
+    temp.persist(dir.join(name)).map_err(|e| error(e.error))?;
+    Ok(())
+}
+
+pub(crate) fn merge_commit(message: Option<&str>, squash: bool) -> GitCommand {
+    let mut args = vec!["commit".to_owned()];
+    if !crate::config::run_hooks() {
+        args.push("--no-verify".to_owned());
+    }
+    if let Some(message) = message.map(str::trim).filter(|m| !m.is_empty()) {
+        if squash {
+            // Even commit.cleanup=strip must keep issue numbers and other lines starting with #.
+            args.push("--cleanup=verbatim".to_owned());
+        }
+        args.extend(["-m".to_owned(), message.to_owned()]);
+    } else {
+        args.push("--no-edit".to_owned());
+    }
+    GitCommand::new(args)
+}
 
 /// Commits listed per side in a merge preview.
 const PREVIEW_COMMITS: usize = 8;
@@ -75,6 +115,9 @@ pub struct Operation {
     pub incoming: Option<String>,
     /// The commit being merged, replayed, picked or reverted.
     pub commit: Option<CommitBrief>,
+    /// Full recorded source of this squash, independent of the branch label.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub squash_source: Option<String>,
     /// For a merge: commits it brings in.
     pub incoming_count: usize,
     /// For a rebase or `git am`: the commit or patch it stopped on and how many there are,
@@ -362,6 +405,7 @@ impl Repo {
                     .map_or(0, |t| t.seconds),
             });
             Operation {
+                squash_source: None,
                 kind: OperationKind::Am,
                 branch: here.clone(),
                 incoming: None,
@@ -390,6 +434,7 @@ impl Repo {
                 .or_else(|| file("stopped-sha"))
                 .and_then(|sha| brief(&sha));
             Operation {
+                squash_source: None,
                 kind: OperationKind::Rebase,
                 ours_label: onto.clone().unwrap_or_else(|| "the new base".to_owned()),
                 theirs_label: branch.clone().unwrap_or_else(|| "your commit".to_owned()),
@@ -412,6 +457,7 @@ impl Repo {
                 .parse()
                 .unwrap_or(0);
             Operation {
+                squash_source: None,
                 kind: OperationKind::Merge,
                 branch: here.clone(),
                 theirs_label: incoming.clone(),
@@ -427,6 +473,7 @@ impl Repo {
         } else if let Some(sha) = read("CHERRY_PICK_HEAD").or_else(|| read("REVERT_HEAD")) {
             let picking = exists("CHERRY_PICK_HEAD");
             Operation {
+                squash_source: None,
                 kind: if picking {
                     OperationKind::CherryPick
                 } else {
@@ -447,9 +494,18 @@ impl Repo {
                 yours: ConflictSide::Ours,
                 message: read("MERGE_MSG").map(|m| strip_comments(&m)),
             }
-        } else if let Some(message) = read("SQUASH_MSG") {
-            let source = self.squash_source().map(|(label, _)| label);
+        } else if exists("SQUASH_MSG") {
+            let note = self.squash_source();
+            let message = read("SQUASH_MSG").map(|text| {
+                if note.as_ref().is_some_and(|note| note.user_message) {
+                    text
+                } else {
+                    squash_message(&text)
+                }
+            });
+            let source = note.as_ref().map(|note| note.label.clone());
             Operation {
+                squash_source: note.and_then(|note| note.revision),
                 kind: OperationKind::Squash,
                 branch: here.clone(),
                 incoming: source.clone(),
@@ -460,7 +516,7 @@ impl Repo {
                 ours_label: here_label,
                 theirs_label: source.unwrap_or_else(|| "the squashed branch".to_owned()),
                 yours: ConflictSide::Ours,
-                message: Some(squash_message(&message)),
+                message,
             }
         } else if let Some(pending) = self.pending_apply() {
             // Once nothing is conflicted or staged any more the apply was finished some other way.
@@ -471,7 +527,7 @@ impl Repo {
                 .success();
             if conflicted == 0 && !staged {
                 self.forget_apply();
-                let _ = std::fs::remove_file(dir.join(SQUASH_SOURCE));
+                forget_squash(&dir);
                 return Ok(None);
             }
             let stash = self.stashes()?.into_iter().find(|s| s.id == pending.id);
@@ -479,6 +535,7 @@ impl Repo {
                 .as_ref()
                 .map_or_else(|| short(&pending.id), |s| format!("stash@{{{}}}", s.index));
             Operation {
+                squash_source: None,
                 kind: OperationKind::StashApply,
                 branch: here.clone(),
                 incoming: Some(name.clone()),
@@ -492,13 +549,13 @@ impl Repo {
                 message: stash.map(|s| s.title),
             }
         } else {
-            let _ = std::fs::remove_file(dir.join(SQUASH_SOURCE));
+            forget_squash(&dir);
             return Ok(None);
         };
         op.conflicted = self.conflicted_paths()?.len();
         if op.kind != OperationKind::Squash {
             // The note outlives the squash it belongs to only if something went very wrong.
-            let _ = std::fs::remove_file(dir.join(SQUASH_SOURCE));
+            forget_squash(&dir);
         }
         Ok(Some(op))
     }
@@ -849,7 +906,7 @@ impl Repo {
             // A revert brings in the commit's parent, with the commit itself as the base.
             .or_else(|| read("REVERT_HEAD").map(|sha| format!("{sha}^")))
             // Legacy squashes passed the short name to Git, which could select a tag.
-            .or_else(|| self.squash_source().map(|(label, revision)| revision.unwrap_or(label)))
+            .or_else(|| self.squash_source().map(|note| note.revision.unwrap_or(note.label)))
             .or_else(|| self.pending_apply().map(|apply| apply.id))
     }
 
@@ -1093,25 +1150,103 @@ impl Repo {
         std::fs::write(&file, text).map_err(|err| Error::Git(format!("could not write {path}: {err}")))
     }
 
-    fn squash_source(&self) -> Option<(String, Option<String>)> {
+    fn squash_source(&self) -> Option<SquashSource> {
         let note = std::fs::read_to_string(self.git_dir().join(SQUASH_SOURCE)).ok()?;
         let mut lines = note.trim().lines();
         let label = lines.next()?.to_owned();
         // A one-line note from an older version only recorded the branch's name.
-        let revision = lines.next().filter(|line| !line.is_empty()).map(str::to_owned);
-        Some((label, revision))
+        let revision = lines.next();
+        if revision.is_some_and(|id| !crate::cli::is_oid(id)) {
+            return None;
+        }
+        Some(SquashSource {
+            label,
+            revision: revision.map(str::to_owned),
+            user_message: lines.next() == Some("user"),
+        })
+    }
+
+    pub(crate) fn begin_squash(&self, branch: &str, revision: &str) -> Result<()> {
+        let reference = self.branch_revision(branch);
+        let dir = self.git_dir();
+        if dir.join("SQUASH_MSG").exists() {
+            return Err(crate::secrets::changed());
+        }
+        write_squash_file(&dir, SQUASH_START, &format!("{reference}\n{revision}\n"))
+    }
+
+    pub(crate) fn cancel_squash_start(&self) {
+        let dir = self.git_dir();
+        if !dir.join("SQUASH_MSG").exists() {
+            forget_squash(&dir);
+        }
     }
 
     /// After `git merge --squash` stopped on conflicts, or merged before a commit that may fail:
     /// keep what the user chose for the commit that finishes it. Git drops the `-m` message there, and `SQUASH_MSG` alone does not say
     /// which branch was squashed, so Oxbow writes both down beside it.
-    pub(crate) fn remember_squash(&self, branch: &str, revision: &str, message: Option<&str>) {
+    pub(crate) fn remember_squash(&self, branch: &str, revision: &str, message: Option<&str>) -> Result<()> {
         let dir = self.git_dir();
-        if let Some(message) = message.map(str::trim).filter(|m| !m.is_empty()) {
-            let _ = std::fs::write(dir.join("SQUASH_MSG"), format!("{message}\n"));
+        let reference = self.branch_revision(branch);
+        let start = dir.join(SQUASH_START);
+        if std::fs::read_to_string(&start).as_deref().ok() != Some(&format!("{reference}\n{revision}\n")) {
+            write_squash_file(&dir, SQUASH_START, &format!("{reference}\n{revision}\n"))?;
         }
+        let origin = if let Some(message) = message.map(str::trim).filter(|m| !m.is_empty()) {
+            write_squash_file(&dir, "SQUASH_MSG", &format!("{message}\n"))?;
+            "user"
+        } else {
+            "git"
+        };
         let label = branch_label(branch);
-        let _ = std::fs::write(dir.join(SQUASH_SOURCE), format!("{label}\n{revision}\n"));
+        write_squash_file(&dir, SQUASH_SOURCE, &format!("{label}\n{revision}\n{origin}\n"))
+    }
+
+    /// Only external squashes have no Oxbow files. A partial write must stop Continue,
+    /// but leave the operation visible for recovery and Abort.
+    pub(crate) fn checked_squash_source(&self) -> Result<Option<String>> {
+        let dir = self.git_dir();
+        let read = |name| match std::fs::read_to_string(dir.join(name)) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::Git(format!("Could not read {name}: {e}"))),
+        };
+        let start = read(SQUASH_START)?;
+        let note = read(SQUASH_SOURCE)?;
+        if start.is_none() && note.is_none() {
+            return Ok(None);
+        }
+        let incomplete = || {
+            Error::Git(
+                "The squash source is incomplete. Review the staged changes and commit manually or abort.".into(),
+            )
+        };
+        let note = note.ok_or_else(incomplete)?;
+        let fields = note.lines().collect::<Vec<_>>();
+        let (reference, revision) = match (start, fields.as_slice()) {
+            // Older versions saved a label and an OID without the original ref namespace.
+            (None, [label, oid]) => (self.branch_revision(label), *oid),
+            (Some(start), [label, oid, "git" | "user"]) => {
+                let (reference, saved) = start.trim_end().split_once('\n').ok_or_else(incomplete)?;
+                if saved != *oid || branch_label(reference) != *label {
+                    return Err(incomplete());
+                }
+                (reference.to_owned(), *oid)
+            }
+            _ => return Err(incomplete()),
+        };
+        if reference.is_empty() || !crate::cli::is_oid(revision) {
+            return Err(incomplete());
+        }
+        if read("SQUASH_MSG")?.is_none_or(|m| m.trim().is_empty()) {
+            return Err(Error::Git("The saved squash message is missing or empty.".into()));
+        }
+        if self.rev(&reference).as_deref() != Some(revision) {
+            return Err(Error::Changed(
+                "The squash source changed. Review the staged changes and commit manually or abort.".into(),
+            ));
+        }
+        Ok(Some(revision.to_owned()))
     }
 
     pub(crate) fn plan_merge(
@@ -1148,18 +1283,10 @@ impl Repo {
                 let source = self
                     .rev(&reference)
                     .ok_or_else(|| Error::Git(format!("Cannot find {branch}")))?;
-                let mut commit = vec!["commit".to_owned()];
-                if !crate::config::run_hooks() {
-                    commit.push("--no-verify".to_owned());
-                }
-                match message.map(str::trim).filter(|m| !m.is_empty()) {
-                    Some(message) => commit.extend(["-m".to_owned(), message.to_owned()]),
-                    None => commit.push("--no-edit".to_owned()),
-                }
                 vec![
                     GitCommand::new(["merge", "--squash", &source])
                         .comment(format!("--squash: stage all of {branch}’s changes, without a commit")),
-                    GitCommand::new(commit).comment(format!("one new commit on {here}; {branch} stays as it is")),
+                    merge_commit(message, true).comment(format!("one new commit on {here}; {branch} stays as it is")),
                 ]
             }
             MergeMethod::Rebase => {
@@ -1188,21 +1315,14 @@ impl Repo {
     pub(crate) fn plan_continue(&self, message: Option<&str>) -> Result<Vec<GitCommand>> {
         let op = self.current_operation()?;
         // git's own message would keep its `# Conflicts:` lines with `--no-edit`.
-        let message = message
-            .or(op.message.as_deref())
-            .map(str::trim)
-            .filter(|m| !m.is_empty());
-        let commit = |comment: &str| {
-            let mut args = vec!["commit".to_owned()];
-            match message {
-                Some(message) => args.extend(["-m".to_owned(), message.to_owned()]),
-                None => args.push("--no-edit".to_owned()),
-            }
-            GitCommand::new(args).comment(comment)
-        };
+        let message = message.or(op.message.as_deref());
         let mut commands = vec![match op.kind {
-            OperationKind::Merge => commit("records the merge, with both branches as its parents"),
-            OperationKind::Squash => commit("one new commit with all the squashed changes"),
+            OperationKind::Merge => {
+                merge_commit(message, false).comment("records the merge, with both branches as its parents")
+            }
+            OperationKind::Squash => {
+                merge_commit(message, true).comment("one new commit with all the squashed changes")
+            }
             OperationKind::Rebase => {
                 GitCommand::new(["rebase", "--continue"]).comment("commits the resolved files and replays the rest")
             }

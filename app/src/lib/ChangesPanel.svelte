@@ -9,7 +9,7 @@
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { pressed } from "./shortcuts";
   import { stopped } from "./api";
-  import { diffSettings, wholeByDefault } from "./prefs.svelte";
+  import { diffSettings, prefs, wholeByDefault } from "./prefs.svelte";
   import { type Part, type Request } from "./confirm.svelte";
   import type { Action, ChangelistEdit, FileChange, FileDiff, FilePart, Hunk, HistoryRow, Moving, Side, WorkingTree } from "./types";
   import { lane, plate, shortId, splitPath, tint, fileDeletionWidth } from "./format";
@@ -499,14 +499,14 @@
   });
 
   $effect(() => {
-    if (mainDiff) reads.show(shown, whole, diffSettings(), grouped, shown?.kind === "all" ? diffMatch : undefined);
+    if (mainDiff) reads.show(shown, whole, diffSettings(), grouped, shown?.kind === "all" ? diffMatch : undefined, prefs.secretRulesRevision);
   });
 
   $effect(() => {
     if (!allDiffs) return;
     for (const { files, side, group, read } of filteredSections) {
       const target: Shown | null = files.length ? { kind: "files", side, list: idOf(group), paths: files.map((f) => f.path) } : null;
-      read.show(target, whole, diffSettings(), grouped);
+      read.show(target, whole, diffSettings(), grouped, undefined, prefs.secretRulesRevision);
     }
   });
 

@@ -106,6 +106,12 @@ pub struct GitCommand {
     /// Before running, stop when the secrets check finds something in the staged lines, as a
     /// commit does; for a commit that stages its files in an earlier command of the same action.
     pub secrets_check: bool,
+    /// Original path names used to construct commit --only, before staging.
+    pub(crate) only_paths: Vec<String>,
+    /// Both pipes must reach EOF for this read to be trusted, even if Git exits successfully.
+    require_eof: bool,
+    /// A disposable index must not depend on sharedindex files stored beside the real one.
+    single_index: bool,
     /// How long it may print nothing before it is taken to hang and stopped; `None` for one
     /// someone waits on, who can Stop it and may have a dialog to answer. Not shown.
     pub quiet_limit: Option<Duration>,
@@ -134,6 +140,9 @@ impl GitCommand {
             only_if_moved: None,
             expected_stashes: None,
             secrets_check: false,
+            only_paths: Vec::new(),
+            require_eof: false,
+            single_index: false,
             quiet_limit: Some(QUIET_LIMIT),
         }
     }
@@ -150,6 +159,16 @@ impl GitCommand {
 
     pub fn with_progress(mut self) -> Self {
         self.progress = true;
+        self
+    }
+
+    pub(crate) fn single_index(mut self) -> Self {
+        self.single_index = true;
+        self
+    }
+
+    pub(crate) fn require_eof(mut self) -> Self {
+        self.require_eof = true;
         self
     }
 
@@ -215,6 +234,9 @@ impl GitCommand {
             let after_subcommand = args.len() - following.len();
             let at = after_subcommand + usize::from(subcommand == "submodule" && !following.is_empty());
             args.insert(at, "--progress");
+        }
+        if self.single_index && self.program.is_none() {
+            args.splice(..0, ["-c", "core.splitIndex=false"]);
         }
         args
     }
@@ -925,6 +947,10 @@ enum Piece {
     Err(Vec<u8>),
     /// One of the two pipes ended.
     Closed,
+    ReadFailed {
+        stderr: bool,
+        kind: std::io::ErrorKind,
+    },
 }
 
 /// Feed `input` to `child`, read what it prints and wait for it. It is stopped with all it
@@ -936,7 +962,7 @@ fn wait_for(
     log: console::Started,
     input: Option<&[u8]>,
     cancel: Option<&AtomicBool>,
-    mut keep: Keep<'_>,
+    keep: Keep<'_>,
 ) -> Result<Waited> {
     let (send, receive) = mpsc::sync_channel(16);
     pump(child.stdout.take(), false, send.clone());
@@ -954,6 +980,17 @@ fn wait_for(
             }
         });
     }
+    receive_output(child, command, log, receive, cancel, keep)
+}
+
+fn receive_output(
+    child: &mut Child,
+    command: &GitCommand,
+    log: console::Started,
+    receive: mpsc::Receiver<Piece>,
+    cancel: Option<&AtomicBool>,
+    mut keep: Keep<'_>,
+) -> Result<Waited> {
     let mut stdout = Vec::new();
     let mut stderr = Tail::new(MAX_KEPT_BYTES);
     let mut open = 2;
@@ -962,13 +999,7 @@ fn wait_for(
     let mut exited: Option<(std::process::ExitStatus, Instant)> = None;
     let gave_up = loop {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            if exited.is_none() {
-                kill_tree(child);
-                let _ = child.wait();
-            }
-            let output = log.output();
-            log.stopped(output);
-            return Err(Error::Cancelled);
+            break Err(Error::Cancelled);
         }
         if exited.is_none() {
             match child.try_wait() {
@@ -980,28 +1011,9 @@ fn wait_for(
             }
         }
         match exited {
-            Some(_) if open == 0 => break None,
-            // Exited, but something it left running holds its output: what came is all.
-            Some((_, at)) if at.elapsed() >= AFTER_EXIT && !matches!(keep, Keep::Stream(_)) => {
-                while let Ok(piece) = receive.try_recv() {
-                    match piece {
-                        Piece::Out(bytes) => {
-                            if append_output(&mut stdout, &bytes, &keep) {
-                                cut = true;
-                                break;
-                            }
-                        }
-                        Piece::Err(bytes) => stderr.push(&bytes),
-                        Piece::Closed => {}
-                    }
-                }
-                break None;
-            }
-            Some((_, at)) if at.elapsed() >= AFTER_EXIT && heard.elapsed() >= AFTER_EXIT => {
-                break Some("its output did not close".into());
-            }
+            Some(_) if open == 0 => break Ok(None),
             None if command.quiet_limit.is_some_and(|limit| heard.elapsed() >= limit) => {
-                break Some(quiet_note(command.quiet_limit.unwrap_or_default()));
+                break Ok(Some(quiet_note(command.quiet_limit.unwrap_or_default())));
             }
             _ => {}
         }
@@ -1010,39 +1022,65 @@ fn wait_for(
             std::thread::sleep(Duration::from_millis(1));
             continue;
         }
-        match receive.recv_timeout(Duration::from_millis(20)) {
+        // After exit a hook's background job may hold a pipe open. Drain queued messages
+        // before deciding it is idle, including errors and EOF already waiting for us.
+        let past_exit = exited.is_some_and(|(_, at)| at.elapsed() >= AFTER_EXIT);
+        let need_end = command.require_eof || matches!(keep, Keep::Stream(_));
+        let wait = if past_exit && (!need_end || heard.elapsed() >= AFTER_EXIT) {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(20)
+        };
+        match receive.recv_timeout(wait) {
             Ok(Piece::Out(bytes)) => {
-                heard = Instant::now();
                 if let Keep::Stream(consume) = &mut keep {
                     if let Err(error) = consume(&bytes) {
-                        if exited.is_none() {
-                            kill_tree(child);
-                            let _ = child.wait();
-                        }
-                        let output = log.output();
-                        log.stopped(output);
-                        return Err(error);
+                        break Err(error);
                     }
+                    heard = Instant::now();
                     continue;
                 }
+                heard = Instant::now();
                 if append_output(&mut stdout, &bytes, &keep) {
                     cut = true;
-                    break None;
+                    break Ok(None);
                 }
                 if let Keep::All(max) = keep
                     && stdout.len() > max
                 {
                     stdout.clear();
-                    break Some(format!("it printed more than {} MB", max.div_ceil(1024 * 1024)));
+                    break Ok(Some(format!("it printed more than {} MB", max.div_ceil(1024 * 1024))));
                 }
             }
             Ok(Piece::Err(bytes)) => {
                 heard = Instant::now();
                 stderr.push(&bytes);
             }
-            Ok(Piece::Closed) => open -= 1,
+            Ok(Piece::ReadFailed { stderr, kind }) if command.require_eof => {
+                let pipe = if stderr { "stderr" } else { "stdout" };
+                break Err(Error::Git(format!("could not read Git {pipe} ({kind:?})")));
+            }
+            Ok(Piece::Closed | Piece::ReadFailed { .. }) => open -= 1,
+            Err(mpsc::RecvTimeoutError::Timeout) if wait.is_zero() => {
+                break Ok(need_end.then(|| "its output did not close".into()));
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) if command.require_eof => {
+                break Err(Error::Git("Git output channel disconnected".into()));
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => open = 0,
+        }
+    };
+    let gave_up = match gave_up {
+        Ok(why) => why,
+        Err(error) => {
+            if exited.is_none() {
+                kill_tree(child);
+                let _ = child.wait();
+            }
+            let output = log.output();
+            log.stopped(output);
+            return Err(error);
         }
     };
     let stderr = stderr.finish();
@@ -1074,7 +1112,7 @@ fn wait_for(
     })
 }
 
-/// Read `pipe` on a thread of its own, sending what comes as it comes, then [`Piece::Closed`].
+/// A pipe sends exactly one terminal message unless the receiver has stopped.
 fn pump(pipe: Option<impl Read + Send + 'static>, stderr: bool, send: mpsc::SyncSender<Piece>) {
     std::thread::spawn(move || {
         if let Some(mut pipe) = pipe {
@@ -1084,7 +1122,13 @@ fn pump(pipe: Option<impl Read + Send + 'static>, stderr: bool, send: mpsc::Sync
                     Ok(0) => break,
                     Ok(n) => n,
                     Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
+                    Err(err) => {
+                        let _ = send.send(Piece::ReadFailed {
+                            stderr,
+                            kind: err.kind(),
+                        });
+                        return;
+                    }
                 };
                 let bytes = buffer[..n].to_vec();
                 // Nobody reads any more: the command was stopped, or left this pipe open.
@@ -1095,8 +1139,13 @@ fn pump(pipe: Option<impl Read + Send + 'static>, stderr: bool, send: mpsc::Sync
                     return;
                 }
             }
+            let _ = send.send(Piece::Closed);
+        } else {
+            let _ = send.send(Piece::ReadFailed {
+                stderr,
+                kind: std::io::ErrorKind::NotConnected,
+            });
         }
-        let _ = send.send(Piece::Closed);
     });
 }
 
@@ -1257,8 +1306,12 @@ pub fn run_streaming_in(
             receive.recv_timeout(Duration::from_millis(50))
         };
         match next {
-            Ok(line) => {
+            Ok((mut line, cut)) => {
                 heard = Instant::now();
+                // A prefix can be too short to match the secret that straddled the limit.
+                if cut {
+                    line.text = console::MASK.to_owned();
+                }
                 if !line.progress {
                     let all = if line.stderr {
                         &mut output.stderr
@@ -1268,7 +1321,10 @@ pub fn run_streaming_in(
                     all.push_str(&line.text);
                     all.push('\n');
                     keep_tail(all, MAX_KEPT_BYTES);
-                    logged.push(&line.text, line.stderr);
+                    logged.push_diagnostic(console::Line {
+                        text: line.text.clone(),
+                        stderr: line.stderr,
+                    });
                     dirty = true;
                 }
                 on_line(line);
@@ -1346,44 +1402,60 @@ fn keep_tail(text: &mut String, max: usize) {
     text.replace_range(..start, CUT);
 }
 
-/// Read `pipe` on a thread of its own, sending each line split at `\n` or `\r`, at most
-/// [`MAX_LINE_BYTES`] of it.
+/// Each pipe tracks its own private keys. Only complete lines can be masked reliably.
 fn read_lines(
     mut pipe: impl Read + Send + 'static,
     stderr: bool,
-    send: mpsc::SyncSender<OutputLine>,
+    send: mpsc::SyncSender<(OutputLine, bool)>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut pending: Vec<u8> = Vec::new();
         let mut cut = false;
+        let mut in_key = false;
         let mut buffer = [0u8; 4096];
-        let emit = |bytes: &[u8], cut: bool, progress: bool| {
-            let mut text = String::from_utf8_lossy(bytes).trim_end().to_owned();
-            if cut {
-                text.push_str(" …");
-            }
-            if !text.is_empty() {
-                let _ = send.send(OutputLine { text, stderr, progress });
+        let emit = |bytes: &[u8], cut: bool, progress: bool, in_key: &mut bool| {
+            let raw = String::from_utf8_lossy(bytes);
+            let text = if cut {
+                *in_key = console::key_state(&raw, *in_key);
+                String::new()
+            } else {
+                let raw = raw.trim_end();
+                if raw.is_empty() {
+                    return;
+                }
+                console::diagnostic_line(raw, stderr, in_key).text
+            };
+            if cut || !text.is_empty() {
+                let _ = send.send((OutputLine { text, stderr, progress }, cut));
             }
         };
         loop {
             let n = match pipe.read(&mut buffer) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => break,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    cut = true;
+                    break;
+                }
                 Ok(n) => n,
             };
             for &byte in &buffer[..n] {
                 if byte == b'\n' || byte == b'\r' {
-                    emit(&pending, cut, byte == b'\r');
+                    emit(&pending, cut, byte == b'\r', &mut in_key);
                     pending.clear();
                     cut = false;
-                } else if pending.len() < MAX_LINE_BYTES {
-                    pending.push(byte);
                 } else {
-                    cut = true;
+                    if pending.len() == MAX_LINE_BYTES {
+                        cut = true;
+                        in_key = console::key_state(&String::from_utf8_lossy(&pending), in_key);
+                        // Keep enough overlap for a PEM delimiter crossing the boundary.
+                        pending.drain(..MAX_LINE_BYTES - 128);
+                    }
+                    pending.push(byte);
                 }
             }
         }
-        emit(&pending, cut, false);
+        emit(&pending, cut, false, &mut in_key);
     })
 }
 
@@ -1642,10 +1714,247 @@ mod tests {
         read_lines(std::io::Cursor::new(data.into_bytes()), false, send)
             .join()
             .unwrap();
-        let lines: Vec<OutputLine> = receive.iter().collect();
+        let lines: Vec<_> = receive.iter().collect();
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].text.len(), MAX_LINE_BYTES + " …".len());
-        assert_eq!(lines[1].text, "next");
+        assert!(lines[0].1 && !lines[1].1);
+        assert!(lines[0].0.text.is_empty());
+        assert_eq!(lines[1].0.text, "next");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn streaming_masks_cut_lines_before_events() {
+        let token = concat!("ghp_", "0123456789abcdefABCDEF");
+        let pem = concat!(
+            "-----BEGIN ",
+            "PRIVATE KEY-----\nbody-data\n-----END PRIVATE KEY-----\nsafe …\n"
+        );
+        let cut = format!("{}{token}", "x".repeat(MAX_LINE_BYTES - 11));
+        let mut text = format!("{cut}\n{cut}\r{token}\r{token}\n{pem}");
+        for offset in [MAX_LINE_BYTES - 11, MAX_LINE_BYTES * 3] {
+            text.push_str(&"x".repeat(offset));
+            text.push_str(pem);
+        }
+        for stderr in [false, true] {
+            for main in [false, true] {
+                for code in [0, 3] {
+                    let dir = tempfile::tempdir().unwrap();
+                    std::fs::create_dir(dir.path().join(".git")).unwrap();
+                    std::fs::write(dir.path().join("input"), &text).unwrap();
+                    let redirect = if stderr { " >&2" } else { "" };
+                    let script = format!("cat input{redirect}; exit {code}");
+                    let command = GitCommand::new(["-c", &script]).program("sh");
+                    let mut lines = Vec::new();
+                    let live = std::rc::Rc::new(std::cell::Cell::new(false));
+                    let seen = live.clone();
+                    let safe = |s: &str| !s.contains("ghp_012") && !s.contains("body-data");
+                    let result = console::observe(
+                        move |entry| {
+                            for ran in &entry.commands {
+                                assert!(ran.output.iter().all(|l| safe(&l.text)));
+                                if ran.running && !ran.output.is_empty() {
+                                    seen.set(true);
+                                }
+                            }
+                        },
+                        || {
+                            console::scope(Some(dir.path()), console::EntryKind::Action, "Test", || {
+                                let run = || {
+                                    run_streaming_in(
+                                        dir.path(),
+                                        &command,
+                                        &mut |line| lines.push(line),
+                                        &AtomicBool::new(false),
+                                    )
+                                };
+                                if main {
+                                    console::main(run)
+                                } else {
+                                    console::role("check", run)
+                                }
+                            })
+                        },
+                    );
+                    assert!(live.get());
+                    assert!(lines.iter().all(|l| safe(&l.text) && l.stderr == stderr));
+                    assert_eq!(lines[0].text, "••••••");
+                    assert!(lines[1].progress && lines[2].progress);
+                    assert_eq!(lines.last().unwrap().text, "safe …");
+                    let log = std::fs::read_to_string(console::log_file(dir.path()).unwrap()).unwrap();
+                    assert!(safe(&log) && log.contains("safe …"));
+                    match result {
+                        Ok(out) if code == 0 => assert!(safe(&out.stdout) && safe(&out.stderr)),
+                        Err(Error::Command { output, .. }) if code != 0 => assert!(safe(&output)),
+                        _ => panic!("unexpected command result"),
+                    }
+                }
+            }
+        }
+    }
+
+    // Both channels are supplied by the test. Wait for a successful exit before processing
+    // them so the result cannot depend on which thread first noticed the child exiting.
+    fn after_exit(receive: mpsc::Receiver<Piece>, strict: bool, stop: bool, keep: Keep<'_>) -> Result<Waited> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut command = GitCommand::new(["--version"]);
+        if strict {
+            command = command.require_eof();
+        }
+        let log = console::started(dir.path(), &command.display());
+        let (mut child, log) = start(command_in(dir.path(), &command), false, log).unwrap();
+        assert!(child.wait().unwrap().success());
+        receive_output(&mut child, &command, log, receive, Some(&AtomicBool::new(stop)), keep)
+    }
+
+    #[test]
+    fn scan_requires_clean_eof() {
+        struct Pipe {
+            bytes: std::io::Cursor<Vec<u8>>,
+            interrupt: bool,
+            fail: bool,
+        }
+        impl Read for Pipe {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if std::mem::take(&mut self.interrupt) {
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                let n = self.bytes.read(buf)?;
+                if n == 0 && self.fail {
+                    return Err(std::io::Error::other("sensitive diagnostic"));
+                }
+                Ok(n)
+            }
+        }
+        let pumps = |patch: &str, fail: Option<bool>| {
+            let (send, receive) = mpsc::sync_channel(16);
+            for stderr in [false, true] {
+                let data = if stderr { "ordinary stderr" } else { patch };
+                let pipe = Pipe {
+                    bytes: std::io::Cursor::new(data.as_bytes().to_vec()),
+                    interrupt: true,
+                    fail: Some(stderr) == fail,
+                };
+                // In the stderr failure case, the entire patch must already be in the queue.
+                let (writer, pieces) = mpsc::sync_channel(4);
+                pump(Some(pipe), stderr, writer);
+                for piece in pieces {
+                    send.send(piece).unwrap();
+                }
+            }
+            receive
+        };
+        let changes = |count| {
+            format!(
+                "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -0,0 +1,{count} @@\n{}",
+                "+password=testing123\n".repeat(count)
+            )
+        };
+        for patch in ["diff --gi".to_string(), changes(1), changes(51)] {
+            for stderr in [false, true] {
+                for stream in [false, true] {
+                    let mut consume = |_: &[u8]| Ok(());
+                    let keep = if stream {
+                        Keep::Stream(&mut consume)
+                    } else {
+                        Keep::All(MAX_OUTPUT_BYTES)
+                    };
+                    let Err(Error::Git(reason)) = after_exit(pumps(&patch, Some(stderr)), true, false, keep) else {
+                        panic!("exit 0 with a broken pipe must fail");
+                    };
+                    assert!(reason.contains(if stderr { "stderr" } else { "stdout" }));
+                    assert!(!reason.contains("sensitive"));
+                }
+            }
+        }
+        for (strict, failure) in [(true, None), (false, Some(false)), (false, Some(true))] {
+            let out = after_exit(
+                pumps("no final LF", failure),
+                strict,
+                false,
+                Keep::All(MAX_OUTPUT_BYTES),
+            )
+            .unwrap();
+            assert_eq!(out.stdout, b"no final LF");
+            assert_eq!(out.stderr, b"ordinary stderr");
+        }
+        for stop in [false, true] {
+            let (send, receive) = mpsc::sync_channel(16);
+            send.send(Piece::Closed).unwrap();
+            drop(send);
+            let result = after_exit(receive, true, stop, Keep::All(MAX_OUTPUT_BYTES));
+            if stop {
+                assert!(matches!(result, Err(Error::Cancelled)));
+            } else {
+                assert!(matches!(result, Err(Error::Git(_))));
+            }
+        }
+
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let command = GitCommand::new(["30"]).program("sleep").require_eof();
+            let log = console::started(dir.path(), &command.display());
+            let (mut child, log) = start(command_in(dir.path(), &command), false, log).unwrap();
+            let result = receive_output(
+                &mut child,
+                &command,
+                log,
+                pumps("patch", Some(false)),
+                None,
+                Keep::All(MAX_OUTPUT_BYTES),
+            );
+            assert!(matches!(result, Err(Error::Git(_))));
+            assert!(child.try_wait().unwrap().is_some_and(|s| !s.success()));
+        }
+    }
+
+    #[test]
+    fn slow_consumer_does_not_time_out() {
+        for (more, fail) in [(false, false), (true, false), (true, true)] {
+            let (send, receive) = mpsc::sync_channel(16);
+            send.send(Piece::Out(b"patch".to_vec())).unwrap();
+            if more {
+                send.send(Piece::Out(b" end".to_vec())).unwrap();
+            }
+            send.send(Piece::Closed).unwrap();
+            send.send(if fail {
+                Piece::ReadFailed {
+                    stderr: true,
+                    kind: std::io::ErrorKind::Other,
+                }
+            } else {
+                Piece::Closed
+            })
+            .unwrap();
+            let mut bytes = Vec::new();
+            let mut consume = |chunk: &[u8]| {
+                if bytes.is_empty() {
+                    std::thread::sleep(AFTER_EXIT + Duration::from_millis(20));
+                }
+                bytes.extend_from_slice(chunk);
+                Ok(())
+            };
+            let result = after_exit(receive, true, false, Keep::Stream(&mut consume));
+            if fail {
+                assert!(matches!(result, Err(Error::Git(_))));
+            } else {
+                result.unwrap();
+            }
+            assert_eq!(bytes, if more { b"patch end".as_slice() } else { b"patch" });
+        }
+        for stream in [false, true] {
+            let (_send, receive) = mpsc::sync_channel(16);
+            let mut consume = |_: &[u8]| Ok(());
+            let keep = if stream {
+                Keep::Stream(&mut consume)
+            } else {
+                Keep::All(MAX_OUTPUT_BYTES)
+            };
+            let result = after_exit(receive, true, false, keep);
+            assert!(
+                matches!(result, Err(Error::Command { output, .. }) if output.contains("its output did not close"))
+            );
+        }
     }
 
     #[cfg(unix)]

@@ -4,25 +4,53 @@
 //! works together with the user's own patterns from Settings. A line holding `oxbow:allow` (or
 //! gitleaks' `gitleaks:allow`) is never flagged.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, RwLock};
+mod assignments;
+#[cfg(test)]
+mod corpus;
+mod formats;
+mod patch;
+mod protocols;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+pub(crate) mod support;
 
-use regex::{Regex, RegexBuilder};
+pub(crate) mod guard;
+mod rules;
+use guard::{FrozenInput, SecretState, SecretTarget};
+use rules::OwnRule;
+#[cfg(test)]
+use rules::compile;
+pub use rules::{
+    PatternIssue, PatternProblem, secret_rules_revision, set_secret_policy, set_secrets_check, validate_secret_patterns,
+};
+pub(crate) use rules::{RuleSet, rules_snapshot};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::GitCommand;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::repo::Repo;
-
-static CHECK: AtomicBool = AtomicBool::new(true);
-static OWN: RwLock<Vec<OwnRule>> = RwLock::new(Vec::new());
 
 /// More findings than this are not listed: the sheet would be no clearer.
 const MAX_FINDINGS: usize = 50;
-/// Longer lines (minified code, data) are not searched.
-const MAX_LINE: usize = 4000;
-/// The masked line is cut to about this many characters.
-const SHOWN: usize = 120;
+pub(crate) const LINE_LIMIT: usize = 8 * 1024 * 1024;
+pub(crate) const SPAN_LIMIT: usize = 1024;
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SecretReport {
+    pub findings: Vec<SecretFinding>,
+    pub truncated: bool,
+    pub(crate) approval: Option<String>,
+    pub(crate) retry_fix_expect: Option<Box<crate::fix::FixExpect>>,
+}
+
+impl std::fmt::Debug for SecretReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretReport")
+            .field("findings", &self.findings)
+            .field("truncated", &self.truncated)
+            .finish_non_exhaustive()
+    }
+}
 
 /// An added line that looks like it holds a secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -33,8 +61,9 @@ pub struct SecretFinding {
     pub line: u32,
     /// What it looks like, e.g. "GitHub token".
     pub kind: String,
-    /// The line with the secret masked, e.g. `TOKEN = "ghp_••••••5Gt"`.
+    /// An opaque placeholder, never a slice of the source.
     pub masked: String,
+    pub can_unstage: bool,
 }
 
 /// A signature of the user's own, from Settings.
@@ -45,7 +74,7 @@ pub struct SecretPattern {
     pub pattern: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PatternKind {
     /// A variable or key name, `*` for any characters, matched without regard to case; a line
@@ -55,351 +84,281 @@ pub enum PatternKind {
     Text,
 }
 
-enum OwnRule {
-    Name { name: Regex, label: String },
-    Text { text: Regex, label: String },
-}
-
-/// Whether to check commits, and the user's own patterns. A pattern that doesn't compile is
-/// left out; Settings refuses those anyway.
-pub fn set_secrets_check(on: bool, patterns: &[SecretPattern]) {
-    CHECK.store(on, Ordering::Relaxed);
-    let rules = patterns.iter().filter_map(compile).collect();
-    *OWN.write().expect("secret patterns lock") = rules;
-}
-
 pub(crate) fn check_secrets() -> bool {
-    CHECK.load(Ordering::Relaxed)
+    rules_snapshot().enabled
 }
 
-fn compile(pattern: &SecretPattern) -> Option<OwnRule> {
-    let text = pattern.pattern.trim();
-    if text.is_empty() {
-        return None;
-    }
-    let label = format!("Matches {text}");
-    match pattern.kind {
-        PatternKind::Name => {
-            let glob = text.split('*').map(regex::escape).collect::<Vec<_>>().join(".*");
-            let name = RegexBuilder::new(&format!("^{glob}$"))
-                .case_insensitive(true)
-                .build()
-                .ok()?;
-            Some(OwnRule::Name { name, label })
-        }
-        PatternKind::Text => Some(OwnRule::Text {
-            text: Regex::new(text).ok()?,
-            label,
-        }),
+impl RuleSet {
+    pub(crate) fn check_line(&self, line: &str, path: Option<&str>) -> Option<(String, (usize, usize))> {
+        first_hit(line, path, &self.own)
     }
 }
 
-/// Well-known key formats: what they are called, and the expression.
-static FORMATS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
-    [
-        ("Private key", r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----"),
-        ("AWS access key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
-        (
-            "GitHub token",
-            r"\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{40,}",
-        ),
-        ("GitLab token", r"\bglpat-[A-Za-z0-9_-]{20,}"),
-        ("Slack token", r"\bxox[abposr]-[A-Za-z0-9-]{10,}"),
-        (
-            "Slack webhook",
-            r"hooks\.slack\.com/services/T[A-Za-z0-9]+/B[A-Za-z0-9]+/[A-Za-z0-9]+",
-        ),
-        ("Stripe key", r"\b[sr]k_(?:live|test)_[0-9A-Za-z]{16,}"),
-        ("Google API key", r"\bAIza[0-9A-Za-z_-]{35}\b"),
-        ("Anthropic API key", r"\bsk-ant-[A-Za-z0-9_-]{32,}"),
-        ("OpenAI API key", r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}"),
-        (
-            "Password in URL",
-            r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/@]+:([^\s:/@]{3,})@",
-        ),
-    ]
-    .into_iter()
-    .map(|(kind, re)| (kind, Regex::new(re).expect("built-in secret rule")))
-    .collect()
-});
-
-/// `NAME = value`, `NAME: value`, `"NAME": "value"`, `NAME := value`, `NAME => value`; the
-/// name may be quoted, and `export`, `const` and the like before it don't matter.
-static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?:^|[^A-Za-z0-9_$])["']?([A-Za-z_$][A-Za-z0-9_.$-]*)["']?\s*(?::=|=>|=|:)\s*"#)
-        .expect("assignment rule")
-});
-
-/// Names that hold a secret: API keys, secrets, tokens, passwords and credentials.
-static SECRET_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)api_?key|access_?key|private_?key|secret|token|passw(?:or)?d|\bpwd\b|_pwd\b|credential")
-        .expect("secret name rule")
-});
-
-/// What a secret name holds, for the sheet.
-fn name_kind(name: &str) -> &'static str {
-    let lower = name.to_ascii_lowercase();
-    if lower.contains("pass") || lower.contains("pwd") {
-        "Password"
-    } else if lower.contains("token") {
-        "Token"
-    } else if lower.contains("secret") || !lower.contains("key") {
-        "Secret"
-    } else {
-        "API key"
-    }
-}
-
-/// The value right after an assignment: its span in `line`, and whether it was quoted.
-fn value_at(line: &str, start: usize) -> Option<(usize, usize, bool)> {
-    let rest = &line[start..];
-    let first = rest.chars().next()?;
-    if matches!(first, '"' | '\'' | '`') {
-        let body = &rest[1..];
-        let end = body.find(first)?;
-        return Some((start + 1, start + 1 + end, true));
-    }
-    let end = rest
-        .find(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '#' | ')' | ']' | '}'))
-        .unwrap_or(rest.len());
-    (end > 0).then_some((start, start + end, false))
-}
-
-/// A value that is clearly not a secret: empty, a placeholder like `***`, `<token>` or
-/// `${TOKEN}`, or code that reads it from somewhere else, like `os.getenv(...)`.
-fn placeholder(value: &str, quoted: bool) -> bool {
-    let v = value.trim();
-    if v.is_empty()
-        || v.chars()
-            .all(|c| matches!(c, '*' | 'x' | 'X' | '.' | '-' | '_' | '•' | '?' | '#' | '0'))
-    {
-        return true;
-    }
-    let lower = v.to_ascii_lowercase();
-    if [
-        "null",
-        "none",
-        "nil",
-        "true",
-        "false",
-        "undefined",
-        "changeme",
-        "example",
-        "placeholder",
-        "your_token_here",
-    ]
-    .contains(&lower.as_str())
-        || lower.starts_with("your")
-    {
-        return true;
-    }
-    if v.contains("${") || v.contains("{{") || v.starts_with('$') || v.starts_with('<') || v.starts_with('%') {
-        return true;
-    }
-    // Unquoted, an identifier or a path to one is code: `settings.API_KEY`, `getToken(`, `String`.
-    !quoted
-        && (v.contains(['(', '['])
-            || v.chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == ':')
-                && v.contains(['.', ':'])
-            || v.chars().all(|c| c.is_ascii_alphabetic() || c == '_') && v.len() < 12)
-}
-
-/// A value worth flagging under a built-in secret name: long enough, one word, and with a
-/// digit or long enough to be random rather than a word or a sentence.
-fn looks_random(value: &str) -> bool {
-    let v = value.trim();
-    v.chars().count() >= 8
-        && !v.contains(char::is_whitespace)
-        && (v.chars().any(|c| c.is_ascii_digit()) || v.len() >= 20)
-}
-
-/// What on `line` looks like a secret: what it is, and the byte span to mask.
-pub(crate) fn check_line(line: &str) -> Option<(String, (usize, usize))> {
-    check_with(line, &OWN.read().expect("secret patterns lock"))
-}
-
+#[cfg(test)]
 fn check_with(line: &str, own: &[OwnRule]) -> Option<(String, (usize, usize))> {
-    if line.len() > MAX_LINE || line.contains("oxbow:allow") || line.contains("gitleaks:allow") {
+    first_hit(line, None, own)
+}
+
+fn first_hit(line: &str, path: Option<&str>, own: &[OwnRule]) -> Option<(String, (usize, usize))> {
+    if line.contains("oxbow:allow") || line.contains("gitleaks:allow") {
         return None;
     }
-    scan(line, own, false).into_iter().next()
+    let mut first = None;
+    visit(line, path, own, None, |kind, span| {
+        first = Some((kind.to_owned(), span));
+        false
+    });
+    first
 }
 
 /// The spans of everything on `line` that looks like a secret, for the Console to hide: unlike
 /// the check before a commit, a long line or one marked `oxbow:allow` is no reason to keep one.
-pub(crate) fn secret_spans(line: &str) -> Vec<(usize, usize)> {
-    scan(line, &OWN.read().expect("secret patterns lock"), true)
-        .into_iter()
-        .map(|(_, span)| span)
-        .collect()
+pub(crate) fn secret_spans(line: &str) -> Option<Vec<(usize, usize)>> {
+    let mut spans = Vec::new();
+    let mut budget = SPAN_LIMIT;
+    visit(line, None, &rules_snapshot().own, Some(&mut budget), |_, span| {
+        spans.push(span);
+        true
+    })
+    .then_some(spans)
 }
 
-/// What on `line` looks like a secret: only the first thing found, or with `all` everything.
+#[cfg(test)]
 fn scan(line: &str, own: &[OwnRule], all: bool) -> Vec<(String, (usize, usize))> {
     let mut found = Vec::new();
+    visit(line, None, own, None, |kind, span| {
+        found.push((kind.to_owned(), span));
+        all
+    });
+    found
+}
+
+// Stop after the first hit for the commit sheet. Diagnostics must cover every
+// match or hide the entire line, including when a pattern produces empty matches.
+fn visit(
+    line: &str,
+    path: Option<&str>,
+    own: &[OwnRule],
+    mut budget: Option<&mut usize>,
+    mut hit: impl FnMut(&str, (usize, usize)) -> bool,
+) -> bool {
+    macro_rules! count {
+        () => {
+            if crate::cli::check_stop().is_err() {
+                return false;
+            }
+            if let Some(left) = budget.as_deref_mut() {
+                if *left == 0 {
+                    return false;
+                }
+                *left -= 1;
+            }
+        };
+    }
     macro_rules! found {
         ($kind:expr, $span:expr) => {{
-            found.push(($kind, $span));
-            if !all {
-                return found;
+            if !hit($kind, $span) {
+                return true;
             }
         }};
     }
     for rule in own {
+        if crate::cli::check_stop().is_err() {
+            return false;
+        }
         if let OwnRule::Text { text, label } = rule {
-            for m in text.find_iter(line).filter(|m| !m.as_str().trim().is_empty()) {
-                found!(label.clone(), (m.start(), m.end()));
-            }
-        }
-    }
-    for (kind, re) in FORMATS.iter() {
-        for caps in re.captures_iter(line) {
-            // A password in a URL masks only the password.
-            let m = caps.get(1).unwrap_or_else(|| caps.get(0).expect("whole match"));
-            if *kind == "Password in URL" && placeholder(m.as_str(), true) {
-                continue;
-            }
-            found!(kind.to_string(), (m.start(), m.end()));
-        }
-    }
-    for caps in ASSIGNMENT.captures_iter(line) {
-        let name = caps.get(1).expect("name");
-        let Some((mut start, mut end, mut quoted)) = value_at(line, caps.get(0).expect("whole match").end()) else {
-            continue;
-        };
-        // A type between the name and the value: `TOKEN: &str = "…"`, `token: string = '…'`.
-        if !quoted {
-            let after = line[end..].trim_start();
-            if let Some(rest) = after.strip_prefix('=').filter(|r| !r.starts_with(['=', '>'])) {
-                let at = line.len() - rest.trim_start().len();
-                if let Some(value) = value_at(line, at) {
-                    (start, end, quoted) = value;
+            for m in text.find_iter(line) {
+                count!();
+                if !m.as_str().trim().is_empty() {
+                    found!(label, (m.start(), m.end()));
                 }
             }
         }
-        let value = &line[start..end];
-        let bare = name.as_str().rsplit('.').next().unwrap_or(name.as_str());
-        let own_name = own.iter().find_map(|rule| match rule {
-            OwnRule::Name { name: re, label }
-                if (re.is_match(name.as_str()) || re.is_match(bare)) && !placeholder(value, quoted) =>
-            {
-                Some(label.clone())
-            }
-            _ => None,
-        });
-        if let Some(label) = own_name {
-            found!(label, (start, end));
-        } else if SECRET_NAME.is_match(bare) && !placeholder(value, quoted) && looks_random(value) {
-            found!(name_kind(bare).to_owned(), (start, end));
-        }
     }
-    found
-}
-
-/// `line` with the secret in `span` replaced by dots, keeping a few characters at each end so
-/// it can be recognized, and cut to a readable length.
-fn mask(line: &str, (start, end): (usize, usize)) -> String {
-    let secret: Vec<char> = line[start..end].chars().collect();
-    let n = secret.len();
-    let (head, tail) = match n {
-        0..=5 => (0, 0),
-        6..=11 => (1, 1),
-        12..=19 => (3, 2),
-        _ => (4, 3),
+    let masking = budget.is_some();
+    let mut emit = |kind: &str, span| {
+        count!();
+        hit(kind, span)
     };
-    let hidden = (n - head - tail).min(32);
-    let masked: String = secret[..head]
-        .iter()
-        .chain(std::iter::repeat_n(&'•', hidden.max(3)))
-        .chain(&secret[n - tail..])
-        .collect();
-    let whole = format!("{}{}{}", &line[..start], masked, &line[end..]);
-    let trimmed = whole.trim();
-    if trimmed.chars().count() <= SHOWN {
-        trimmed.to_owned()
-    } else {
-        trimmed.chars().take(SHOWN - 1).chain(['…']).collect()
+    formats::visit(line, path, masking, &mut |rule, span| emit(rule.kind, span))
+        && protocols::visit(line, masking, &mut |kind, span| emit(kind, span))
+        && assignments::visit(line, path, own, masking, &mut emit)
+}
+
+pub(crate) fn scan_error(reason: &'static str) -> Error {
+    Error::SecretScan {
+        reason,
+        code: None,
+        retry_fix_expect: None,
     }
 }
 
-/// The findings in a patch: each added line that looks like it holds a secret.
-pub(crate) fn scan_patch(patch: &str) -> Vec<SecretFinding> {
-    let mut found = Vec::new();
-    let mut path: Option<String> = None;
+pub(crate) fn changed() -> Error {
+    Error::Changed("The changes, branch or secret patterns changed. Review them and try again.".into())
+}
+
+pub(crate) fn safe_error(error: Error) -> Error {
+    match error {
+        Error::Changed(_) | Error::Cancelled | Error::SecretScan { .. } => error,
+        Error::Command { code, .. } => Error::SecretScan {
+            reason: "Git diff failed",
+            retry_fix_expect: None,
+            code,
+        },
+        _ => scan_error("Git output could not be read"),
+    }
+}
+
+struct PatchPath {
+    // Keep the original separators and ASCII filename suffix for syntax detection.
+    name: String,
+    // A display-only escape must never become a literal Unstage pathspec.
+    escaped: Option<String>,
+}
+
+fn new_path(field: &str) -> Result<PatchPath> {
+    let invalid = || scan_error("invalid file header");
+    let field = field.strip_suffix('\t').unwrap_or(field);
+    let path = if field.starts_with('"') {
+        let (bytes, rest) = crate::worktree::unquote_bytes(field).ok_or_else(invalid)?;
+        if !rest.is_empty() {
+            return Err(invalid());
+        }
+        bytes
+    } else {
+        field.as_bytes().to_vec()
+    };
+    let path = path
+        .strip_prefix(b"b/")
+        .filter(|p| !p.is_empty() && !p.contains(&0))
+        .ok_or_else(invalid)?;
+    Ok(match std::str::from_utf8(path) {
+        Ok(name) => PatchPath {
+            name: name.to_owned(),
+            escaped: None,
+        },
+        Err(_) => PatchPath {
+            name: String::from_utf8_lossy(path).into_owned(),
+            escaped: Some(format!("\"{}\"", path.escape_ascii())),
+        },
+    })
+}
+
+#[cfg(test)]
+fn scan_patch(patch: &str) -> Result<SecretReport> {
+    scan_patch_with(patch.as_bytes(), &rules_snapshot())
+}
+
+#[cfg(test)]
+fn scan_patch_with(patch: &[u8], rules: &RuleSet) -> Result<SecretReport> {
+    let mut report = SecretReport::default();
+    let mut path = None;
     let mut line = 0u32;
-    // Between `diff --git` and the first `@@`: an added line `++ x` reads `+++ x` too.
     let mut header = false;
-    for text in patch.lines() {
+    let mut gitlink = false;
+    for bytes in patch.split(|b| *b == b'\n') {
+        crate::cli::check_stop()?;
+        let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+        if !header && bytes.starts_with(b"-") {
+            continue;
+        }
+        if bytes.len() > LINE_LIMIT + 1 && bytes.starts_with(b"+") {
+            return Err(scan_error("an added line exceeds 8 MiB"));
+        }
+        let text = String::from_utf8_lossy(bytes);
         if text.starts_with("diff --git ") {
             path = None;
             header = true;
+            gitlink = false;
         } else if header && let Some(rest) = text.strip_prefix("+++ ") {
-            path = crate::worktree::header_path(rest).and_then(|p| p.strip_prefix("b/").map(str::to_owned));
+            if rest != "/dev/null" {
+                path = Some(new_path(rest)?);
+            }
         } else if header && !text.starts_with("@@ ") {
-            continue;
+            if text.starts_with("index ") || text.starts_with("new mode ") || text.starts_with("new file mode ") {
+                gitlink = text.ends_with(" 160000") || gitlink;
+            }
         } else if let Some(hunk) = text.strip_prefix("@@ ") {
             header = false;
-            // @@ -a,b +c,d @@
             line = hunk
                 .split_whitespace()
-                .find_map(|part| part.strip_prefix('+'))
+                .nth(1)
+                .and_then(|part| part.strip_prefix('+'))
                 .and_then(|range| range.split(',').next())
                 .and_then(|start| start.parse().ok())
-                .unwrap_or(1);
+                .ok_or_else(|| scan_error("invalid hunk header"))?;
         } else if let Some(added) = text.strip_prefix('+') {
-            if let Some(path) = &path
-                && let Some((kind, span)) = check_line(added.strip_suffix('\r').unwrap_or(added))
-            {
-                found.push(SecretFinding {
-                    path: path.clone(),
-                    line,
-                    kind,
-                    masked: mask(added, span),
-                });
-                if found.len() >= MAX_FINDINGS {
-                    break;
+            let path = path.as_ref().ok_or_else(|| scan_error("missing file header"))?;
+            if !gitlink && let Some((kind, _)) = rules.check_line(added, Some(&path.name)) {
+                if report.findings.len() == MAX_FINDINGS {
+                    report.truncated = true;
+                } else {
+                    report.findings.push(SecretFinding {
+                        path: path.escaped.as_ref().unwrap_or(&path.name).clone(),
+                        can_unstage: path.escaped.is_none(),
+                        line,
+                        kind,
+                        masked: crate::console::MASK.to_owned(),
+                    });
                 }
             }
-            line += 1;
+            crate::cli::check_stop()?;
+            line = line.saturating_add(1);
         } else if text.starts_with(' ') {
-            line += 1;
+            line = line.saturating_add(1);
         }
     }
-    found
+    Ok(report)
 }
 
 impl Repo {
     /// What looks like a secret in the lines the next commit adds.
     pub fn staged_secrets(&self) -> Result<Vec<SecretFinding>> {
-        self.staged_secrets_in(&[])
+        Ok(self.staged_secret_report()?.findings)
     }
 
-    /// The same for the staged lines of `paths` only; all of them without any.
-    pub(crate) fn staged_secrets_in(&self, paths: &[String]) -> Result<Vec<SecretFinding>> {
-        self.secrets_in_index(paths, None)
+    pub fn staged_secret_report(&self) -> Result<SecretReport> {
+        let input = self.freeze_secret_input(&SecretTarget::Index).map_err(safe_error)?;
+        let report = self.scan_frozen(&input)?;
+        self.verify_secret_state(&SecretTarget::Index, &input.state)?;
+        Ok(report)
     }
 
-    /// The same for what the staging area in the file `index` adds, all of it.
-    pub(crate) fn staged_secrets_with_index(
-        &self,
-        index: &crate::changelists::CheckIndex,
-    ) -> Result<Vec<SecretFinding>> {
-        self.secrets_in_index(&[], Some(index))
+    pub(crate) fn verify_secret_state(&self, target: &SecretTarget<'_>, state: &SecretState) -> Result<()> {
+        if &self.capture_secret_state(target).map_err(safe_error)? != state {
+            return Err(changed());
+        }
+        Ok(())
     }
 
-    fn secrets_in_index(
-        &self,
-        paths: &[String],
-        index: Option<&crate::changelists::CheckIndex>,
-    ) -> Result<Vec<SecretFinding>> {
+    pub(crate) fn check_secret_target(&self, target: &SecretTarget<'_>) -> Result<SecretState> {
+        let input = self.freeze_secret_input(target).map_err(safe_error)?;
+        let report = self.scan_frozen(&input)?;
+        if !report.findings.is_empty() {
+            return Err(Error::Secrets(report));
+        }
+        Ok(input.state)
+    }
+
+    pub(crate) fn scan_frozen(&self, input: &FrozenInput) -> Result<SecretReport> {
+        let rules = rules_snapshot();
+        if rules.revision != input.state.revision {
+            return Err(changed());
+        }
+        if rules.enabled && rules.problem.is_some() {
+            return Err(scan_error("invalid secret patterns in Settings"));
+        }
         let mut args: Vec<String> = [
+            "-c",
+            "core.quotePath=true",
             "diff",
             "--cached",
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",
+            "--full-index",
             "--no-renames",
+            "--submodule=short",
             "--text",
             "-U0",
             // Whatever diff.noprefix or diff.mnemonicPrefix say, the paths read `b/…`.
@@ -408,17 +367,23 @@ impl Repo {
         ]
         .map(str::to_owned)
         .into();
-        if !paths.is_empty() {
-            args.push("--".to_owned());
-            args.extend(paths.iter().map(|p| crate::cli::literal(p)));
+        args.push(input.base.clone());
+        args.push("--".into());
+        // The commit records the original OIDs even when Git has local replace refs.
+        let command = input
+            .index
+            .command(GitCommand::new(args).env("GIT_NO_REPLACE_OBJECTS", "1").require_eof());
+        let mut scanner = patch::PatchScanner::new(&rules);
+        crate::console::without_output(|| self.read_stdout(&command, None, |chunk| scanner.push(chunk)))
+            .map_err(safe_error)?;
+        let report = scanner.finish()?;
+        crate::cli::check_stop()?;
+        if rules.revision != secret_rules_revision() {
+            return Err(Error::Changed(
+                "Secret patterns changed. Review the changes and try again.".into(),
+            ));
         }
-        // The Console keeps the command, not the lines it read: they are what is checked.
-        let mut command = GitCommand::new(args);
-        if let Some(index) = index {
-            command = index.command(command);
-        }
-        let patch = crate::console::without_output(|| self.run(&command))?.stdout;
-        Ok(scan_patch(&patch))
+        Ok(report)
     }
 }
 
@@ -452,16 +417,14 @@ mod tests {
             },
         ]
         .iter()
+        .enumerate()
         .filter_map(compile)
         .collect();
         let kind = |line: &str| check_with(line, &own).map(|(kind, _)| kind);
-        assert_eq!(kind(r#"CLIENT_ID = "4471""#).as_deref(), Some("Matches CLIENT_ID"));
-        assert_eq!(kind("self.client_id: 4471").as_deref(), Some("Matches CLIENT_ID"));
-        assert_eq!(kind(r#"PARK_ID = "88""#).as_deref(), Some("Matches park_*"));
-        assert_eq!(
-            kind("let id = acme_0badf00d;").as_deref(),
-            Some("Matches acme_[0-9a-f]{8}")
-        );
+        assert_eq!(kind(r#"CLIENT_ID = "4471""#).as_deref(), Some("Custom name rule 1"));
+        assert_eq!(kind("self.client_id: 4471").as_deref(), Some("Custom name rule 1"));
+        assert_eq!(kind(r#"PARK_ID = "88""#).as_deref(), Some("Custom name rule 2"));
+        assert_eq!(kind("let id = acme_0badf00d;").as_deref(), Some("Custom text rule 3"));
         assert_eq!(kind(r#"CLIENT_ID = "***""#), None);
         assert_eq!(kind("CLIENT_ID = os.environ[\"CLIENT_ID\"]"), None);
     }
@@ -527,11 +490,8 @@ mod tests {
     #[test]
     fn masks_the_secret() {
         let line = format!(r#"TOKEN = "{GITHUB}""#);
-        let (_, span) = check_with(&line, &[]).unwrap();
-        let masked = mask(&line, span);
-        assert!(masked.starts_with(r#"TOKEN = "ghp_••"#), "{masked}");
-        assert!(masked.ends_with(r#"5Gt""#), "{masked}");
-        assert!(!masked.contains("R8mZ2kQx7"));
+        let report = scan_patch(&format!("diff --git a/x b/x\n+++ b/x\n@@ -0,0 +1 @@\n+{line}")).unwrap();
+        assert_eq!(report.findings[0].masked, crate::console::MASK);
     }
 
     #[test]
@@ -552,7 +512,7 @@ mod tests {
                      +// release script\n\
                      +pub const DEPLOY_TOKEN: &str = \"d9f8a7s6d5f4g3h2\";\n"
         );
-        let found = scan_patch(patch);
+        let found = scan_patch(patch).unwrap().findings;
         assert_eq!(found.len(), 2, "{found:?}");
         assert_eq!(
             (found[0].path.as_str(), found[0].line),

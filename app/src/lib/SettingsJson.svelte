@@ -11,7 +11,7 @@
   import { themeStore } from "./themeStore.svelte";
   import { check, lineOf } from "./jsonCheck";
   import { keys } from "./keys";
-  import { knownSetting, prefs, problemOf } from "./prefs.svelte";
+  import { knownSetting, patternMessage, prefs, problemOf } from "./prefs.svelte";
   import { load } from "./settingsModel.svelte";
 
   const { api } = useRepoScope();
@@ -25,11 +25,14 @@
   let view: EditorView | undefined;
   let synced = "";
   let caret = $state(0);
+  let validation = $state.raw<{ text: string; problem?: { index: number; message: string } } | null>(null);
   function validate(text: string) {
-    return check(text, knownSetting, problemOf, themeStore.ready ? id => themeStore.resolve(id, "dark").id === id : undefined);
+    return check(text, knownSetting, problemOf, themeStore.ready ? id => themeStore.resolve(id, "dark").id === id : undefined,
+      validation?.text === text ? validation.problem : undefined);
   }
   let checked = $state.raw(untrack(() => validate(text)));
   const dirty = $derived(text !== baseline.text);
+  const checking = $derived(!!checked.secretPatterns?.length && validation?.text !== text);
   const errors = $derived(checked.problems.filter((p) => p.level === "error"));
   const described = $derived(checked.problems.find((p) => p.from <= caret && caret <= p.to) ?? errors[0] ?? checked.problems[0] ?? null);
 
@@ -38,12 +41,12 @@
     const result = validate(text);
     const marks = result.problems.filter(({ from, to }) => from < to)
       .map(({ from, to, level }) => Decoration.mark({ class: level }).range(from, to));
-    return { text, result, generation: themeStore.generation, ready: themeStore.ready, marks: Decoration.set(marks, true) };
+    return { text, result, validation, generation: themeStore.generation, ready: themeStore.ready, marks: Decoration.set(marks, true) };
   }
 
   const analysis = StateField.define({
     create: analyze,
-    update: (current, tr) => tr.docChanged || current.generation !== themeStore.generation || current.ready !== themeStore.ready
+    update: (current, tr) => tr.docChanged || current.validation !== validation || current.generation !== themeStore.generation || current.ready !== themeStore.ready
       ? analyze(tr.state) : current,
     provide: (field) => EditorView.decorations.from(field, (current) => current.marks),
   });
@@ -143,6 +146,29 @@
     });
   });
 
+  $effect(() => {
+    const submitted = text;
+    const patterns = checked.secretPatterns;
+    if (!checking || !patterns) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      let problem;
+      try {
+        const issue = await api.validateSecretPatterns(patterns);
+        if (issue) {
+          const message = problemOf("oxbow.secrets.patterns", [patterns[issue.index]]) ?? patternMessage(issue);
+          problem = { index: issue.index, message };
+        }
+      } catch {
+        problem = { index: 0, message: "Couldn’t check the patterns. Try again." };
+      }
+      if (!active || text !== submitted) return;
+      validation = { text: submitted, problem };
+      view?.dispatch({});
+    }, 150);
+    return () => { active = false; clearTimeout(timer); };
+  });
+
   function goTo(from: number, to: number) {
     if (!view) return;
     const effects = [EditorView.scrollIntoView(from, { y: "nearest", yMargin: 8 })];
@@ -152,7 +178,7 @@
   }
 
   async function saveJson() {
-    if (saving || !dirty) return;
+    if (saving || !dirty || checking) return;
     if (errors.length) {
       error = `Fix ${errors.length === 1 ? "the error" : `${errors.length} errors`} to save`;
       return;
@@ -195,7 +221,7 @@
     {/if}
     <span class="spacer"></span>
     <button class="button small" disabled={saving || !dirty} onclick={() => ((text = baseline.text), (error = null))}>Revert</button>
-    <button class="button small primary" disabled={saving || !dirty || errors.length > 0} onclick={saveJson} data-tooltip={errors.length ? "Fix the errors underlined in red to save" : undefined}>Save <span class="keys">{keys("Mod+S")}</span></button>
+    <button class="button small primary" disabled={saving || !dirty || checking || errors.length > 0} onclick={saveJson} data-tooltip={errors.length ? "Fix the errors underlined in red to save" : undefined}>Save <span class="keys">{keys("Mod+S")}</span></button>
   </div>
 </div>
 

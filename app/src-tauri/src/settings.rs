@@ -112,14 +112,19 @@ pub fn read(file: &Path) -> Result<Settings, String> {
     parse(&text)
 }
 
-fn parse(text: &str) -> Result<Settings, String> {
-    if text.trim().is_empty() {
-        return Ok(Settings::new());
-    }
-    serde_json::from_str(text).map_err(|err| format!("settings.json isn’t a JSON object Oxbow can read: {err}."))
+pub(crate) fn parse(text: &str) -> Result<Settings, String> {
+    // Serde's data errors can quote the offending value, including a secret pattern.
+    serde_json::from_str(text).map_err(|err| {
+        format!(
+            "settings.json isn’t a JSON object Oxbow can read at line {}, column {}.",
+            err.line(),
+            err.column()
+        )
+    })
 }
 
 /// Save `settings` as `file`.
+#[cfg(test)]
 pub fn write(file: &Path, settings: &Settings) -> Result<(), String> {
     stage_settings(file, settings)?.commit().map_err(write_problem)
 }
@@ -350,6 +355,10 @@ mod tests {
         );
         std::fs::write(&file, "[]").unwrap();
         assert!(read(&file).is_err());
+        for malformed in ["  \n", r#""private-pattern""#] {
+            std::fs::write(&file, malformed).unwrap();
+            assert!(!read(&file).unwrap_err().contains("private-pattern"));
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

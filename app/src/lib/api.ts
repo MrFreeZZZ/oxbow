@@ -14,6 +14,7 @@ import type { SettingsTarget } from "./settingsNavigation";
 import type { RepositoryTabTagId, TabTagStyle } from "./repositoryTabTags";
 import type {
   AllSettings,
+  SecretPatternProblem,
   ActionEvent,
   OutsideChange,
   OutputLine,
@@ -288,7 +289,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   /** Sends `clone-line` events while it runs; Stop is `stopAction`. */
   cloneRepo: (options: CloneOptions) => invoke<string>("clone_repo", { options }),
   planNewRepo: (options: NewRepoOptions) => invoke<NewRepoPlan>("plan_new_repo", { options }),
-  createRepo: (options: NewRepoOptions) => invoke<{ path: string; secrets: SecretFinding[] }>("create_repo", { options }),
+  createRepo: (options: NewRepoOptions) => invoke<{ path: string; secrets: SecretFinding[]; secretsTruncated: boolean; secretScanError: string | null }>("create_repo", { options }),
   /** The latest `limit` commits, or more to reach `until`. */
   /** With `known`, the key of the history on screen, rows that came out the same are left out. */
   /** With `focus`, also the history of Current Branch Only: `History.focus`. With `quiet`, a
@@ -457,7 +458,9 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   planAction: ({ backup, expectedLogTip: _tip, ...action }: Action) => invoke<Plan>("plan_action", { action, backup }),
   /** Rejects with a `Failure`. */
   /** `withoutUndo`: run even when the state before can't be saved for Undo, once that was chosen. */
+  recheckSecrets: ({ backup, expectedLogTip: _tip, ...action }: Action) => invoke<string>("recheck_secrets", { action, backup }),
   performAction: ({ backup, expectedLogTip, ...action }: Action, withoutUndo = false) => invoke<string>("perform_action", { action, withoutUndo, backup, expectedLogTip }),
+  dismissSecretApproval: (id: string) => invoke<void>("dismiss_secret_approval", { id }),
   stopAction: () => invoke<void>("stop_action"),
   getSetting: <T>(key: string) => invoke<T | null>("get_setting", { key }),
   themePreviewState: () => invoke<PreviewSnapshot>("theme_preview_state"),
@@ -513,7 +516,9 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   consoleEntries: (path: string | null, log?: string) => invoke<ConsoleEntry[]>("console_entries", { path, log }),
   consoleClear: (targets: Pick<ConsoleRepo, "path" | "log">[]) => invoke<void>("console_clear", { targets }),
   /** Resolves to the number of the change, as `settings-changed` sends it. */
-  setSetting: (key: string, value: unknown) => invoke<number>("set_setting", { key, value }),
+  setSetting: (key: string, value: unknown, expectedPatterns?: import("./prefs.svelte").PatternSnapshot) =>
+    invoke<number>("set_setting", { key, value, expectedPatterns }),
+  validateSecretPatterns: (patterns: unknown) => invoke<SecretPatternProblem | null>("validate_secret_patterns", { patterns }),
   resetSettingsGroup: (keys: readonly string[]) => invoke<number>("reset_settings_group", { keys }),
   editTabTag: (setting: "styles" | "assignments", entry: string, value: string | TabTagStyle | null) =>
     invoke<{ key: string; value: unknown; revision: number }>("edit_tab_tag", { setting, entry, value }),

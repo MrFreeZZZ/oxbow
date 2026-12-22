@@ -9,7 +9,7 @@
   import type { FileTreeFolder, FileTreeRow } from "./fileTree";
   import FileTreeFolderIcon from "./FileTreeFolderIcon.svelte";
   import TreeRow from "./FileTreeRow.svelte";
-  import { historyFileIndex, historyFilePosition, registerHistoryFiles, type HistoryFilesViewport } from "./historyFiles";
+  import { fileRenderKey, historyFileIndex, historyFilePosition, registerHistoryFiles, type HistoryFilesViewport } from "./historyFiles";
   import HistoryFileRows from "./HistoryFileRows.svelte";
   import { pressed } from "./shortcuts";
 
@@ -114,7 +114,7 @@
   {#if view}
     <HistoryFileRows {rows} {view} row={treeRow} heightOf={matches ? matchHeight : undefined} />
   {:else}
-    {#each rows as entry (entry.key)}{@render treeRow(entry)}{/each}
+    {#each rows as entry, index (fileRenderKey(entry.key, index))}{@render treeRow(entry)}{/each}
   {/if}
 </div>
 
