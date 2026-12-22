@@ -7,11 +7,11 @@
 </script>
 
 {#snippet part(start: number, end: number, first: boolean)}
-  {@const { prefix, text } = refNamePart(name, start, end)}
-  <span class:lead={first} class:rest={!first} class:prefix={!text}><bdi dir="ltr">{#if prefix}<span class="prefix">{prefix}</span>{/if}{text}</bdi></span>
+  {const { prefix, text } = $derived(refNamePart(name, start, end))}
+  <span class={{ lead: first, rest: !first, prefix: !text }}><bdi dir="ltr">{#if prefix}<span class="prefix">{prefix}</span>{/if}{text}</bdi></span>
 {/snippet}
 
-<span class="branch" class:shared={lead > 0}>{#if lead}{@render part(0, lead, true)}{/if}{@render part(lead, name.length, false)}</span>
+<span class={["branch", { shared: lead > 0 }]}>{#if lead}{@render part(0, lead, true)}{/if}{@render part(lead, name.length, false)}</span>
 
 <style>
   .branch { display: flex; overflow: hidden; white-space: nowrap; min-width: 0; text-align: left; }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import { compile } from "svelte/compiler";
 import * as runtime from "svelte/internal/server";
 import { render } from "svelte/server";

@@ -59,7 +59,7 @@
   });
 </script>
 
-<div class="repo-tab-view" class:active hidden={!active} inert={!active || blocked}
+<div class={["repo-tab-view", { active }]} hidden={!active} inert={!active || blocked}
   id={tab ? `repo-panel-${tab.id}` : homePanel ? "repo-panel-home" : undefined}
   role={tab || homePanel ? "region" : undefined} aria-label={tab?.repo.name ?? (homePanel ? "Oxbow Home" : undefined)}>
   <App bind:this={screen} cold={cold && !active} openedTab={tab ?? undefined} {launched} {openPath} {closeTab} {lostTab} {tabStrip} {showHome} {stepRepoTab} {jumpRepoTab} {folderEditorName} bind:sideHidden />

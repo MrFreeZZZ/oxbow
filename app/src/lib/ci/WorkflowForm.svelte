@@ -10,7 +10,7 @@
 </script>
 
 {#each schema as field (field.key)}
-  {@const value = values[field.key]}
+  {const value = $derived(values[field.key])}
   <div class="field-row">
     <span class="field-label truncate" data-tooltip={field.label}>{field.label}{field.required?" *":""}</span>
     {#if field.kind === "boolean"}

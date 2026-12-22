@@ -26,7 +26,7 @@
   });
 </script>
 
-{#each parts as part}{#if part.current === undefined}{part.text}{:else}<mark class:current={part.current}>{part.text}</mark>{/if}{/each}
+{#each parts as part}{#if part.current === undefined}{part.text}{:else}<mark class={{ current: part.current }}>{part.text}</mark>{/if}{/each}
 
 <style>
   mark { color: inherit; background: var(--orange-soft); border-radius: var(--radius-xs); }

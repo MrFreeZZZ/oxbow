@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick, untrack } from "svelte";
   import ChangesCheckbox from "./ChangesCheckbox.svelte";
   import FileList from "./FileList.svelte";
@@ -130,10 +131,10 @@
 </script>
 
 {#snippet checkbox(files: FileChange[], name: string)}
-  {@const eligible = selectablePaths(files)}
-  {@const n = eligible.reduce((total, path) => total + Number(item.checked.has(path)), 0)}
-  {@const on = n > 0 && n === eligible.length}
-  {@const label = `${on ? "Deselect" : "Select"} ${name} for Apply, Export or Remove`}
+  {const eligible = $derived(selectablePaths(files))}
+  {const n = $derived(eligible.reduce((total, path) => total + Number(item.checked.has(path)), 0))}
+  {const on = $derived(n > 0 && n === eligible.length)}
+  {const label = $derived(`${on ? "Deselect" : "Select"} ${name} for Apply, Export or Remove`)}
   <ChangesCheckbox {on} some={n > 0 && !on} {label} disabled={!eligible.length} placement="heading"
     title={!eligible.length && files.length ? "Submodules can’t be selected for stash file actions." : withKeys(label, combo("tickFile"))}
     onclick={(event) => { keysTo(event, "[data-file-focus], input"); pick(files); }} />
@@ -141,7 +142,7 @@
 
 {#snippet entryRow(entry: StashFileRow)}
   {#if entry.kind === "file"}
-    {@const file = entry.file}
+    {const file = $derived(entry.file)}
     {#snippet warningName()}
       <span class="warning" role="img" aria-label={warning} data-tooltip={warning}><LucideIcon name="triangle-alert" size={fileListDefaults.icon} /></span>
       <PathName path={file.path} nameFirst folders={!listView.tree && fileListDefaults.folders} />
@@ -157,7 +158,7 @@
     </FileListRow>
   {:else}
     <div class="pickrow diff-list-row diff-list-file">
-      <button class="name diff-list-row-control tree-folder-label" class:heading={entry.kind === "untracked"}
+      <button class={["name diff-list-row-control tree-folder-label", { heading: entry.kind === "untracked" }]}
         data-file-focus={entry.key} data-tooltip={entry.kind === "folder" ? entry.path : entry.name} aria-expanded={entry.open}
         onclick={(event) => { event.currentTarget.focus({ preventScroll: true }); activate(entry, false); }}
         onkeydown={(event) => rowKey(event, entry)}
@@ -166,9 +167,9 @@
         {#if entry.kind === "folder"}
           <FileTreeFolderIcon path={entry.path} open={entry.open} />
         {:else}
-          <svg class="triangle" class:open={entry.open} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M5.75 4.5v7L10.25 8Z" /></svg>
+          <svg class={["triangle", { open: entry.open }]} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M5.75 4.5v7L10.25 8Z" /></svg>
         {/if}
-        <strong class:group={entry.kind === "untracked"} style:color={entry.kind === "untracked" ? plate(item.color) : undefined}>{entry.name}</strong>
+        <strong class={{ group: entry.kind === "untracked" }} style:color={entry.kind === "untracked" ? plate(item.color) : undefined}>{entry.name}</strong>
         <span class="count">{entry.files.length}</span>
       </button>
       {@render checkbox(entry.files, entry.kind === "folder" ? entry.path : entry.name)}
@@ -177,9 +178,9 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (file buttons delegate vertical navigation) -->
-<div id={filesId} class="stash-files inline-files" bind:this={root} use:registerHistoryFiles={view}
+<div id={filesId} class="stash-files inline-files" bind:this={root} {@attach fromAction(registerHistoryFiles, () => view)}
   role="region" aria-label={`Files in ${item.stash.title}`}
-  data-steps use:tabStepper={{ step: stepFile, canStep, available: scope.fileSteppers }}
+  data-steps {@attach fromAction(tabStepper, () => ({ step: stepFile, canStep, available: scope.fileSteppers }))}
   onkeydown={(event) => moveHistoryFileFocus(event, view)}>
   {#if item.error}
     <p role="alert">{item.error} <button class="button mini" onclick={() => onRetry(id)}>Retry</button></p>
@@ -190,7 +191,7 @@
       noMatches={!all.length} total={data.tracked.length + data.untracked.length} filter={query}
       color={item.color} onFilterCleared={revealSelection} onFilter={(next) => { filteredFolders = new Set(); onFilter(id, next); }}>
       {#snippet tools()}{@render checkbox(all, filtering ? "all matching files" : "all files")}{/snippet}
-      <div class="rows" class:file-tree={listView.tree} style:--file-deletion-width={fileDeletionWidth(all)}>
+      <div class={["rows", { "file-tree": listView.tree }]} style:--file-deletion-width={fileDeletionWidth(all)}>
         {#if rows.length}
           <HistoryFileRows {rows} {view}>
             {#snippet row(entry)}

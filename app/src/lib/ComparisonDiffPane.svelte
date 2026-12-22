@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import Menu from "./Menu.svelte";
   import { diffFileMenu, openMenuWithKey } from "./changesMenu";
   import FileLineCounts from "./FileLineCounts.svelte";
@@ -193,12 +194,12 @@
   </FileListRow>
 {/snippet}
 
-<div class="body" class:stacked bind:clientWidth={width}>
+<div class={["body", { stacked }]} bind:clientWidth={width}>
   <div class="files" style:width={stacked ? undefined : `${filesWidth(width)}px`}>
     <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
     <div class="standalone-files expanded-capsule active" aria-label="Changed files" data-comparison-files data-steps
-      bind:this={list} use:registerHistoryFiles={viewport.view} onkeydown={event => moveHistoryFileFocus(event, viewport.view)}
-      use:tabStepper={{ step: stepFile, canStep: paths.length > 0, available: fileSteppers }}
+      bind:this={list} {@attach fromAction(registerHistoryFiles, () => viewport.view)} onkeydown={event => moveHistoryFileFocus(event, viewport.view)}
+      {@attach fromAction(tabStepper, () => ({ step: stepFile, canStep: paths.length > 0, available: fileSteppers }))}
       style:--cap-lane={lane(color)} style:--file-deletion-width={fileDeletionWidth(files, totals?.del)}
       style:--selection-fill={tint(color)} style:--selection-border={`color-mix(in srgb, ${lane(color)} 40%, transparent)`}>
       <FileList {variant} total={files.length} source={files} noMatches={!shown.length}
@@ -219,7 +220,7 @@
             {@render controls()}
           </div>
         {/snippet}
-        <div class="list" use:viewport.attach>
+        <div class="list" {@attach viewport.mount}>
           {#if !files.length}
             <p class="empty" role="status">No changed files.</p>
           {:else if !shown.length}
@@ -247,7 +248,7 @@
       <DiffTools {whole} {onToggleWhole} />
     </div>
     {/if}
-    <div class="scroll diff-paint-contained" bind:this={scroller} use:diffScroll={color}>
+    <div class="scroll diff-paint-contained" bind:this={scroller} {@attach fromAction(diffScroll, () => color)}>
       {@render children()}
     </div>
   </div>

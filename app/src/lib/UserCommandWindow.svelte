@@ -65,7 +65,7 @@
 
 <svelte:window onkeydown={(event) => { if (event.key === "Escape" && !running) { event.preventDefault(); void onClose(); } }} />
 
-<div class="command-window" class:mac>
+<div class={["command-window", { mac }]}>
     <header data-tauri-drag-region>
       <div class="title" data-tauri-drag-region>{title}<small>{name}</small></div>
       <span class="spacer" data-tauri-drag-region></span>
@@ -96,7 +96,7 @@
       {:else}<div class="waiting">{running ? "Waiting to run…" : result}</div>{/if}
     </div>
     <footer>
-      <span class="summary" class:failed={entry?.failed} role="status">{copyError || stopError || summary}</span><span class="spacer"></span>
+      <span class={["summary", { failed: entry?.failed }]} role="status">{copyError || stopError || summary}</span><span class="spacer"></span>
       <button class="button" onclick={() => api.openConsole()}>Show Console</button>
       {#if running}<button class="button" onclick={stop}>Stop</button>{:else}<button class="button primary" onclick={onClose}>Done</button>{/if}
     </footer>

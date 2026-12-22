@@ -43,7 +43,7 @@ mod build_identity;
 
 use tauri::{Emitter, Manager};
 
-use crate::preferences::{apply_settings, preview, read_settings};
+use crate::preferences::{apply_settings, preview};
 use crate::session::Session;
 
 type CommandResult<T> = Result<T, String>;
@@ -129,6 +129,7 @@ fn main() {
                         window.state::<console_window::ConsoleRequests>().clear_pending();
                     }
                     if label == "settings" {
+                        tauri::async_runtime::spawn(preferences::settings_closed());
                         updates::settings_closed(window.app_handle());
                     }
                     if commit_summary_window::is_summary_window(&label) {
@@ -195,14 +196,13 @@ fn main() {
             oxbow_core::lfs::extend_path();
             let handle = app.handle();
             themes::install::startup(handle);
-            let settings = read_settings(handle);
             let session = handle.state::<Session>();
+            let settings = preferences::initial_settings(handle, &session);
             session
                 .repositories
                 .lock()
                 .expect("session lock")
                 .set_tabs_disabled(!tab_settings::enabled(&settings));
-            preferences::initialize_look(&session, &settings);
             apply_settings(handle, &session, &settings, true);
             accounts::lend_to_git(handle);
             gitlab_accounts::lend_to_git(handle);
@@ -340,10 +340,13 @@ fn main() {
             history::split_files,
             actions::plan_action,
             actions::perform_action,
+            actions::recheck_secrets,
             session::stop_action,
+            actions::dismiss_secret_approval,
             preferences::get_setting,
             preferences::all_settings,
             preferences::set_setting,
+            preferences::validate_secret_patterns,
             preferences::edit_tab_tag,
             preferences::reset_settings_group,
             preferences::open_settings,

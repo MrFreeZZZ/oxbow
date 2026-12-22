@@ -54,7 +54,7 @@ fn amend() -> Action {
         amend: true,
         empty: false,
         no_verify: false,
-        allow_secrets: false,
+        secret_approval: None,
         skip_checks: false,
         sign_off: false,
         changelist: None,
@@ -191,7 +191,7 @@ fn pushed_commits_of_a_protected_branch_are_not_rewritten_and_unpushed_ones_are(
         &repo,
         &Action::AddToCommit {
             commit: pushed.clone(),
-            allow_secrets: false,
+            secret_approval: None,
             skip_checks: false,
         },
     );

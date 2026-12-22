@@ -26,7 +26,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="ghead diff-list-row diff-list-group checkable" class:on={selected}
+<div class={["ghead diff-list-row diff-list-group checkable", { on: selected }]}
   data-group={group} oncontextmenu={events.menu}>
   <ChangesCheckbox on={all} some={n > 0 && !all} placement="heading"
     label={changelist ? `Select every file of ${changelist.name}` : `Select every ${group} file`}
@@ -34,19 +34,19 @@
     onclick={(e) => { keysTo(e, ".gname"); events.selectAll(); }} />
   <button class="chev" aria-expanded={expanded} aria-label={foldLabel}
     data-tooltip={foldDisabled ? "Shown while the filter is on" : foldLabel} disabled={foldDisabled} onclick={events.toggle}>
-    <svg class="chevron" class:open={expanded} viewBox="0 0 16 16"><path fill="currentColor" stroke="none" d="M5.75 4.5v7L10.25 8Z" /></svg>
+    <svg class={["chevron", { open: expanded }]} viewBox="0 0 16 16"><path fill="currentColor" stroke="none" d="M5.75 4.5v7L10.25 8Z" /></svg>
   </button>
   <button class="gname diff-list-row-control" data-file-focus={historyFileKey("group", group)} onkeydown={events.keyDown} onkeyup={events.keyUp} onclick={events.open}
     aria-current={selected ? "true" : undefined} aria-expanded={expanded} data-tooltip={showTitle}>
-    <span class="gtitle" class:cltitle={!!changelist} style:color={plate(color)}>{name}</span>
+    <span class={["gtitle", { cltitle: !!changelist }]} style:color={plate(color)}>{name}</span>
     {#if changelist}<span class="clmark" style:color={plate(color)}><LucideIcon name="list-checks" size={13} /></span>{/if}
     <span class="n">{filtering ? `${files.length} of ${total}` : total}</span>
     {#if changelist && active}<span class="active" data-tooltip="New changes go here: files that start changing join this list">Active</span>{/if}
   </button>
   {#if picked.length}
     {#if group !== "staged"}
-      {@const fresh = picked.every((f) => f.status === "untracked")}
-      {@const what = picked.length === 1 ? splitPath(picked[0].path).name : `${picked.length} files`}
+      {const fresh = $derived(picked.every((f) => f.status === "untracked"))}
+      {const what = $derived(picked.length === 1 ? splitPath(picked[0].path).name : `${picked.length} files`)}
       <button class="discard held" disabled={blocked} onclick={() => events.discard?.()} aria-label={fresh ? `Delete ${what}` : `Discard changes in ${what}`} data-tooltip={fresh ? `Delete ${what}…` : `Discard changes in ${what}…`}>
         <LucideIcon name="trash-2" size={14} />
       </button>

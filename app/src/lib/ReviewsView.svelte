@@ -135,11 +135,11 @@
 {/snippet}
 
 {#snippet row(p: PullSummary, asked: boolean)}
-  {@const v = verdict(p)}
-  {@const [bg, fg] = toneOf(v.tone)}
-  {@const ck = checks(p)}
-  {@const note = draftNote(p.number)}
-  {@const wt = worktreeLabel(p)}
+  {const v = $derived(verdict(p))}
+  {const [bg, fg] = $derived(toneOf(v.tone))}
+  {const ck = $derived(checks(p))}
+  {const note = $derived(draftNote(p.number))}
+  {const wt = $derived(worktreeLabel(p))}
   <div class="row">
     <button class="pull" onclick={() => onOpen(p, forge)} data-tooltip="Open {w.noun} {w.mark}{p.number}">
       {@render avatar(p.author.login, p.author.avatarUrl)}
@@ -184,13 +184,13 @@
     <span class="grow"></span>
     {#if gh && github.mrProject}
       <span class="segmented" role="radiogroup" aria-label="Where">
-        <button role="radio" aria-checked={!lab} class:on={!lab} onclick={() => (picked = "github")}>GitHub</button>
-        <button role="radio" aria-checked={lab} class:on={lab} onclick={() => (picked = "gitlab")}>GitLab</button>
+        <button role="radio" aria-checked={!lab} class={{ on: !lab }} onclick={() => (picked = "github")}>GitHub</button>
+        <button role="radio" aria-checked={lab} class={{ on: lab }} onclick={() => (picked = "gitlab")}>GitLab</button>
       </span>
     {/if}
     <span class="segmented" role="radiogroup" aria-label="Which {w.noun}s">
-      <button role="radio" aria-checked={!closed} class:on={!closed} onclick={() => (closed = false)}>Open</button>
-      <button role="radio" aria-checked={closed} class:on={closed} onclick={() => (closed = true)}>Closed</button>
+      <button role="radio" aria-checked={!closed} class={{ on: !closed }} onclick={() => (closed = false)}>Open</button>
+      <button role="radio" aria-checked={closed} class={{ on: closed }} onclick={() => (closed = true)}>Closed</button>
     </span>
   </div>
   <ReviewLoadNotice {issues} busy={lab ? github.mrLoading : github.loading} provider={w.name} retry={() => github.refresh()} open={openProvider} />

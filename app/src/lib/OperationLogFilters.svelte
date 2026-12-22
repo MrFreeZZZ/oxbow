@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { tick } from "svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
@@ -98,7 +99,7 @@
 {/if}
 {#if custom}
   <div class="catcher" role="presentation" onclick={closeRange}></div>
-  <div class="range" role="dialog" aria-modal="true" aria-label="Custom Range" use:modal use:popoverEscape={closeRange}>
+  <div class="range" role="dialog" aria-modal="true" aria-label="Custom Range" {@attach fromAction(modal)} {@attach fromAction(popoverEscape, () => closeRange)}>
     <strong>Custom Range</strong>
     <label>From <input type="date" bind:this={start} bind:value={first} /></label>
     <label>Through <input type="date" bind:value={last} /></label>

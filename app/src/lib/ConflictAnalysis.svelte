@@ -188,7 +188,7 @@
     <button class="toolbar-control close" data-tooltip="Close (Esc)" aria-label="Close" onclick={close}><Icon name="x" size={17} /></button>
   </div>
   {#if inspector}
-    {@const revision = revisions?.[origin]}
+    {const revision = $derived(revisions?.[origin])}
     {#if revision && current && !unavailable(origin)}
       {#key origin + active}
         <Origins {revision} range={current} view={inspector.view}

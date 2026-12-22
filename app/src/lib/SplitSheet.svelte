@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { diffScroll } from "./diffScroll";
@@ -126,18 +127,18 @@
 
 {#snippet hunkBar(d: FileDiff, hunk: Hunk)}
   {#if byLine(d)}
-    {@const n = pickedInHunk(picks, d, hunk).length}
-    {@const all = hunk.lines.filter((l) => l.kind !== "context").length}
+    {const n = $derived(pickedInHunk(picks, d, hunk).length)}
+    {const all = $derived(hunk.lines.filter((l) => l.kind !== "context").length)}
     <div class="hunk">
       <span class="header">{hunk.header}</span>
-      <span class="state" class:on={n > 0}>{n === 0 ? "Stays in the commit" : n === all ? "Goes into the new commit" : `${n} of ${all} lines go`}</span>
+      <span class={["state", { on: n > 0 }]}>{n === 0 ? "Stays in the commit" : n === all ? "Goes into the new commit" : `${n} of ${all} lines go`}</span>
       <button class="button mini text" onclick={() => (picks = toggleHunk(picks, d, hunk))}>{n === all ? "Leave Hunk" : "Pick Hunk"}</button>
     </div>
   {/if}
 {/snippet}
 
 <div class="dim">
-  <div class="sheet" use:modal role="dialog" aria-modal="true" aria-labelledby={titleId}>
+  <div class="sheet" {@attach fromAction(modal)} role="dialog" aria-modal="true" aria-labelledby={titleId}>
     <div class="top">
       <span class="tile"><LucideIcon name="split" size={22} /></span>
       <div class="words">
@@ -169,7 +170,7 @@
             {/snippet}
           </FileListPane>
         </div>
-        <div class="diff" use:diffScroll={color}>
+        <div class="diff" {@attach fromAction(diffScroll, () => color)}>
           {#if current}
             {#if byLine(current)}
               <DiffView diffs={[current]} {color} whole={false} onToggleWhole={() => {}} {picker} {hunkBar} openable={false} history={false} tools={false} solid />

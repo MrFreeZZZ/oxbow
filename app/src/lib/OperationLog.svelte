@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import OperationList from "./OperationList.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import DeepRecoveryView from "./DeepRecoveryView.svelte";
@@ -161,13 +162,13 @@
     <span class="repo">{repo}</span>
     <span class="grow"></span>
     <div class="segmented" role="tablist" aria-label="Source">
-      <button role="tab" aria-selected={view.tab === "steps"} class:on={view.tab === "steps"} onclick={() => setTab("steps")} data-tooltip="Every step Oxbow ran here, with Undo">Oxbow</button>
-      <button role="tab" aria-selected={view.tab === "reflog"} class:on={view.tab === "reflog"} onclick={() => setTab("reflog")} data-tooltip="Where HEAD and your branches have been, from git's reflog">Git Reflog</button>
-      <button role="tab" aria-selected={view.tab === "deep"} class:on={view.tab === "deep"} onclick={() => setTab("deep")}>Deep Recovery</button>
+      <button role="tab" aria-selected={view.tab === "steps"} class={{ on: view.tab === "steps" }} onclick={() => setTab("steps")} data-tooltip="Every step Oxbow ran here, with Undo">Oxbow</button>
+      <button role="tab" aria-selected={view.tab === "reflog"} class={{ on: view.tab === "reflog" }} onclick={() => setTab("reflog")} data-tooltip="Where HEAD and your branches have been, from git's reflog">Git Reflog</button>
+      <button role="tab" aria-selected={view.tab === "deep"} class={{ on: view.tab === "deep" }} onclick={() => setTab("deep")}>Deep Recovery</button>
     </div>
   </div>
   {#if view.tab === "deep"}
-    {@const result = oplog.recovery}
+    {const result = $derived(oplog.recovery)}
     {#if result || view.deep.category !== "files"}
       <p class="intro">Search local Git objects for work missing from the log. Scanning does not change your files or branches.</p>
     {/if}
@@ -243,7 +244,7 @@
       {#snippet children(entry)}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div class="row move" onclick={() => show(entry)}>
-          <span class="tile" class:warn={entry.lost}>
+          <span class={["tile", { warn: entry.lost }]}>
             <LucideIcon name={moveIcon(entry)} size={15} />
           </span>
           <span class="words">
@@ -287,9 +288,9 @@
   {#if oplog.entriesError}{@render failed("the Operation Log", oplog.entriesError, oplog.entries.length > 0, oplog.loading, () => oplog.load())}{/if}
   <OperationList items={oplog.entries} keyOf={item => item.id} bind:viewport={stepList}>
     {#snippet children(entry, i)}
-      {@const blocked = unread ?? oplog.restoreReason(entry, i)}
-      <div class="row" class:top={i === 0}>
-        <span class="tile" class:warn={warn.has(entry.kind)}>
+      {const blocked = $derived(unread ?? oplog.restoreReason(entry, i))}
+      <div class={["row", { top: i === 0 }]}>
+        <span class={["tile", { warn: warn.has(entry.kind) }]}>
           <LucideIcon name={entryIcon(entry)} size={15} />
         </span>
         <span class="words">
@@ -354,7 +355,7 @@
   {#if oplog.open}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="catcher" onclick={() => (oplog.open = false)}></div>
-    <div class="pop" role="dialog" use:popoverEscape={escape} aria-label="Operation Log">
+    <div class="pop" role="dialog" {@attach fromAction(popoverEscape, () => escape)} aria-label="Operation Log">
       {@render body()}
     </div>
   {/if}

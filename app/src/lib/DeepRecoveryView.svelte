@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import CheckboxMark from "./CheckboxMark.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { save } from "@tauri-apps/plugin-dialog";
@@ -274,7 +275,7 @@
 {#if !popover}
   <div class="categories" bind:offsetHeight={toolsHeight} bind:clientWidth={width}>
     <div role="tablist" aria-label="Recovered objects">
-      {#each categories as group}
+      {#each categories as group (group)}
         <button role="tab" aria-selected={category === group}
           onclick={() => { if (group !== category) view.filterDeep({ text: "" }, group); }}>
           <LucideIcon name={icons[group]} size={16} />
@@ -291,12 +292,12 @@
 {/if}
 
 {#if files}
-  <div class="standalone-files expanded-capsule active" class:popover>
+  <div class={["standalone-files expanded-capsule active", { popover }]}>
     <FileList bind:this={list} variant="deep" {total} filter={deep.filters} onFilter={filterFiles} onFilterCleared={restore} onkeydown={filterKey}
       tools={popover ? sizePicker : undefined}>
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated file navigation) -->
-      <div class="list" role="group" aria-label="Files" bind:this={root} use:viewport.attach
-        use:registerHistoryFiles={viewport.view} onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
+      <div class="list" role="group" aria-label="Files" bind:this={root} {@attach viewport.mount}
+        {@attach fromAction(registerHistoryFiles, () => viewport.view)} onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
         {#if !result}
           {@render scanNotice()}
         {:else if !fileRows.length}
@@ -315,15 +316,15 @@
     </FileList>
   </div>
   {#if expanded}
-    {@const entry = expanded}
-    {@const text = preview?.id === entry.id ? preview.text : null}
-    <div class="file-panel" class:zoomed class:popover>
+    {const entry = $derived(expanded)}
+    {const text = $derived(preview?.id === entry.id ? preview.text : null)}
+    <div class={["file-panel", { zoomed, popover }]}>
       <div class="heading">
         <strong>File Preview</strong>
         {#if text !== null}
           <span>UTF-8</span>
           <label><CheckboxMark on={wrap}><input type="checkbox" bind:checked={wrap} /></CheckboxMark> Wrap Lines</label>
-          {@const label = zoomed ? "Exit expanded view" : "Expand preview"}
+          {const label = $derived(zoomed ? "Exit expanded view" : "Expand preview")}
           <button class="toolbar-control" data-tooltip={label} aria-label={label} onclick={() => zoomed = !zoomed}>
             <LucideIcon name={zoomed ? "minimize-2" : "maximize-2"} size={16} />
           </button>
@@ -398,7 +399,7 @@
   {/if}
 {/snippet}
 
-<footer class:popover>
+<footer class={{ popover }}>
   {#if result}
     <span role="status">{count}{count === total ? "" : " of " + total} {total === 1 ? category === "stashes" ? "stash" : category.slice(0, -1) : category}</span>
     {#if deep.limit < count}

@@ -9,6 +9,10 @@
 //! exactly the hunk `git apply` gets when it is staged. Every change to the repository is an
 //! [`Action`] that turns into the [`GitCommand`]s shown in the confirmation sheet.
 
+mod approval;
+use approval::Attempt;
+pub use approval::dismiss_secret_approval;
+pub(crate) use approval::expire_older_approvals;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +22,10 @@ use crate::cli::GitCommand;
 use crate::error::{Error, Result};
 use crate::operation::{MergeMethod, OperationKind};
 use crate::repo::{HeadInfo, Repo};
+use crate::secrets::{
+    self,
+    guard::{SecretState, SecretTarget},
+};
 use crate::worktree::Side;
 
 /// What the Console calls the commands that take the snapshots an Undo goes back to.
@@ -27,12 +35,125 @@ pub(crate) const UNDO_SNAPSHOT: &str = "snapshot for Undo";
 pub(crate) const MAX_GITIGNORE_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const COMMIT_IDENTITY_CONFIG: &str = "user.useConfigOnly=true";
 
+struct CheckedCommit {
+    continuation: Option<Continuation>,
+    list: Option<CheckedList>,
+    state: Option<SecretState>,
+    revision: u64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Continuation {
+    kind: OperationKind,
+    step: Option<(usize, usize)>,
+    source: Option<String>,
+    operation_ids: Vec<Option<String>>,
+    message: Option<String>,
+    branch: Option<String>,
+    hooks: bool,
+}
+
 struct CheckedList {
     head: HeadInfo,
     index: gix::index::File,
 }
 
 impl Repo {
+    fn continuation_ids(&self, kind: OperationKind, step: Option<(usize, usize)>) -> Result<Vec<Option<String>>> {
+        let dir = self.git_dir();
+        let names: &[&str] = match kind {
+            OperationKind::Merge => &["MERGE_HEAD"],
+            OperationKind::Rebase => &[
+                "REBASE_HEAD",
+                "rebase-merge/onto",
+                "rebase-merge/orig-head",
+                "rebase-merge/stopped-sha",
+                "rebase-apply/onto",
+                "rebase-apply/orig-head",
+                "rebase-apply/original-commit",
+            ],
+            OperationKind::CherryPick => &["CHERRY_PICK_HEAD"],
+            OperationKind::Revert => &["REVERT_HEAD"],
+            OperationKind::Am => {
+                if let Some((n, _)) = step {
+                    use std::io::Read;
+                    // A plain patch may not have a From <sha> header. Bind the approval to
+                    // the whole mail, including edits that leave the header unchanged.
+                    let mut file = std::fs::File::open(dir.join(format!("rebase-apply/{n:04}")))
+                        .map_err(|_| secrets::changed())?;
+                    let mut hash = gix::hash::hasher(self.local().object_hash());
+                    let mut buffer = [0; 64 * 1024];
+                    loop {
+                        crate::cli::check_stop()?;
+                        match file.read(&mut buffer) {
+                            Ok(0) => break,
+                            Ok(n) => hash.update(&buffer[..n]),
+                            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(_) => return Err(secrets::changed()),
+                        }
+                    }
+                    return Ok(vec![Some(
+                        hash.try_finalize().map_err(Error::git)?.to_hex().to_string(),
+                    )]);
+                }
+                &[]
+            }
+            _ => &[],
+        };
+        names
+            .iter()
+            .map(|name| match std::fs::read_to_string(dir.join(name)) {
+                Ok(data) if !data.trim().is_empty() && data.trim().lines().all(crate::cli::is_oid) => Ok(Some(data)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                _ => Err(secrets::changed()),
+            })
+            .collect()
+    }
+
+    fn continuation(&self) -> Result<Continuation> {
+        let op = self.operation()?.ok_or_else(secrets::changed)?;
+        if op.conflicted != 0 && op.kind != OperationKind::StashApply {
+            return Err(Error::Git("Resolve the remaining conflicts before continuing.".into()));
+        }
+        let (source, operation_ids) = if op.kind == OperationKind::Squash {
+            let (source, external) = self.checked_squash_source()?;
+            (source, vec![external])
+        } else {
+            (op.commit.map(|c| c.id), self.continuation_ids(op.kind, op.step)?)
+        };
+        Ok(Continuation {
+            operation_ids,
+            kind: op.kind,
+            step: op.step,
+            source,
+            branch: op.branch,
+            message: op.message,
+            hooks: crate::config::run_hooks(),
+        })
+    }
+
+    fn check_continuation(&self, attempt: &Attempt, cancel: &Arc<AtomicBool>) -> Result<Option<CheckedCommit>> {
+        let op = self.continuation()?;
+        if op.kind == OperationKind::StashApply && attempt.retry() {
+            return Err(secrets::changed());
+        }
+        let policy = secrets::rules_snapshot();
+        attempt.verify_policy(policy.revision)?;
+        let state = if policy.enabled && op.kind != OperationKind::StashApply {
+            Some(crate::console::role("secrets check", || {
+                crate::cli::stoppable(cancel, || attempt.check(self, &SecretTarget::Index, Some(&op), None))
+            })?)
+        } else {
+            None
+        };
+        Ok(Some(CheckedCommit {
+            list: None,
+            continuation: Some(op),
+            state,
+            revision: policy.revision,
+        }))
+    }
+
     fn list_index(&self, path: &Path) -> Result<gix::index::File> {
         gix::index::File::at(path, self.local().object_hash(), false, Default::default()).map_err(Error::git)
     }
@@ -51,33 +172,92 @@ impl Repo {
         Ok(())
     }
 
+    /// Check Again never enters the execution path. It can issue a fresh prompt, but
+    /// cannot spend one, stage files, run user checks, save Undo or create a commit.
+    pub fn recheck_secrets(
+        &self,
+        action: &Action,
+        backup: Option<&crate::plan::BackupBranch>,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<()> {
+        if !action.can_recheck_secrets() {
+            return Err(secrets::changed());
+        }
+        let mut action = action.clone();
+        approval::approval(&mut action);
+        let retry = if let Action::Fix { expect, .. } = &mut action {
+            let retry = expect.clone();
+            expect.retry_index = None;
+            Some(retry)
+        } else {
+            None
+        };
+        crate::cli::stoppable(cancel, || {
+            let mut attempt = Attempt::begin(self, &action, backup, false)?;
+            if !secrets::rules_snapshot().enabled {
+                return Err(Error::Changed("The secrets check is off. Review your settings.".into()));
+            }
+            match &action {
+                Action::Continue { .. } => {
+                    let checked = self.check_continuation(&attempt, cancel)?;
+                    if checked.is_none_or(|c| c.state.is_none()) {
+                        return Err(secrets::changed());
+                    }
+                }
+                Action::Fix { expect, .. } => {
+                    attempt.prepare_fix(self)?;
+                    if !attempt.has_selection() {
+                        self.check_fix(expect)?;
+                    }
+                    crate::console::role("secrets check", || {
+                        attempt.check(self, &attempt.retry_target(), None, retry)
+                    })?;
+                }
+                _ => {
+                    self.check_commit_content(&attempt, &action, None, cancel)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// Fail before the Undo snapshot. A changelist's checks share a private index
     /// even when the user has opted out of the secrets check.
     fn check_commit_content(
         &self,
+        attempt: &Attempt,
         action: &Action,
-        on_event: &mut dyn FnMut(ActionEvent),
+        on_event: Option<&mut dyn FnMut(ActionEvent)>,
         cancel: &Arc<AtomicBool>,
-    ) -> Result<Option<CheckedList>> {
-        let (secrets, skip_checks, list) = match action {
+    ) -> Result<CheckedCommit> {
+        let (empty, skip_checks, list) = match action {
             Action::Commit {
-                allow_secrets,
                 empty,
                 skip_checks,
                 changelist,
                 ..
-            } => (!allow_secrets && !empty, *skip_checks, changelist.is_some()),
-            Action::AddToCommit {
-                allow_secrets,
-                skip_checks,
-                ..
-            } => (!allow_secrets, *skip_checks, false),
+            } => (*empty, *skip_checks, changelist.is_some()),
+            Action::AddToCommit { skip_checks, .. } => (false, *skip_checks, false),
             _ => unreachable!(),
         };
-        let secrets = secrets && crate::secrets::check_secrets();
+        let policy = secrets::rules_snapshot();
+        attempt.verify_policy(policy.revision)?;
+        let scan = policy.enabled && !empty;
         let stage = || {
-            crate::cli::stoppable(cancel, || {
-                self.changelist_check_index(&self.execution_plan(action, None)?.commands)
+            // A clean filter can print file contents while preparing either private index.
+            crate::console::without_output(|| {
+                crate::cli::stoppable(cancel, || {
+                    self.changelist_check_index(&self.execution_plan(action, None)?.commands)
+                })
+            })
+            .map_err(|error| match error {
+                Error::Command { code, .. } if scan => Error::SecretScan {
+                    reason: "Git could not prepare the changelist index",
+                    retry_fix_expect: None,
+                    code,
+                },
+                Error::Command { .. } => Error::Git("Git could not prepare the changelist index".into()),
+                other => other,
             })
         };
         let prepare = |role| -> Result<_> {
@@ -92,25 +272,23 @@ impl Repo {
             Ok((None, None))
         };
         let (mut scratch, mut checked) = (None, None);
-        if secrets {
+        let mut state = None;
+        if scan {
             (scratch, checked) = prepare("secrets check")?;
-            let found = crate::console::role("secrets check", || {
-                crate::cli::stoppable(cancel, || match &scratch {
-                    Some(index) => self.staged_secrets_with_index(index),
-                    None => self.staged_secrets(),
-                })
-            })?;
-            if !found.is_empty() {
-                return Err(Error::Secrets(found));
-            }
+            let target = scratch.as_ref().map_or(SecretTarget::Index, SecretTarget::Changelist);
+            state = Some(crate::console::role("secrets check", || {
+                crate::cli::stoppable(cancel, || attempt.check(self, &target, None, None))
+            })?);
         }
-        let checks = if skip_checks {
+        let checks = if skip_checks || on_event.is_none() {
             Vec::new()
         } else {
             self.enabled_commit_checks()?
         };
-        if !checks.is_empty() {
-            if !secrets {
+        if let Some(on_event) = on_event
+            && !checks.is_empty()
+        {
+            if !scan {
                 (scratch, checked) = prepare(crate::checks::CHECKS_ROLE)?;
             }
             self.run_commit_checks(checks, scratch.as_ref(), on_event, cancel)?;
@@ -118,9 +296,35 @@ impl Repo {
             if let Some(checked) = &checked {
                 let fresh = crate::console::role(crate::checks::CHECKS_ROLE, stage)?;
                 self.verify_list(checked, &fresh.path())?;
+            } else if let Some(original) = &state {
+                state = Some(crate::console::role("secrets check", || {
+                    crate::cli::stoppable(cancel, || self.recheck_after_checks(original, attempt))
+                })?);
             }
         }
-        Ok(checked)
+        Ok(CheckedCommit {
+            continuation: None,
+            list: checked,
+            state,
+            revision: policy.revision,
+        })
+    }
+
+    fn recheck_after_checks(&self, original: &SecretState, attempt: &Attempt) -> Result<SecretState> {
+        let target = SecretTarget::Index;
+        let current = self.capture_secret_state(&target).map_err(secrets::safe_error)?;
+        if original == &current {
+            return Ok(current);
+        }
+        if attempt.retry() || !original.same_head_and_target(&current) {
+            return Err(secrets::changed());
+        }
+        // A formatter may legitimately stage a fix. Scan that exact edit once.
+        let input = self.freeze_secret_input(&target).map_err(secrets::safe_error)?;
+        if input.state != current {
+            return Err(secrets::changed());
+        }
+        attempt.scan(self, input, None, None)
     }
 
     /// Run `action`. Returns what the last command printed.
@@ -163,12 +367,22 @@ impl Repo {
         without_undo: bool,
         backup: Option<&crate::plan::BackupBranch>,
     ) -> Result<String> {
+        let mut attempt = crate::cli::stoppable(cancel, || Attempt::begin(self, action, backup, without_undo))?;
+        crate::cli::stoppable(cancel, || attempt.prepare_fix(self))?;
+        if let Action::AddToCommit { commit, .. } = action
+            && (!crate::cli::is_oid(commit) || self.rev(commit).as_ref() != Some(commit))
+        {
+            return Err(secrets::changed());
+        }
         // Nothing force pushes a protected branch or rewrites its pushed commits.
         self.check_protected(action)?;
         self.check_push_source(action)?;
         // A fix planned for another state never starts: the sheet shows the new plan.
         if let Action::Fix { expect, .. } = action {
-            self.check_fix(expect)?;
+            if !attempt.has_selection() {
+                self.check_fix(expect)?;
+            }
+            crate::cli::stoppable(cancel, || attempt.verify_retry(self))?;
         }
         // A file's change that no longer fits, or would conflict, is refused before anything
         // is saved or runs: no failed step in the Operation Log for it.
@@ -185,14 +399,16 @@ impl Repo {
         }
         if matches!(action, Action::Commit { empty: true, .. }) {
             self.check_empty_commit_state(&self.execution_plan(action, None)?.commands[0])?;
+            crate::cli::stoppable(cancel, || attempt.verify_retry(self))?;
         }
         if let Action::Commit { amend, .. } = action {
             self.check_commit_identity(*amend, cancel)?;
         }
         let checked = match action {
             Action::Commit { .. } | Action::AddToCommit { .. } => {
-                self.check_commit_content(action, on_event, cancel)?
+                Some(self.check_commit_content(&attempt, action, Some(on_event), cancel)?)
             }
+            Action::Continue { .. } => self.check_continuation(&attempt, cancel)?,
             _ => None,
         };
         if let Action::WorktreeAdd {
@@ -202,7 +418,7 @@ impl Repo {
             ..
         } = action
         {
-            let added = self.perform_unlogged(action, on_event, cancel, None, None, &mut false);
+            let added = self.perform_unlogged(action, on_event, cancel, &attempt, None, &mut false);
             return self.copy_to_new_worktree(path, branch, copy, added, on_event, cancel);
         }
         // Loading a key or saving patches changes nothing in the repository. A worktree is a folder: undoing the
@@ -229,17 +445,17 @@ impl Repo {
             {
                 return self.update_submodules(paths, *latest, on_event, cancel);
             }
-            return self.perform_unlogged(action, on_event, cancel, None, None, &mut false);
+            return self.perform_unlogged(action, on_event, cancel, &attempt, None, &mut false);
         }
         // A bisect step only checks out a commit to test, and undoing one would not take back
         // git's notes on the answers; the stash made before it stays in the list until Finish.
         if let Action::BisectStart { .. } | Action::BisectMark { .. } | Action::BisectReset = action {
-            let result = self.perform_unlogged(action, on_event, cancel, None, None, &mut false);
+            let result = self.perform_unlogged(action, on_event, cancel, &attempt, None, &mut false);
             self.forget_bisect_stash();
             return result;
         }
         if let Action::ClearOperationLog = action {
-            let out = self.perform_unlogged(action, on_event, cancel, None, None, &mut false)?;
+            let out = self.perform_unlogged(action, on_event, cancel, &attempt, None, &mut false)?;
             self.clear_operation_log()?;
             return Ok(out);
         }
@@ -265,7 +481,10 @@ impl Repo {
                     "Couldn’t save the original stash for Undo. No files were removed. {err}"
                 )));
             }
-            Err(err) if required => return Err(Error::NoUndo(err.to_string())),
+            Err(err) if required => {
+                let retry = crate::cli::stoppable(cancel, || attempt.no_undo(self, checked.as_ref()))?;
+                return Err(Error::NoUndo(err.to_string(), retry.map(crate::error::RetryId)));
+            }
             Err(_) => None,
         };
         if cancel.load(Ordering::Relaxed) {
@@ -315,7 +534,9 @@ impl Repo {
             _ => None,
         };
         // Steps of a fix noted for a pick or revert that is over by now, finished elsewhere.
-        self.forget_fix_rest();
+        if !matches!(action, Action::Continue { .. }) {
+            self.forget_fix_rest();
+        }
         if let Action::EditStack { plan } = action {
             self.remember_return(plan);
         }
@@ -329,8 +550,13 @@ impl Repo {
         )
         .then(head);
         let mut started = false;
-        let result = self.perform_unlogged(action, on_event, cancel, backup, checked.as_ref(), &mut started);
-        if !started && matches!(result, Err(Error::Changed(_))) {
+        let result = self.perform_unlogged(action, on_event, cancel, &attempt, checked.as_ref(), &mut started);
+        if !started
+            && matches!(
+                result,
+                Err(Error::Changed(_) | Error::SecretScan { .. } | Error::Cancelled | Error::Secrets(_))
+            )
+        {
             if let Action::Commit {
                 changelist: Some(id), ..
             } = action
@@ -353,6 +579,26 @@ impl Repo {
                 err
             }
         });
+        if started
+            && matches!(
+                action,
+                Action::Merge {
+                    method: MergeMethod::Squash,
+                    ..
+                } | Action::Continue { .. }
+                    | Action::Abort
+                    | Action::Commit { .. }
+                    | Action::Reset { .. }
+                    | Action::Restore { .. }
+                    | Action::AddToCommit { .. }
+                    | Action::Fix {
+                        fix: crate::fix::Fix::AddToLast { .. },
+                        ..
+                    }
+            )
+        {
+            self.cancel_squash_start();
+        }
         self.forget_return();
         if let Action::Continue { .. } | Action::Abort | Action::Skip = action {
             self.forget_fix_rest();
@@ -419,8 +665,8 @@ impl Repo {
         action: &Action,
         on_event: &mut dyn FnMut(ActionEvent),
         cancel: &Arc<AtomicBool>,
-        backup: Option<&crate::plan::BackupBranch>,
-        checked: Option<&CheckedList>,
+        attempt: &Attempt,
+        checked: Option<&CheckedCommit>,
         started: &mut bool,
     ) -> Result<String> {
         if let Action::Commit { message, .. } | Action::Reword { message, .. } = action
@@ -430,7 +676,7 @@ impl Repo {
         }
         if matches!(action, Action::Commit { empty: true, .. }) {
             let command = self.execution_plan(action, None)?.commands.remove(0);
-            return self.perform_empty_commit(command, on_event, cancel);
+            return self.perform_empty_commit(command, on_event, cancel, attempt, started);
         }
         // Each file is a part, with its progress, and one that fails doesn't stop the others.
         if let Action::LfsPull { include, paths } = action {
@@ -502,7 +748,36 @@ impl Repo {
                     _ => None,
                 };
                 let tag_target_before = self.tag_mutation_target(action);
-                let commands = self.execution_plan(action, backup)?.commands;
+                let commands = self.execution_plan(action, attempt.backup)?.commands;
+                attempt.check_fix_plan(&commands)?;
+                if let Some(op) = checked.and_then(|c| c.continuation.as_ref()) {
+                    let sub = commands.first().and_then(|c| c.subcommand());
+                    let valid = match op.kind {
+                        OperationKind::Merge | OperationKind::Squash => {
+                            let Action::Continue { message, .. } = action else {
+                                return Err(secrets::changed());
+                            };
+                            // Planning reads MERGE_MSG/SQUASH_MSG again. Even a temporary
+                            // edit during that read must not replace the reviewed message.
+                            let expected = crate::operation::merge_commit(
+                                message
+                                    .as_deref()
+                                    .filter(|m| !m.trim().is_empty())
+                                    .or(op.message.as_deref()),
+                                op.kind == OperationKind::Squash,
+                            );
+                            commands.first().is_some_and(|c| c.args == expected.args)
+                        }
+                        OperationKind::Am => sub == Some("am"),
+                        OperationKind::Rebase => sub == Some("rebase"),
+                        OperationKind::CherryPick => sub == Some("cherry-pick"),
+                        OperationKind::Revert => sub == Some("revert"),
+                        OperationKind::StashApply => matches!(sub, Some("reset" | "stash" | "update-index")),
+                    };
+                    if !valid {
+                        return Err(secrets::changed());
+                    }
+                }
                 let mut pull_fork = None;
                 for (at, command) in commands.iter().enumerate() {
                     if let Some((ancestor, of)) = &command.only_if_ancestor
@@ -515,33 +790,79 @@ impl Repo {
                     {
                         continue;
                     }
-                    if command.secrets_check {
-                        let found = crate::console::role("secrets check", || match action {
-                            Action::Fix {
-                                fix:
-                                    crate::fix::Fix::AddToLast {
-                                        allow_secrets: true, ..
-                                    },
-                                ..
-                            } => Ok(Vec::new()),
-                            _ if !crate::secrets::check_secrets() => Ok(Vec::new()),
-                            // Only the picked files go into the commit: other staged lines don't.
-                            Action::Fix {
-                                fix: crate::fix::Fix::AddToLast { paths, .. },
-                                ..
-                            } if !paths.is_empty() => self.staged_secrets_in(&self.amend_paths(paths)?),
-                            _ => self.staged_secrets(),
-                        })?;
-                        if !found.is_empty() {
-                            return Err(Error::Secrets(found));
+                    let mut staged = None;
+                    if matches!(
+                        action,
+                        Action::Merge {
+                            method: MergeMethod::Squash,
+                            ..
                         }
-                        if let Action::Fix {
-                            fix: crate::fix::Fix::AddToLast { skip_checks: false, .. },
+                    ) && command.subcommand() == Some("commit")
+                    {
+                        staged = self.check_continuation(attempt, cancel)?;
+                        let Some(op) = staged.as_ref().and_then(|c| c.continuation.as_ref()) else {
+                            return Err(secrets::changed());
+                        };
+                        if op.kind != OperationKind::Squash
+                            || op.hooks
+                                == command
+                                    .args
+                                    .iter()
+                                    .take_while(|arg| *arg != "-m")
+                                    .any(|arg| arg == "--no-verify")
+                            || op.source.is_none()
+                            || op.source.as_ref() != commands.first().and_then(|c| c.args.last())
+                        {
+                            return Err(secrets::changed());
+                        }
+                    }
+                    if command.secrets_check {
+                        let Action::Fix {
+                            fix: crate::fix::Fix::AddToLast { paths, skip_checks, .. },
                             ..
                         } = action
-                        {
-                            self.run_commit_checks(self.enabled_commit_checks()?, None, on_event, cancel)?;
+                        else {
+                            return Err(secrets::changed());
+                        };
+                        let target = if paths.is_empty() {
+                            SecretTarget::Index
+                        } else {
+                            SecretTarget::Only(&command.only_paths)
+                        };
+                        let policy = secrets::rules_snapshot();
+                        attempt.verify_policy(policy.revision)?;
+                        let post_stage = attempt.post_stage(self)?;
+                        let mut state = if policy.enabled {
+                            Some(crate::console::role("secrets check", || {
+                                crate::cli::stoppable(cancel, || attempt.check(self, &target, None, post_stage))
+                            })?)
+                        } else {
+                            None
+                        };
+                        if !skip_checks {
+                            let checks = self.enabled_commit_checks()?;
+                            if !checks.is_empty() {
+                                if let Err(mut err) = self.run_commit_checks(checks, None, on_event, cancel) {
+                                    if let Error::Check(failed) = &mut err {
+                                        failed.retry_fix_expect = attempt.post_stage(self)?.map(Box::new);
+                                    }
+                                    return Err(err);
+                                }
+                                if let Some(original) = &state
+                                    && paths.is_empty()
+                                {
+                                    state = Some(crate::console::role("secrets check", || {
+                                        crate::cli::stoppable(cancel, || self.recheck_after_checks(original, attempt))
+                                    })?);
+                                }
+                            }
                         }
+                        staged = Some(CheckedCommit {
+                            continuation: None,
+                            list: None,
+                            state,
+                            revision: policy.revision,
+                        });
                     }
                     self.write_todo(command)?;
                     updated_submodules |= command.args.first().is_some_and(|a| a == "submodule");
@@ -558,7 +879,8 @@ impl Repo {
                     };
                     // A formatter may have changed a whole file or a run's list since the checks.
                     // Compare the tree actually staged for commit, not just paths or patch text.
-                    if let Some(checked) = checked
+                    // The secret state below already covers the entire list, flags and HEAD.
+                    if let Some(checked) = checked.filter(|c| c.state.is_none()).and_then(|c| c.list.as_ref())
                         && command.subcommand() == Some("commit")
                     {
                         let index = command
@@ -568,9 +890,13 @@ impl Repo {
                         self.verify_list(checked, index)?;
                     }
                     let command = crate::ssh::interactive(command);
-                    on_event(ActionEvent::Command {
-                        display: command.display(),
-                    });
+                    on_event(ActionEvent::command(command.display()));
+                    if command.subcommand() == Some("add") && matches!(action, Action::Fix { .. }) {
+                        if let Action::Fix { expect, .. } = action {
+                            self.check_fix(expect)?;
+                        }
+                        crate::cli::stoppable(cancel, || attempt.verify_retry(self))?;
+                    }
                     if let Some(expected) = &command.expected_stashes
                         && self.stash_records()? != *expected
                     {
@@ -586,7 +912,52 @@ impl Repo {
                     // Patches and path lists both go in on stdin and share the action's Stop.
                     // Staging a list uses a disposable index. Its first user-visible
                     // change is the commit, not the preceding read-tree/add/apply.
-                    if checked.is_none() || command.subcommand() == Some("commit") {
+                    if let Some(commit) = staged.as_ref().or(checked)
+                        && (if commit.continuation.is_some() {
+                            staged.is_some() || at == 0
+                        } else {
+                            command.subcommand() == Some("commit")
+                        })
+                    {
+                        if let Some(expected) = &commit.continuation
+                            && &self.continuation()? != expected
+                        {
+                            return Err(secrets::changed());
+                        }
+                        attempt.verify_policy(commit.revision)?;
+                        // Remote refs and unselected files can change during the scan
+                        // without changing the index. Revalidate even on the first attempt.
+                        if let Action::Fix { expect, .. } = action
+                            && attempt.post_stage(self)?.is_none()
+                        {
+                            self.check_fix(expect)?;
+                        }
+                        if let Some(state) = &commit.state {
+                            let target = if let Some(index) = command.path_env.get("GIT_INDEX_FILE") {
+                                SecretTarget::ActualList(index)
+                            } else if !command.only_paths.is_empty() {
+                                SecretTarget::Only(&command.only_paths)
+                            } else {
+                                SecretTarget::Index
+                            };
+                            crate::console::role("secrets check", || {
+                                crate::cli::stoppable(cancel, || self.verify_secret_state(&target, state))
+                            })?;
+                        }
+                        attempt.verify_policy(commit.revision)?;
+                    }
+                    if let Action::Merge {
+                        branch,
+                        method: MergeMethod::Squash,
+                        ..
+                    } = action
+                        && let [git, option, source] = command.args.as_slice()
+                        && git == "merge"
+                        && option == "--squash"
+                    {
+                        self.begin_squash(branch, source)?;
+                    }
+                    if checked.is_none_or(|c| c.list.is_none()) || command.subcommand() == Some("commit") {
                         *started = true;
                     }
                     let ran = crate::console::main(|| {
@@ -628,9 +999,22 @@ impl Repo {
                         && let [git, option, source] = command.args.as_slice()
                         && git == "merge"
                         && option == "--squash"
-                        && (ran.is_ok() || self.conflicted_paths().is_ok_and(|p| !p.is_empty()))
                     {
-                        self.remember_squash(branch, source, message.as_deref());
+                        if self.git_dir().join("SQUASH_MSG").try_exists().map_err(Error::git)?
+                            || !self.conflicted_paths()?.is_empty()
+                        {
+                            self.remember_squash(branch, source, message.as_deref())?;
+                        } else {
+                            // Already up to date: there is no staged squash to commit.
+                            self.cancel_squash_start();
+                            return ran.map(|out| {
+                                if out.stdout.trim().is_empty() {
+                                    out.stderr
+                                } else {
+                                    out.stdout
+                                }
+                            });
+                        }
                     }
                     let out = ran.inspect_err(|_| {
                         if let Some(start) = &fix_start {
@@ -668,9 +1052,7 @@ impl Repo {
                     && !self.submodule_list().unwrap_or_default().is_empty()
                 {
                     let command = crate::ssh::interactive(crate::submodules::submodule_update());
-                    on_event(ActionEvent::Command {
-                        display: command.display(),
-                    });
+                    on_event(ActionEvent::command(command.display()));
                     crate::console::main(|| {
                         self.run_streaming(&command, &mut |line| on_event(ActionEvent::Line(line)), cancel)
                     })?;
@@ -686,9 +1068,7 @@ impl Repo {
         let forward = matches!(action, Action::StageHunk { .. });
         let patch = self.hunk_patch(path, side, header, check, lines.as_deref(), forward)?;
         let command = crate::plan::hunk_command(side, forward);
-        on_event(ActionEvent::Command {
-            display: command.display(),
-        });
+        on_event(ActionEvent::command(command.display()));
         let out = crate::console::main(|| self.run_with_input(&command, Some(patch.as_bytes())))?;
         Ok(out.stdout)
     }
@@ -777,6 +1157,11 @@ impl Repo {
     }
 
     fn check_empty_commit_state(&self, command: &GitCommand) -> Result<()> {
+        if command.subcommand() != Some("commit")
+            || !command.args.windows(2).any(|args| args == ["--allow-empty", "--only"])
+        {
+            return Err(secrets::changed());
+        }
         if self.operation()?.is_some() || !self.conflicted_paths()?.is_empty() {
             return Err(Error::Git(
                 "finish the current Git operation or resolve the conflicts before making a commit without changes"
@@ -802,7 +1187,9 @@ impl Repo {
         &self,
         mut command: GitCommand,
         on_event: &mut dyn FnMut(ActionEvent),
-        cancel: &AtomicBool,
+        cancel: &Arc<AtomicBool>,
+        attempt: &Attempt,
+        started: &mut bool,
     ) -> Result<String> {
         // A check before commit or an external Git command can change the state since preflight.
         self.check_empty_commit_state(&command)?;
@@ -851,9 +1238,8 @@ impl Repo {
             }
         }
 
-        on_event(ActionEvent::Command {
-            display: command.display(),
-        });
+        on_event(ActionEvent::command(command.display()));
+        crate::cli::stoppable(cancel, || attempt.verify_retry(self))?;
         let config = format!("core.hooksPath={}", guarded.path().display());
         command.args.splice(
             ..0,
@@ -868,6 +1254,7 @@ impl Repo {
                 "hook.commit-msg.jobs=1".to_owned(),
             ],
         );
+        *started = true;
         let out = crate::console::main(|| {
             self.run_streaming(&command, &mut |line| on_event(ActionEvent::Line(line)), cancel)
         })?;

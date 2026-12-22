@@ -181,7 +181,7 @@
   </div>
 
   {#if why}
-    <p class="note" class:warn={why.warn}>
+    <p class={["note", { warn: why.warn }]}>
       {#if why.warn}
         <LucideIcon name="triangle-alert" size={14} />
       {:else}
@@ -206,7 +206,7 @@
 
   <div class="actions">
     {#each actions as action (action.id)}
-      <button class="button small" class:primary={action.primary} disabled={!!action.off} data-tooltip={action.off ?? action.about} onclick={() => run(submoduleRequest(action, sub, subs, repoPath))}
+      <button class={["button small", { primary: action.primary }]} disabled={!!action.off} data-tooltip={action.off ?? action.about} onclick={() => run(submoduleRequest(action, sub, subs, repoPath))}
         >{action.label}</button
       >
     {/each}

@@ -515,7 +515,7 @@
 
 {#if !formOpen}
   <div class="commit-bar" style:background={tint(color, "head")}>
-    <span class="bar-status" class:warn={conflicted.length > 0} data-tooltip={footerStatus} bind:this={closedStatus} tabindex="-1">{footerStatus}</span>
+    <span class={["bar-status", { warn: conflicted.length > 0 }]} data-tooltip={footerStatus} bind:this={closedStatus} tabindex="-1">{footerStatus}</span>
     {#if conflicted.length}
       {#if onResolve}<button class="button small" bind:this={closedButton} onclick={onResolve}>Resolve…</button>{/if}
     {:else}
@@ -530,7 +530,7 @@
   <div class="head">
     <div class="head-to">
       <span class="to"
-          >Commit <button class="target" class:list={!!target || empty} bind:this={targetButton} onclick={openTargets} aria-haspopup="menu" aria-expanded={!!menu} aria-label="What to commit"
+          >Commit <button class={["target", { list: !!target || empty }]} bind:this={targetButton} onclick={openTargets} aria-haspopup="menu" aria-expanded={!!menu} aria-label="What to commit"
             >{empty ? "Without Changes" : (target?.name ?? "Staged")}<LucideIcon name="chevron-down" size={10} /></button
           > to <b data-tooltip={branch ?? "detached HEAD"} style:color={plate(color)}>{branch ?? "detached HEAD"}</b></span
         >
@@ -538,11 +538,11 @@
     <div class="head-switches">
       <button class="amend" role="switch" aria-checked={draft.signOff} onclick={() => (draft.signOff = !draft.signOff)} data-tooltip="End the message with Signed-off-by and your name and email (git commit --signoff); stays on for this repository">
         Sign-off
-        <span class="switch" class:on={draft.signOff}><span class="knob"></span></span>
+        <span class={["switch", { on: draft.signOff }]}><span class="knob"></span></span>
       </button>
       <button class="amend" role="switch" aria-checked={draft.amend} onclick={toggleAmend} disabled={empty || !head || !!locked} data-tooltip={empty ? "Without Changes makes a new commit" : locked ? `${locked} is protected and its last commit is already pushed: make a new commit, or revert it from its menu` : "Replace the last commit instead of adding a new one"}>
         Amend
-        <span class="switch" class:on={draft.amend}><span class="knob"></span></span>
+        <span class={["switch", { on: draft.amend }]}><span class="knob"></span></span>
       </button>
     </div>
     <span class="vsep" aria-hidden="true"></span>
@@ -570,7 +570,7 @@
           onblur={() => (summaryFocused = false)}
           spellcheck="true"
         ></textarea>
-        {#if SUMMARY_LIMIT}<span class="counter" class:over={summary.length > SUMMARY_LIMIT}>{summary.length}/{SUMMARY_LIMIT}</span>{/if}
+        {#if SUMMARY_LIMIT}<span class={["counter", { over: summary.length > SUMMARY_LIMIT }]}>{summary.length}/{SUMMARY_LIMIT}</span>{/if}
       </div>
       <textarea
         aria-label="Commit description"
@@ -584,7 +584,7 @@
         onkeydown={onCommitKey}
       ></textarea>
     </div>
-    <div class="actions" class:two={!!commitHint?.fix || !draft.amend}>
+    <div class={["actions", { two: !!commitHint?.fix || !draft.amend }]}>
       {#if commitHint?.fix}
         <button class="button fix" onclick={commitHint.fix.run} disabled={blockCommit && commitHint.fix === stageOffer}>{commitHint.fix.label}</button>
       {:else if !draft.amend}
@@ -612,7 +612,7 @@
         <span class="status-files">{filePreview}</span>
       </button>
     {:else}
-      <span class="status-note" class:branch={!empty} class:empty-status={empty} style:color={!empty ? plate(color) : undefined} data-tooltip={statusTooltip}>
+      <span class={["status-note", { branch: !empty, "empty-status": empty }]} style:color={!empty ? plate(color) : undefined} data-tooltip={statusTooltip}>
         <LucideIcon name={readyIcon} size={14} />
         <span class="status-text">{readyText}</span>
       </span>

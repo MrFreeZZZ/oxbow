@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { compile, compileModule } from "svelte/compiler";
 import * as server from "svelte/internal/server";
 import { render } from "svelte/server";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import { actionIconNames, lucideArrowUp } from "../src/lib/icons.ts";
 import * as settings from "../src/lib/fileListSettings.ts";
 import { showFileFilter } from "../src/lib/fileFilter.ts";

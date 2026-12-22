@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import BrowseCode from "./BrowseCode.svelte";
@@ -615,9 +616,9 @@
 {/snippet}
 
 {#snippet entry(r: TreeRow)}
-  {@const item = r.item}
-  {@const folder = item.kind === "folder"}
-  {@const submodule = item.kind === "submodule"}
+  {const item = $derived(r.item)}
+  {const folder = $derived(item.kind === "folder")}
+  {const submodule = $derived(item.kind === "submodule")}
   {#snippet folderName()}
     <FileTreeFolderIcon path={item.path} open={expanded.has(item.path)} />
     <PathName path={item.path} folders={false} />
@@ -667,8 +668,8 @@
               </div>
             {/snippet}
             <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
-            <div class="list" class:file-tree={listView.tree} bind:this={list} use:fileViewport.attach
-              use:registerHistoryFiles={fileViewport.view} role={listView.tree ? "tree" : "group"}
+            <div class={["list", { "file-tree": listView.tree }]} bind:this={list} {@attach fileViewport.mount}
+              {@attach fromAction(registerHistoryFiles, () => fileViewport.view)} role={listView.tree ? "tree" : "group"}
               aria-label="Folders and files" tabindex="-1" onkeydown={event => moveHistoryFileFocus(event, fileViewport.view)}>
               {#if rows.length}
                 <HistoryFileRows {rows} view={fileViewport.view}>
@@ -711,7 +712,7 @@
     {#if path && comparing}
       <WorkingCopyPanel commit={rev} summary={row?.summary ?? null} file={asFile(path)} color={row?.graph.color ?? 0} {version} onClose={() => (comparing = false)} />
     {:else if path}
-      {@const where = splitPath(path)}
+      {const where = $derived(splitPath(path))}
       <div class="head">
         <span class="path" data-tooltip={path}><span class="dir">{where.dir}</span><b>{where.name}</b></span>
         {#if file}<span class="muted">{bytes(file.size)}{lineCount !== null ? ` · ${lineCount.toLocaleString()} ${lineCount === 1 ? "line" : "lines"}` : ""}</span>{/if}

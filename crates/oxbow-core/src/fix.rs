@@ -39,9 +39,9 @@ pub enum Fix {
     /// Stage `paths` and fold them into the last commit; its message stays.
     AddToLast {
         paths: Vec<String>,
-        /// Go ahead even though the secrets check finds something, this one time.
-        #[serde(default)]
-        allow_secrets: bool,
+        /// One attempt against the exact snapshot reviewed by the user.
+        #[serde(default, skip_serializing)]
+        secret_approval: Option<String>,
         /// Go ahead without running the checks before commit, this one time.
         #[serde(default)]
         skip_checks: bool,
@@ -72,9 +72,17 @@ pub struct FixExpect {
     /// commits are pushed, and so whether they are moved or reverted.
     #[serde(default)]
     pub remotes: String,
-    /// A fingerprint of the paths with uncommitted changes and whether each is staged, unstaged
-    /// or conflicted: what decides whether a step needs them put aside.
+    /// Paths (including rename sources) and whether each is staged, unstaged or conflicted.
     pub files: String,
+    /// Only Check Again may use this hint. It cannot grant an exception.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) retry_index: Option<String>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct FixSelection {
+    pub(crate) only: Vec<String>,
+    other: String,
 }
 
 /// A file with uncommitted changes, for picking what goes into the last commit.
@@ -191,7 +199,7 @@ struct Aside {
 impl Repo {
     /// The state Fix a Mistake plans from.
     pub fn fix_state(&self) -> Result<FixState> {
-        let tree = self.working_tree()?;
+        let tree = self.working_files()?;
         let mut changed: Vec<FixFile> = Vec::new();
         for (file, staged) in tree
             .staged
@@ -229,13 +237,54 @@ impl Repo {
         })
     }
 
+    /// Compare changes outside the files that Add to Last is about to stage.
+    pub(crate) fn fix_selection(&self, paths: &[String]) -> Result<(FixExpect, FixSelection)> {
+        let tree = self.working_files()?;
+        // --only would expand a directory pathspec to files outside the selection.
+        let changed: BTreeSet<_> = tree
+            .staged
+            .iter()
+            .chain(&tree.unstaged)
+            .map(|file| &file.path)
+            .collect();
+        if paths.iter().any(|path| !changed.contains(path)) {
+            return Err(crate::secrets::changed());
+        }
+        let only = Self::amend_paths(&tree, paths);
+        // A staged file-to-directory replacement can keep a deletion at the
+        // selected path while a literal pathspec also matches its descendants.
+        for path in &only {
+            let prefix = format!("{path}/");
+            if changed
+                .range::<&String, _>(&prefix..)
+                .next()
+                .is_some_and(|p| p.starts_with(&prefix))
+            {
+                return Err(crate::secrets::changed());
+            }
+        }
+        let other: BTreeSet<_> = [&tree.staged, &tree.unstaged, &tree.conflicted]
+            .into_iter()
+            .enumerate()
+            .flat_map(|(side, files)| files.iter().map(move |f| (side, &f.path, &f.old_path)))
+            .filter(|(_, path, _)| !only.contains(path))
+            .collect();
+        Ok((
+            self.fix_expect_from(&tree)?,
+            FixSelection {
+                only,
+                other: fingerprint(other),
+            },
+        ))
+    }
+
     fn fix_expect_from(&self, tree: &crate::worktree::WorkingTree) -> Result<FixExpect> {
         let head = self.head()?;
         let upstream = head.branch.as_deref().and_then(|branch| self.upstream_tip(branch));
-        let paths: BTreeSet<(u8, &str)> = [&tree.staged, &tree.unstaged, &tree.conflicted]
+        let paths: BTreeSet<_> = [&tree.staged, &tree.unstaged, &tree.conflicted]
             .into_iter()
             .enumerate()
-            .flat_map(|(side, files)| files.iter().map(move |f| (side as u8, f.path.as_str())))
+            .flat_map(|(side, files)| files.iter().map(move |f| (side, &f.path, &f.old_path)))
             .collect();
         let remotes = self
             .run(&GitCommand::new([
@@ -250,6 +299,7 @@ impl Repo {
             upstream,
             remotes: fingerprint(&remotes),
             files: fingerprint(&paths),
+            retry_index: None,
         })
     }
 
@@ -268,7 +318,7 @@ impl Repo {
 
     /// Refuse to run a fix planned for another state: something changed since the sheet showed it.
     pub(crate) fn check_fix(&self, expect: &FixExpect) -> Result<()> {
-        let now = self.fix_expect_from(&self.working_tree()?)?;
+        let now = self.fix_expect_from(&self.working_files()?)?;
         let what = if now.head != expect.head || now.branch != expect.branch {
             "HEAD moved"
         } else if now.upstream != expect.upstream {
@@ -489,6 +539,7 @@ impl Repo {
             return Err(Error::Git("there is no commit yet".into()));
         }
         let mut plan = FixPlan::new();
+        let mut only_paths = Vec::new();
         let mut args: Vec<String> = ["commit", "--amend", "--no-edit"].map(str::to_owned).into();
         let mut comment = "--no-edit: keep the message as it is".to_owned();
         if !config::run_hooks() {
@@ -496,20 +547,29 @@ impl Repo {
             comment.push_str("; --no-verify: Git hooks are turned off in Settings");
         }
         if !paths.is_empty() {
-            let add = GitCommand::new(
-                ["add".to_owned(), "--".to_owned()]
-                    .into_iter()
-                    .chain(paths.iter().map(|p| literal(p))),
-            )
-            .comment("stage them, new files included");
-            plan.step(StepKind::Stage { paths: paths.to_vec() }, vec![add]);
+            let tree = self.working_files()?;
+            // After a warning, the selection is already staged. A staged deletion
+            // no longer matches a pathspec for add, but still belongs in --only.
+            let unstaged: BTreeSet<_> = tree.unstaged.iter().map(|f| &f.path).collect();
+            let to_stage: Vec<_> = paths.iter().filter(|p| unstaged.contains(p)).cloned().collect();
+            if !to_stage.is_empty() {
+                let add = GitCommand::new(
+                    ["add".to_owned(), "--".to_owned()]
+                        .into_iter()
+                        .chain(to_stage.iter().map(|p| literal(p))),
+                )
+                .comment("stage them, new files included");
+                plan.step(StepKind::Stage { paths: to_stage }, vec![add]);
+            }
             // Only the picked files: other staged changes stay staged, out of the commit.
             args.push("--only".to_owned());
             args.push("--".to_owned());
-            args.extend(self.amend_paths(paths)?.iter().map(|p| literal(p)));
+            only_paths = Self::amend_paths(&tree, paths);
+            args.extend(only_paths.iter().map(|p| literal(p)));
             comment.push_str("; --only: just these files, other staged changes stay staged");
         }
         let mut amend = GitCommand::new(args).comment(comment);
+        amend.only_paths = only_paths;
         amend.secrets_check = true;
         if show_checks {
             amend.before = self.checks_before();
@@ -520,8 +580,7 @@ impl Repo {
 
     /// The picked files of Add to the Last Commit, with the old path of a staged rename: the
     /// commit takes both halves of it.
-    pub(crate) fn amend_paths(&self, paths: &[String]) -> Result<Vec<String>> {
-        let tree = self.working_tree()?;
+    fn amend_paths(tree: &crate::worktree::WorkingTree, paths: &[String]) -> Vec<String> {
         let mut out = paths.to_vec();
         for file in &tree.staged {
             if let Some(old) = file.old_path.as_ref().filter(|_| paths.contains(&file.path))
@@ -530,7 +589,7 @@ impl Repo {
                 out.push(old.clone());
             }
         }
-        Ok(out)
+        out
     }
 
     fn plan_revert_pushed(&self, commit: &str, push: bool) -> Result<FixPlan> {

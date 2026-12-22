@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test, { type TestContext } from "node:test";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
 import { REPOSITORY_IDENTITY_GROUP, REPOSITORY_TAB_TAGS_GROUP, settingsRoute } from "../src/lib/settingsNavigation.ts";

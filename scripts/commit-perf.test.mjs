@@ -1,7 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { commitTarget, checkTime, currentTab, lineCounts, paired, ready, replay, verifyCommit } from '../app/e2e/commitPerf.mjs';
-import { buildRevision, compare, commitPairsStart, jobs, phases, schedule, selectSeries, stats } from './commit-perf.mjs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { scannerPatch, buildRevision, compare, commitPairsStart, jobs, pairedCommits, phases, schedule, selectSeries, stats, waitForMainWindow } from './commit-perf.mjs';
+
+test('patch bytes match a full-index staged scan, including invalid UTF-8', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'oxbow-patch-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, {
+    cwd, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  });
+  git('init', '-q', '--template=');
+  const empty = git('write-tree').toString().trim();
+  writeFileSync(join(cwd, 'demo'), Buffer.from([255, 10]));
+  git('add', '--', 'demo');
+  const staged = git('write-tree').toString().trim();
+  const actual = git('diff', '--cached', '--full-index', '--text', '-U0', empty, '--');
+  assert.deepEqual(scannerPatch(cwd, empty, staged), actual);
+  assert.ok(actual.length > git('diff', '--cached', '--text', '-U0', empty, '--').length);
+});
 
 test('paired warm runs allow no commits and reject incomplete pairs', () => {
   const split = codes => commitPairsStart([...codes].map(code => ({ code })));
@@ -81,6 +101,97 @@ test('balanced paired blocks separate cold, warm and burst samples', () => {
     }
     assert.equal(series.cold, 'S');
   }
+});
+
+test('warm jobs keep the same Commit number across batch splits', () => {
+  const series = paired[0];
+  const commits = jobs(series, series.warm, 'warm', 1).filter(job => job.code === 'C');
+  assert.deepEqual(commits.map(job => job.commit_number), [1, 2, 3, 4, 5]);
+  assert.deepEqual(commits.slice(2).map(job => job.subject), ['Perf small 1-3', 'Perf small 1-4', 'Perf small 1-5']);
+});
+
+function measurements(name, blocks) {
+  const rows = { A: [], B: [] };
+  for (const { version, block } of schedule(['B', 'A'], blocks)) {
+    for (let commit_number = 1; commit_number <= 5; commit_number++) {
+      const i = block * 5 + commit_number;
+      rows[version].push({ name, code: 'C', mode: 'warm', block, commit_number,
+        patch_bytes: 150, patch_hash: 'same', ui_ms: i + (version === 'A' ? 0 : 100), secrets_ms: i });
+    }
+  }
+  return rows;
+}
+
+test('paired_commit_warmups', () => {
+  for (const [blocks, missing, n, p95] of [[4, 0, 17], [5, 3, 19], [5, 2, 20, 22], [5, 0, 22, 24]]) {
+    const { A, B } = measurements('small', blocks);
+    B.length -= missing;
+    const other = measurements('large', blocks);
+    const report = pairedCommits([...A, ...other.A], [...B.reverse(), ...other.B], paired.slice(0, 2), blocks);
+    assert.equal(report.large.metrics.ui_ms.n, blocks === 4 ? 17 : 22);
+    const { metrics, excluded_count } = report.small;
+    assert.equal(excluded_count, 3 + missing);
+    assert.equal(metrics.ui_ms.n, n);
+    assert.equal(metrics.ui_ms.A.min, 4);
+    assert.equal(metrics.ui_ms.B.max, 103 + n);
+    assert.equal(metrics.ui_ms.A.p50, (7 + n) / 2);
+    assert.equal(metrics.ui_ms.B.p50, (7 + n) / 2 + 100);
+    assert.equal(metrics.ui_ms.A.p95, p95);
+    assert.equal(metrics.ui_ms.B.p95, p95 && p95 + 100);
+  }
+});
+
+test('incomplete or different inputs do not shift warmups or the pair used for each metric', () => {
+  const { A, B } = measurements('small', 2);
+  B.splice(1, 1);
+  A[2].patch_bytes++;
+  A[3].patch_hash = 'different';
+  A.push({ ...A[0], mode: 'cold' }, { ...A[0], code: 'S' }, { ...A[9] });
+  delete A[0].secrets_ms; // First warmup still counts for every metric.
+  delete A[6].secrets_ms;
+  B[6].secrets_ms = NaN;
+  const before = structuredClone({ A, B });
+  const report = pairedCommits(A, B, [paired[0]], 2).small;
+  assert.deepEqual({ A, B }, before);
+  assert.deepEqual(report.excluded, [
+    { block: 0, commit_number: 1, reason: 'warmup' },
+    { block: 0, commit_number: 2, reason: 'missing B' },
+    { block: 0, commit_number: 3, reason: 'different input' },
+    { block: 0, commit_number: 4, reason: 'different input' },
+    { block: 0, commit_number: 5, reason: 'warmup' },
+    { block: 1, commit_number: 1, reason: 'warmup' },
+    { block: 1, commit_number: 5, reason: 'duplicate A' },
+  ]);
+  const both = pairedCommits(A, [...B, { ...B.at(-1) }], [paired[0]], 2).small;
+  assert.equal(both.excluded.at(-1).reason, 'duplicate A+B');
+  assert.equal(report.metrics.ui_ms.n, 3);
+  assert.equal(report.metrics.ui_ms.A.p50, 8);
+  assert.equal(report.metrics.ui_ms.B.p50, 108);
+  const secrets = report.metrics.secrets_ms;
+  assert.equal(secrets.n, 1);
+  assert.equal(secrets.A.p50, 9);
+  assert.equal(secrets.B.p50, 9);
+  assert.equal(secrets.excluded_count, 2);
+  assert.deepEqual(secrets.excluded, [
+    { block: 1, commit_number: 2, reason: 'invalid A' },
+    { block: 1, commit_number: 3, reason: 'invalid B' },
+  ]);
+  assert.equal(report.metrics.counts_ui_ms.reason, 'No valid measurements');
+  assert.ok(!('A' in report.metrics.counts_ui_ms));
+});
+
+test('a missing slot in both runs and unverified patch sizes leave no usable sample', () => {
+  const { A, B } = measurements('small', 1);
+  A.pop();
+  B.pop();
+  A[3].patch_bytes = B[3].patch_bytes = -1;
+  const report = pairedCommits(A, B, [paired[0]], 1).small;
+  assert.deepEqual(report.excluded.slice(3), [
+    { block: 0, commit_number: 4, reason: 'invalid patch' },
+    { block: 0, commit_number: 5, reason: 'missing A+B' },
+  ]);
+  assert.equal(report.metrics.ui_ms.reason, 'No valid measurements');
+  assert.ok(!('n' in report.metrics.ui_ms));
 });
 
 test('percentiles use nearest rank, retaining slow successes and rare values', () => {
@@ -181,4 +292,13 @@ test('Commit must remain enabled for the same Summary after the input pause', ()
   assert.ok(!commitTarget('unique', 'old', button));
   assert.ok(!commitTarget('unique', 'unique', { ...button, disabled: true }));
   assert.ok(!commitTarget('unique', 'unique', { ...button, isConnected: false }));
+});
+
+test('bridge startup may precede the main window, unrelated errors fail immediately', async () => {
+  const absent = new Error("WebView execution failed: Window 'main' not found");
+  let calls = 0;
+  await waitForMainWindow(async () => { if (!calls++) throw absent; }, Date.now() + 5000);
+  assert.equal(calls, 2);
+  await assert.rejects(waitForMainWindow(async () => { throw absent; }, 0), absent);
+  await assert.rejects(waitForMainWindow(async () => { throw Error('Disconnected'); }, Date.now() + 5000), /Disconnected/);
 });

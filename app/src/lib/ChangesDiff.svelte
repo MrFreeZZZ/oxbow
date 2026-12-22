@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { diffScroll } from "./diffScroll";
@@ -170,6 +171,24 @@
     const visible = new Set(sideFiles.map((file) => file.path));
     return diffs.filter((diff) => visible.has(diff.file.path)).map(scopedDiff);
   });
+  // When only secret highlights change, reattach picked lines to the same hunk
+  // in this section. Never transfer a pick to a file whose bytes changed.
+  let picked: { hunk: Hunk; path: string; target: Shown } | null = null;
+  $effect(() => {
+    if (!sel?.hunk.check) { picked = null; return; }
+    if (!diffsOf) return;
+    const hunk = sel.hunk;
+    const owner = scopedDiffs.find(diff => diff.hunks.includes(hunk));
+    if (owner) {
+      picked = { hunk, path: owner.file.path, target: diffsOf };
+      return;
+    }
+    if (picked?.hunk !== hunk || !sameShown(picked.target, diffsOf)) return;
+    const file = scopedDiffs.find(diff => diff.file.path === picked?.path);
+    const next = file?.hunks.find(candidate => candidate.header === hunk.header && candidate.check === hunk.check);
+    if (next) sel = { ...sel, hunk: next };
+    else if (file || !pending) sel = null;
+  });
   const changedLines = (hunk: Hunk) => hunk.lines.flatMap((line, index) => line.kind === "context" ? [] : [index]);
 
   function hunkFeedback(path: string, hunk: Hunk, side: Side) {
@@ -225,16 +244,16 @@
 
 {#snippet hunkBar(d: FileDiff, hunk: Hunk, side: Side, ready: boolean)}
   {#if !whole && d.file.status !== "untracked" && d.file.status !== "conflicted"}
-    {@const progress = ready ? hunkFeedback(d.file.path, hunk, side) : null}
-    <div class="hunk" class:hunk-pending={!!progress}>
+    {const progress = $derived(ready ? hunkFeedback(d.file.path, hunk, side) : null)}
+    <div class={["hunk", { "hunk-pending": !!progress }]}>
       {#if ready}{@render hunkActions(d, hunk, side, progress)}{/if}
     </div>
   {/if}
 {/snippet}
 
 {#snippet hunkActions(d: FileDiff, hunk: Hunk, side: Side, progress: string | null)}
-    {@const n = sel?.hunk === hunk ? sel.lines.length : 0}
-    {@const lineWord = n === 1 ? "Line" : "Lines"}
+    {const n = $derived(sel?.hunk === hunk ? sel.lines.length : 0)}
+    {const lineWord = $derived(n === 1 ? "Line" : "Lines")}
       <span class="header">{hunk.header}</span>
       <span class="announcement" role="status">{progress ?? ""}</span>
       {#if n}
@@ -247,25 +266,25 @@
         {#if side === "unstaged"}
           <button class="button mini text" disabled={blocked} onclick={() => linesAction("discardHunk", d.file.path, hunk)}>Discard {n} {lineWord}</button>
           <button class="button mini text" disabled={blocked} onclick={() => stashLines(d.file.path, hunk)} data-tooltip="Put the picked lines aside in a new stash">Stash {n} {lineWord}</button>
-          <button class="button mini quiet" class:pending-label={!!progress} disabled={blocked} onclick={() => linesAction("stageHunk", d.file.path, hunk)}>{progress ?? `Stage ${n} ${lineWord}`}</button>
+          <button class={["button mini quiet", { "pending-label": !!progress }]} disabled={blocked} onclick={() => linesAction("stageHunk", d.file.path, hunk)}>{progress ?? `Stage ${n} ${lineWord}`}</button>
         {:else}
-          <button class="button mini text" class:pending-label={!!progress} disabled={blocked} onclick={() => linesAction("unstageHunk", d.file.path, hunk)}>{progress ?? `Unstage ${n} ${lineWord}`}</button>
+          <button class={["button mini text", { "pending-label": !!progress }]} disabled={blocked} onclick={() => linesAction("unstageHunk", d.file.path, hunk)}>{progress ?? `Unstage ${n} ${lineWord}`}</button>
         {/if}
       {:else}
         {#if side === "unstaged" && hunkChip}
-          {@const chip = hunkChip(d, hunk)}
-          <button class="state chip" class:listed={chip.listed} disabled={blocked} onclick={(e) => onHunkChip?.(e, d, hunk)} aria-haspopup="menu" data-tooltip="Move this change to another changelist">
+          {const chip = $derived(hunkChip(d, hunk))}
+          <button class={["state chip", { listed: chip.listed }]} disabled={blocked} onclick={(e) => onHunkChip?.(e, d, hunk)} aria-haspopup="menu" data-tooltip="Move this change to another changelist">
             {chip.label}<LucideIcon name="chevron-down" size={10} />
           </button>
         {:else}
-          <span class="state" class:staged={side === "staged"}>{side === "staged" ? "Staged" : "Unstaged"}</span>
+          <span class={["state", { staged: side === "staged" }]}>{side === "staged" ? "Staged" : "Unstaged"}</span>
         {/if}
         {#if side === "unstaged"}
           <button class="button mini text" disabled={blocked} onclick={() => hunkAction("discardHunk", d.file.path, hunk)}>Discard</button>
           <button class="button mini text" disabled={blocked} onclick={() => stashLines(d.file.path, hunk)} data-tooltip="Put this hunk aside in a new stash">Stash</button>
-          <button class="button mini quiet" class:pending-label={!!progress} disabled={blocked} onclick={() => hunkAction("stageHunk", d.file.path, hunk)}>{progress ?? "Stage Hunk"}</button>
+          <button class={["button mini quiet", { "pending-label": !!progress }]} disabled={blocked} onclick={() => hunkAction("stageHunk", d.file.path, hunk)}>{progress ?? "Stage Hunk"}</button>
         {:else}
-          <button class="button mini text" class:pending-label={!!progress} disabled={blocked} onclick={() => hunkAction("unstageHunk", d.file.path, hunk)}>{progress ?? "Unstage Hunk"}</button>
+          <button class={["button mini text", { "pending-label": !!progress }]} disabled={blocked} onclick={() => hunkAction("unstageHunk", d.file.path, hunk)}>{progress ?? "Unstage Hunk"}</button>
         {/if}
       {/if}
 {/snippet}
@@ -274,11 +293,11 @@
 
 <!-- The whole file's actions on its header bar. -->
 {#snippet unstagedFile(d: FileDiff)}
-  {@const progress = fileFeedback(d.file.path, "unstaged")}
+  {const progress = $derived(fileFeedback(d.file.path, "unstaged"))}
   {#if d.submodule}
     <!-- A submodule's own files are committed in it; here only the commit it is at can be staged. -->
     {#if d.file.submodule?.moved}
-      {@const move = d.submodule}
+      {const move = $derived(d.submodule)}
       {#if move.old}<button class="button mini text" disabled={blocked} onclick={() => act(updateFolderRequest(move))} data-tooltip="Check out the commit recorded here again">Update to {move.old.slice(0, 7)}</button>{/if}
       <button class="button mini quiet" disabled={blocked} onclick={() => stage([d.file])} data-tooltip="Record the commit it is at in the next commit">{progress ?? "Stage"}</button>
     {:else}
@@ -287,9 +306,9 @@
   {:else if d.file.status === "conflicted"}
     {#if onResolve}<button class="button mini resolve-conflicts" onclick={onResolve}>Resolve Conflicts…</button>{/if}
   {:else}
-    {@const rest = stagedByPath.has(d.file.path)}
-    {@const label = rest ? "Stage the Rest" : "Stage"}
-    {@const keys = shortcut("stageFile")}
+    {const rest = $derived(stagedByPath.has(d.file.path))}
+    {const label = $derived(rest ? "Stage the Rest" : "Stage")}
+    {const keys = $derived(shortcut("stageFile"))}
     <!-- A file staged in part has Discard the Rest in the Stage menu: Discard beside Stage the Rest would read as the whole file. -->
     {#if !rest || diffsOf?.kind !== "file"}
       <button class="button mini text" disabled={blocked} onclick={() => discard([d.file])} data-tooltip={d.file.status === "untracked" ? "Delete this new file" : rest ? "Throw away the edits not staged; the staged part stays" : "Throw away the edits in this file"}>Discard</button>
@@ -319,9 +338,9 @@
     <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
   </div>
 {:else if !embedded && shown && shown.kind !== "file"}
-  {@const label = shown.kind === "files" ? "Selected files" : listTitle ? listTitle : shown.side === "staged" ? "Staged" : shown.untracked ? "Untracked files" : "Unstaged changes"}
-  {@const help = shown.side === "staged" ? "Only staged changes go into the commit" : listTitle ? "A changelist: its changes stay out of the commit until staged, or committed on their own with Commit…" : shown.untracked ? "New files git does not track yet stay out of the commit until staged" : "They stay out of the commit until staged"}
-  {@const groupExpanded = diffView?.hasExpanded() ?? false}
+  {const label = $derived(shown.kind === "files" ? "Selected files" : listTitle ? listTitle : shown.side === "staged" ? "Staged" : shown.untracked ? "Untracked files" : "Unstaged changes")}
+  {const help = $derived(shown.side === "staged" ? "Only staged changes go into the commit" : listTitle ? "A changelist: its changes stay out of the commit until staged, or committed on their own with Commit…" : shown.untracked ? "New files git does not track yet stay out of the commit until staged" : "They stay out of the commit until staged")}
+  {const groupExpanded = $derived(diffView?.hasExpanded() ?? false)}
   <div class="dhead group-head diff-toolbar">
     <div class="group-title">
       <DiffSectionHeading
@@ -388,11 +407,13 @@
       {/if}
     </div>
   {:else if diffsOf}
-    {@const side = diffsOf.side}
+    <!-- A rule refresh clears the target while DiffView is still detaching. -->
+    {const side = $derived(diffsOf?.side)}
+    {const foldable = $derived(!!diffsOf && diffsOf.kind !== "file")}
     <DiffView
       {fullWidthOneSided}
       bind:this={diffView}
-      foldable={diffsOf.kind !== "file"}
+      {foldable}
       {fileFolds}
       {foldPaths}
       {lineBudget}
@@ -405,14 +426,14 @@
       hunkBar={side === "staged" ? stagedHunk : unstagedHunk}
       fileActions={side === "staged" ? stagedFile : unstagedFile}
       {picker}
-      pending={diffsOf.kind !== "file" ? pending : 0}
+      pending={foldable ? pending : 0}
       {onMore}
-      loadFull={async (d) => scopedDiff(await api.workingDiff(d.file.path, side, whole, true))}
+      loadFull={side ? async (d) => scopedDiff(await api.workingDiff(d.file.path, side, whole, true)) : undefined}
       command={(d) => (side === "staged" ? `git diff --cached -- ${d.file.path}` : `git diff -- ${d.file.path}`)}
       working
       {side}
       tools={false}
-      onFileMenu={onFileMenu ? (e, d) => onFileMenu(e, d, side) : undefined}
+      onFileMenu={onFileMenu && side ? (e, d) => onFileMenu(e, d, side) : undefined}
       {menuPath}
     />
   {/if}
@@ -421,7 +442,7 @@
 {#if embedded}
   {@render contents()}
 {:else}
-  <div class="scroll diff-paint-contained" tabindex="-1" bind:this={scroller} use:diffScroll={color}>{@render contents()}</div>
+  <div class="scroll diff-paint-contained" tabindex="-1" bind:this={scroller} {@attach fromAction(diffScroll, () => color)}>{@render contents()}</div>
 {/if}
 
 <style>

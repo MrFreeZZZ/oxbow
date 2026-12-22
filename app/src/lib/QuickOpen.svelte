@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { activateFile, moveHistoryFileFocus } from "./diffFileNavigation";
@@ -264,18 +265,18 @@
 
 {#snippet highlight(text: string, hits: number[], start = 0, compact = false)}
   {#each pieces(text, hits, start) as piece, k (k)}
-    <span class:hit={piece.hit}>{compact ? piece.text.replaceAll("/", " / ") : piece.text}</span>
+    <span class={{ hit: piece.hit }}>{compact ? piece.text.replaceAll("/", " / ") : piece.text}</span>
   {/each}
 {/snippet}
 
 {#snippet folderName(folder: FileTreeFolder<Item>)}
-  {@const path = folder.name.replaceAll(" / ", "/")}
+  {const path = $derived(folder.name.replaceAll(" / ", "/"))}
   {@render highlight(path, folder.files[0].hits, folder.path.length - path.length, true)}
 {/snippet}
 
 {#snippet leaf(item: Item)}
   {#snippet identity()}
-    {@const path = splitPath(item.path)}
+    {const path = $derived(splitPath(item.path))}
     <HistoryIcon path={item.path} />
     <span class="path">
       <span class="name">{@render highlight(path.name, item.hits, path.dir.length)}</span>
@@ -300,7 +301,7 @@
       {#snippet tools()}
         {#if shortcut("quickOpen")}<span class="keys">{shortcut("quickOpen")}</span>{/if}
       {/snippet}
-      <div class="list" bind:this={listEl} role="listbox" tabindex="-1" aria-label="Files" use:viewport.attach use:registerHistoryFiles={viewport.view}
+      <div class="list" bind:this={listEl} role="listbox" tabindex="-1" aria-label="Files" {@attach viewport.mount} {@attach fromAction(registerHistoryFiles, () => viewport.view)}
         onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
         {#if error}
           <p class="note error">{error}</p>

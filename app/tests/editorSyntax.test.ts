@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { EditorState, StateEffect } from "@codemirror/state";
 import { Decoration, EditorView } from "@codemirror/view";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import { test } from "node:test";
 import { firstSyntaxRange, syntaxRoles, MAX_CODE_BYTES, MAX_CODE_LINES, shellSyntaxPath, syntaxLanguage, SYNTAX_BLOCK_LINES, type SyntaxBlock } from "../src/lib/browseCodeSyntax.ts";
 import { sameSyntaxLook } from "../src/lib/diffSyntaxThemes.ts";

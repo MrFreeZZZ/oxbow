@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   // Two versions of a picture, the way GitHub and Kaleidoscope compare them: side by side,
   // a divider to swipe, one faded over the other, or their difference (black where nothing changed).
@@ -273,7 +274,7 @@
     <p class="note">{near ? "Loading…" : ""}</p>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Local shortcuts for the focused comparison and its controls.) -->
-    <div class="viewer" use:sizeViewer role="group" aria-label="Image comparison" onkeydown={keys}>
+    <div class="viewer" {@attach fromAction(sizeViewer)} role="group" aria-label="Image comparison" onkeydown={keys}>
       <div class="tools" bind:clientHeight={toolsHeight}>
         <div class="zoom">
           <div class="segmented" role="group" aria-label="Image size">
@@ -300,10 +301,10 @@
       </div>
       <div class="stage" bind:clientWidth={width}>
         {#each sides as side}
-          {@const old = side === before}
-          {@const label = old ? (both ? "Before" : "Deleted") : (both ? "After" : "Added")}
+          {const old = $derived(side === before)}
+          {const label = $derived(old ? (both ? "Before" : "Deleted") : (both ? "After" : "Added"))}
           <div class="pane" style:width="{labelWidth}px">
-            <div class="labels" class:overlay class:tiny={frame.visibleWidth < 120}>
+            <div class={["labels", { overlay, tiny: frame.visibleWidth < 120 }]}>
               {@render caption(label, side, old ? "before" : "after")}
               <span class="dims">
                 {dimensions(side)}{#if overlay && different && after} → {dimensions(after)}{:else if !overlay} · {bytes(side.size)}{/if}
@@ -311,8 +312,13 @@
               {#if overlay && after}{@render caption("After", after, "after")}{/if}
             </div>
             <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions (Arrow keys pan the focused picture.) -->
-            <div class="picture" class:pan={frame.canPan} class:swipe={mode === "swipe"} class:black={mode === "difference"}
-              class:moving={drag && !drag.divider} class:sliding={drag?.divider}
+            <div class={["picture", {
+              pan: frame.canPan,
+              swipe: mode === "swipe",
+              black: mode === "difference",
+              moving: drag && !drag.divider,
+              sliding: drag?.divider,
+            }]}
               style:width="{frame.visibleWidth}px" style:height="{frame.visibleHeight}px"
               style:--iw="{frame.width}px" style:--ih="{frame.height}px"
               style:--x="{frame.left}px" style:--y="{frame.top}px"
@@ -324,7 +330,7 @@
                 style:width={pair ? `${side.width * frame.scale}px` : null}
                 style:height={pair ? `${side.height * frame.scale}px` : null} />
               {#if overlay && after}
-                <div class="layer" class:delta={mode === "difference"}
+                <div class={["layer", { delta: mode === "difference" }]}
                   style:clip-path={mode === "swipe" ? `inset(0 0 0 ${swipe}%)` : null}
                   style:opacity={mode === "onion" ? onion / 100 : 1}>
                   <img src={after.url} alt="After" draggable="false" />

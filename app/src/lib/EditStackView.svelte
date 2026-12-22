@@ -761,7 +761,7 @@
     <button class="button" onclick={onClose}>Back to History</button>
   </div>
 {:else if stack}
-  {@const trunkColor = colorOf(stack.trunk)}
+  {const trunkColor = $derived(colorOf(stack.trunk))}
   <div class="editor">
     <div class="strip">
       <LucideIcon name="layers" size={16} color={lane(colorOf(stack.top))} />
@@ -778,13 +778,13 @@
           <span class="switch-title">Move onto latest {stack.trunk}</span>
           <span class="switch-sub">{stack.newer ? `${plural(stack.newer, "new commit")} since the stack left it` : `Already on the newest ${stack.trunk}`}</span>
         </span>
-        <span class="switch" class:on={draft.onto}><span class="knob"></span></span>
+        <span class={["switch", { on: draft.onto }]}><span class="knob"></span></span>
       </button>
     </div>
 
     <div class="columns">
       <section class="plan" aria-label="Commits">
-        <div class="plan-head" class:fixing>
+        <div class={["plan-head", { fixing }]}>
           {#if fixing}
             <span class="grow">Fix Messages · type over any subject, Return goes to the next</span>
             <button class="button small" onclick={() => (fixing = false)}>Done</button>
@@ -795,23 +795,24 @@
         </div>
         <div class="list" role="list" aria-label="Rebase plan" onpointermove={moveDrag} onpointerup={endDrag} onpointercancel={endDrag}>
           {#each draft.items as item, index (itemKey(item))}
-            {@const color = colorOf(owners[index])}
-            {@const first = index === 0}
+            {const color = $derived(colorOf(owners[index]))}
+            {const first = $derived(index === 0)}
             <div
-              class="item"
-              class:branch-item={item.kind === "branch"}
-              class:dragging={drag?.from === index}
-              class:drop-above={dropAt === index}
-              class:drop-below={dropAt === draft.items.length && index === draft.items.length - 1}
+              class={["item", {
+                "branch-item": item.kind === "branch",
+                dragging: drag?.from === index,
+                "drop-above": dropAt === index,
+                "drop-below": dropAt === draft.items.length && index === draft.items.length - 1,
+              }]}
               style:transform={drag?.from === index ? `translateY(${drag.dy}px)` : undefined}
               role="listitem"
               bind:this={rows[index]}
             >
               <span class="line" style:top={first ? "50%" : "0"} style:background={lane(color)}></span>
               {#if item.kind === "branch"}
-                {@const movable = item.name !== stack.top}
+                {const movable = $derived(item.name !== stack.top)}
                 <span class="branch-dot" style:border-color={lane(colorOf(item.name))}></span>
-                <button class="grip" class:hidden={!movable} aria-label="Drag {item.name}" data-tooltip={movable ? "Drag to move the branch line" : undefined} onpointerdown={(e) => startDrag(e, index)}>
+                <button class={["grip", { hidden: !movable }]} aria-label="Drag {item.name}" data-tooltip={movable ? "Drag to move the branch line" : undefined} onpointerdown={(e) => startDrag(e, index)}>
                   <LucideIcon name="grip-vertical" size={14} />
                 </button>
                 <span class="branch-label">
@@ -819,25 +820,24 @@
                   <span class="dim small-text">{branchSub(item.name, index)}</span>
                 </span>
               {:else}
-                {@const c = byId.get(item.id)!}
-                {@const a = actOf(item.id)}
-                {@const folded = isFold(item.id)}
-                {@const on = selected === item.id}
-                {@const note = noteOf(item.id)}
-                {@const fix = fixing && fixable(item.id)}
-                {@const hint = fix ? messageNote(subjectOf(item.id)) : null}
+                {const c = $derived(byId.get(item.id)!)}
+                {const a = $derived(actOf(item.id))}
+                {const folded = $derived(isFold(item.id))}
+                {const on = $derived(selected === item.id)}
+                {const note = $derived(noteOf(item.id))}
+                {const fix = $derived(fixing && fixable(item.id))}
+                {const hint = $derived(fix ? messageNote(subjectOf(item.id)) : null)}
                 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-                <div class="row" class:on style:background={on ? tint(color) : undefined} class:tall={!!note || !!hint} onclick={() => (selected = item.id)}>
+                <div class={["row", { on, tall: !!note || !!hint }]} style:background={on ? tint(color) : undefined} onclick={() => (selected = item.id)}>
                   <button class="grip" aria-label="Drag {c.summary}" data-tooltip="Drag to move, or ⌥↑ ⌥↓" onpointerdown={(e) => startDrag(e, index)}>
                     <LucideIcon name="grip-vertical" size={14} />
                   </button>
                   <span
-                    class="dot"
-                    class:hollow={a === "drop" || folded}
+                    class={["dot", { hollow: a === "drop" || folded }]}
                     style:border-color={a === "drop" ? "var(--text2)" : lane(color)}
                     style:background={a === "drop" || folded ? "var(--win)" : lane(color)}
                   ></span>
-                  <span class="cells" class:indent={folded}>
+                  <span class={["cells", { indent: folded }]}>
                     <button class="pill act-{a}" aria-haspopup="menu" data-tooltip={withKeys("Action", combo(ACTIONS.find((x) => x.id === a)!.command))} onclick={(e) => { e.stopPropagation(); openActions(e, item.id); }}>
                       {ACTIONS.find((x) => x.id === a)?.label}
                       <LucideIcon name="chevron-down" size={12} />
@@ -861,8 +861,8 @@
                       <input class="reword" aria-label="New commit message" value={subjectOf(item.id)} oninput={(e) => reword(item.id, e.currentTarget.value)} onclick={(e) => e.stopPropagation()} autofocus />
                     {:else}
                       <span class="words">
-                        <span class="msg" class:struck={a === "drop"}>{a === "reword" ? subjectOf(item.id) : c.summary}</span>
-                        {#if note}<span class="note" class:warn={preview?.conflict?.id === item.id}>{note}</span>{/if}
+                        <span class={["msg", { struck: a === "drop" }]}>{a === "reword" ? subjectOf(item.id) : c.summary}</span>
+                        {#if note}<span class={["note", { warn: preview?.conflict?.id === item.id }]}>{note}</span>{/if}
                       </span>
                     {/if}
                     {#if splitOf(c.id)}
@@ -924,7 +924,7 @@
         <div class="arrows" bind:clientWidth={stripWidth}>
           {#if stripWidth > 0}
             {#each strip as s (s.name)}
-              {@const color = colorOf(s.name)}
+              {const color = $derived(colorOf(s.name))}
               <svg class="shape" aria-hidden="true" width={stripWidth} height={STRIP_HEIGHT} viewBox="0 0 {stripWidth} {STRIP_HEIGHT}">
                 <path d={s.path} style:fill={s.moves ? tint(color, "bar") : "var(--field)"} style:stroke={s.moves ? `color-mix(in srgb, ${lane(color)} 40%, transparent)` : "transparent"} />
               </svg>
@@ -939,7 +939,7 @@
           <div class="branches" role="list" aria-label="Branches afterwards">
             <div class="section-title"><span>Branches</span><span class="dim">{branchSummary}</span></div>
             {#each branchRows as r (r.name)}
-              {@const color = colorOf(r.name)}
+              {const color = $derived(colorOf(r.name))}
               <div class="branch-row" role="listitem">
                 <span class="branch-line">
                   <span class="cap" style:background={tint(color, "label")} style:color={plate(color)}>{r.name}</span>
@@ -949,7 +949,7 @@
                 </span>
                 <span class="tip-msg">{r.summary}</span>
                 {#if r.pull}
-                  <span class="pull-line" class:warn={r.pull.warn}>
+                  <span class={["pull-line", { warn: r.pull.warn }]}>
                     <LucideIcon name="git-pull-request" size={14} />
                     <span class="pull-number">#{r.pull.number}</span>
                     <span class="pull-title">{r.pull.title}</span>
@@ -963,8 +963,8 @@
         {#if !done}
           <div class="facts">
             {#each facts as f (f.title)}
-              <div class="fact" class:warn={f.tone === "warn"}>
-                <span class="fact-icon" class:ok={f.tone === "ok"} class:warn={f.tone === "warn"}><LucideIcon name={f.icon} size={14} /></span>
+              <div class={["fact", { warn: f.tone === "warn" }]}>
+                <span class={["fact-icon", { ok: f.tone === "ok", warn: f.tone === "warn" }]}><LucideIcon name={f.icon} size={14} /></span>
                 <span class="fact-words"><span class="fact-title">{f.title}</span><span class="fact-detail">{f.detail}</span></span>
               </div>
             {/each}
@@ -1012,9 +1012,9 @@
 {/if}
 
 {#if splitting && stack}
-  {@const id = splitting}
-  {@const made = draft.splits?.[id]}
-  {@const c = stack.commits.find((x) => x.id === id)}
+  {const id = $derived(splitting)}
+  {const made = $derived(draft.splits?.[id])}
+  {const c = $derived(stack.commits.find((x) => x.id === id))}
   {#if c}
     <SplitSheet
       commit={{ id, summary: c.summary }}

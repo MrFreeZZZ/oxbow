@@ -28,7 +28,7 @@
   import { updates } from "./lib/updates.svelte";
   import DetachedBanner from "./lib/DetachedBanner.svelte";
   import OperationBanner from "./lib/OperationBanner.svelte";
-  import { abortRequest, continueRequest, describe, skipRequest } from "./lib/merge";
+  import { abortRequest, clearContinuationDraft, describe, resumeOperation, skipRequest } from "./lib/merge";
   import { applyPatchesRequest as applyPatchesRequestInRepo, choosePatchFiles, savePatchesRequest as savePatchesRequestInRepo, type PatchTarget } from "./lib/patches";
   import { stashRequest, restoreRequest as restoreStashRequest } from "./lib/stash";
   import { openInFileManagerLabel } from "./lib/openFile";
@@ -399,6 +399,7 @@
     // Finished or aborted: the decisions made in it go too, the draft on disk with them. Not
     // while git's state couldn't be read: the operation may still be there.
     if (!history || history.problems.some((p) => p.part === "operation")) return;
+    if (operation?.kind !== "merge" && operation?.kind !== "squash") clearContinuationDraft(scope);
     if (operation) {
       draftGone = null;
       return;
@@ -2283,7 +2284,7 @@
     else if (fix === "newBranch") newBranch();
     else if (fix === "finishBisect" && history?.bisect && branchCtx) run(bisectResetRequest(branchCtx, history.bisect));
     else if (fix === "resolve" && op) resolving = true;
-    else if (fix === "continue" && op && branchCtx) run(continueRequest(branchCtx, op));
+    else if (fix === "continue" && op && branchCtx) run(resumeOperation(scope, branchCtx, op));
     else if (fix === "abort" && op && branchCtx) run(abortRequest(branchCtx, op));
     else if (fix === "retry") void retryRead("tracking");
   }
@@ -2787,7 +2788,7 @@
       alive = false;
       ci.clear();
       clearTimeout(slideTimer);
-      if (scoped) session.dispose();
+      if (scoped) { confirm.dispose(); session.dispose(); }
     };
   });
 </script>
@@ -2895,7 +2896,7 @@
 
 {#if overviewShown || !repo || !history}
   {#if tabStrip || !mac}
-    <div class="welcome-host" class:mac>
+    <div class={["welcome-host", { mac }]}>
       {#if tabStrip}
         <div class="repo-tabs">
           {@render tabStrip(
@@ -2943,7 +2944,14 @@
   {/snippet}
 {:else if !cold || view !== "history" || onChanges || showConflicts || fixing || splitting || searching || !canSwitch() || activity.running}
   <!-- Release idle history DOM while keeping navigation, reads and the tab session alive. -->
-  <div class="window" inert={buildingComparison && !!comparisonAnchor} bind:this={repoWindow} class:narrow class:mac class:side-shown={sideShown} class:side-hidden={sideHidden && !narrow} class:sliding class:with-repo-tabs={!!tabStrip}
+  <div class={["window", {
+    narrow,
+    mac,
+    "side-shown": sideShown,
+    "side-hidden": sideHidden && !narrow,
+    sliding,
+    "with-repo-tabs": !!tabStrip,
+  }]} inert={buildingComparison && !!comparisonAnchor} bind:this={repoWindow}
     style:--sidebar-width={`${sidebarWidth}px`}>
     <button class="toolbar-control side-toggle" onclick={toggleSidebar} aria-label={sideOut ? "Hide sidebar" : "Show sidebar"} aria-expanded={sideOut} data-tooltip={withKeys(sideOut ? "Hide Sidebar" : "Show Sidebar", combo("sidebar"))}>
       <LucideIcon name="panel-left" size={16} />
@@ -3026,10 +3034,13 @@
       </div>
     {/if}
     <div class="main">
-      <header bind:this={toolbarEl} class:has-search={(view === "history" || view === "file" || logToolbar) && !showConflicts} class:log-toolbar={logToolbar}
-        class:history-search={view === "history" && !showConflicts} style:--search-balance={`${searchBalance}px`}
-        class:tight={contentWidth < (tabStrip ? TOOLBAR_MIN : NARROW)}
-        class:has-update={!tabStrip && !narrow && !!updates.actionLabel} data-tauri-drag-region>
+      <header bind:this={toolbarEl} class={{
+        "has-search": (view === "history" || view === "file" || logToolbar) && !showConflicts,
+        "log-toolbar": logToolbar,
+        "history-search": view === "history" && !showConflicts,
+        tight: contentWidth < (tabStrip ? TOOLBAR_MIN : NARROW),
+        "has-update": !tabStrip && !narrow && !!updates.actionLabel,
+      }} style:--search-balance={`${searchBalance}px`} data-tauri-drag-region>
         <div class="lead" bind:this={toolbarLeadEl} data-tauri-drag-region>
           {#if logToolbar}
             <div class="log-title" data-tauri-drag-region>
@@ -3086,8 +3097,8 @@
           {/if}
           {#if view === "file" && !showConflicts}
             <div class="segmented" role="radiogroup" aria-label="File history mode">
-              <button role="radio" aria-checked={nav.fileMode === "changes"} class:on={nav.fileMode === "changes"} onclick={() => (nav.fileMode = "changes")}>Changes</button>
-              <button role="radio" aria-checked={nav.fileMode === "blame"} class:on={nav.fileMode === "blame"} onclick={() => (nav.fileMode = "blame")}>Blame</button>
+              <button role="radio" aria-checked={nav.fileMode === "changes"} class={{ on: nav.fileMode === "changes" }} onclick={() => (nav.fileMode = "changes")}>Changes</button>
+              <button role="radio" aria-checked={nav.fileMode === "blame"} class={{ on: nav.fileMode === "blame" }} onclick={() => (nav.fileMode = "blame")}>Blame</button>
             </div>
           {/if}
           {#if showConflicts}
@@ -3098,11 +3109,11 @@
         </div>
         <div class="center" bind:this={toolbarCenterEl} data-tauri-drag-region>
           {#if logToolbar && !recoveryFiles}
-            {@const reflog = oplog.screen.tab === "reflog"}
-            {@const deep = oplog.screen.tab === "deep"}
-            {@const filters = oplog.screen[oplog.screen.tab].filters}
-            {@const placeholder = deep ? "Search SHA or description"
-              : reflog ? "Search SHA, author or message" : "Search operations, branches or SHA"}
+            {const reflog = $derived(oplog.screen.tab === "reflog")}
+            {const deep = $derived(oplog.screen.tab === "deep")}
+            {const filters = $derived(oplog.screen[oplog.screen.tab].filters)}
+            {const placeholder = $derived(deep ? "Search SHA or description"
+              : reflog ? "Search SHA, author or message" : "Search operations, branches or SHA")}
             <div class="search-control log-search">
               <LucideIcon name="search" size={13} />
               <input bind:this={operationSearch} value={filters.text} aria-label={deep ? placeholder : reflog ? "Search reflog" : "Search operations"} data-tooltip={withKeys("Find in Operation Log", combo("find"))}
@@ -3182,7 +3193,7 @@
             {/if}
           {/if}
           {#if view === "pull" && shownPull && !showConflicts}
-            {@const lab = pullForge === "gitlab"}
+            {const lab = $derived(pullForge === "gitlab")}
             <button
               class="toolbar-control"
               onclick={() => void (lab ? api.openGitLab(shownPull!.htmlUrl) : api.openGitHub(shownPull!.htmlUrl)).catch(() => {})}
@@ -3214,9 +3225,8 @@
           <span class="divider"></span>
           {#if narrow && mac}
             <button
-              class="toolbar-control"
+              class={["toolbar-control", { "update-available": !!updateInMore }]}
               bind:this={moreButton}
-              class:update-available={!!updateInMore}
               onclick={(event) => {
                 const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
                 moreMenu = moreMenu ? null : { x: box.left, y: box.bottom + 6 };
@@ -3269,12 +3279,12 @@
         />
       {/if}
       {#if showStatusLine}
-        {@const t = history.tracking}
-        {@const tip = ([t && t.behind > 0 && "fetchedOnly", t && t.ahead > 0 && !t.rewritten && "localCommits"] as const).find((id) => id && tips.shows(id))}
+        {const t = $derived(history.tracking)}
+        {const tip = $derived(([t && t.behind > 0 && "fetchedOnly", t && t.ahead > 0 && !t.rewritten && "localCommits"] as const).find((id) => id && tips.shows(id)))}
         {#if tip}<TipCard id={tip} wide />{/if}
       {/if}
       {#if operation && branchCtx}
-        {@const op = operation}
+        {const op = $derived(operation)}
         <OperationBanner
           {op}
           color={op.branch ? colorOf(op.branch) : headColor}
@@ -3282,14 +3292,14 @@
           onResolve={() => (resolving = true)}
           onAbort={() => run(abortRequest(branchCtx!, op))}
           onSkip={() => run(skipRequest(branchCtx!, op))}
-          onContinue={() => run(continueRequest(branchCtx!, op))}
+          onContinue={() => run(resumeOperation(scope, branchCtx!, op))}
         />
       {:else if !history.bisect && !history.head.branch && history.head.commit && branchCtx}
         <DetachedBanner {history} back={backTo} onBack={() => backTo && run(switchRequest(branchCtx!, backTo))} onKeep={newBranch} />
         <TipCard id="detached" wide />
       {/if}
       {#if history.bisect && branchCtx}
-        {@const bisect = history.bisect}
+        {const bisect = $derived(history.bisect)}
         <BisectBanner.component
           {bisect}
           lookup={(id) => rowsById.get(id)}
@@ -3425,13 +3435,13 @@
         {/key}
       {:else}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="content" class:expanded bind:this={content} onkeydown={paneKeys}>
+      <div class={["content", { expanded }]} bind:this={content} onkeydown={paneKeys}>
         <section class="history" aria-label="Commit history" aria-hidden={expanded}>
           {#snippet graphContext()}
             {#if found?.only}
               <span class="graph-context">Matching commits · graph hidden</span>
             {:else if focusOnly && history?.focus}
-              {@const hidden = history.rows.length - history.focus.rows.length}
+              {const hidden = $derived(history.rows.length - history.focus.rows.length)}
               <span class="graph-context">{history.head.branch ?? "HEAD"}{history.trunk && history.head.branch !== history.trunk ? ` with ${history.trunk}` : ""}&nbsp;· {hidden.toLocaleString()} {hidden === 1 ? "commit" : "commits"} hidden</span>
             {/if}
           {/snippet}
@@ -3449,8 +3459,7 @@
               <div class="graph-actions">
                 {#if !found?.only}
                   <button
-                    class="focus-toggle"
-                    class:on={focusOnly}
+                    class={["focus-toggle", { on: focusOnly }]}
                     aria-pressed={focusOnly}
                     onclick={() => setFocusOnly(!focusOnly)}
                     data-tooltip={focusOnly ? "Show All Branches" : `Show only ${history.head.branch ?? "HEAD"}, its upstream and ${history.trunk ?? "its base"}`}
@@ -3483,7 +3492,6 @@
             <HistoryList
               bind:this={list}
               history={graphHistory!}
-              {headColor}
               {selected}
               {graphSelection}
               onSelect={select}
@@ -3509,7 +3517,7 @@
           {/key}
         </section>
         {#if !detailsChrome.detailsHidden || showInlineFiles}
-        <aside class="panel" class:details-hidden={detailsChrome.detailsHidden}
+        <aside class={["panel", { "details-hidden": detailsChrome.detailsHidden }]}
           style:width={expanded ? null : `${shownPanelWidth}px`}
           style:max-width={expanded ? null : panelMaxWidth}
           aria-label="Commit details">
@@ -3664,14 +3672,14 @@
     />
   {/if}
   {#if splitting}
-    {@const { row, path } = splitting}
+    {const { row, path } = $derived(splitting)}
     <SplitSheet.component
       commit={{ id: row.id, summary: row.summary }}
       color={headColor}
       picks={path ? new Map([[path, { whole: true }]]) : undefined}
       button="Split…"
       onDone={(split, files) => {
-        // Read before the sheet goes: {@const} reads `splitting` again.
+        // Read before closing the sheet, while the derived row still has its source.
         const commit = row;
         splitting = null;
         if (branchCtx) void run(splitRequest(branchCtx, commit, split, files));
@@ -3680,7 +3688,7 @@
     />
   {/if}
   {#if fixing}
-    {@const fc = fixing}
+    {const fc = $derived(fixing)}
     <FixSheet.component
       choices={fixChoices(fc, fixBusy)}
       summary={fixStateLine(fc)}
@@ -3721,7 +3729,7 @@
 {:else if picker?.kind === "objects" && history}
   <ObjectPicker {history} tilde={shownPath} first={picker.first} initial={picker.query} {colorOf} onAct={(item, action) => void actOn(item, action)} onClose={() => (picker = null)} />
 {:else if picker?.kind === "recent"}
-  {@const pick = picker.pick}
+  {const pick = $derived(picker.pick)}
   <CommandPalette
     commands={false}
     items={[

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import FileList from "./FileList.svelte";
@@ -8,7 +9,7 @@
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { pressed } from "./shortcuts";
   import { stopped } from "./api";
-  import { diffSettings, wholeByDefault } from "./prefs.svelte";
+  import { diffSettings, prefs, wholeByDefault } from "./prefs.svelte";
   import { type Part, type Request } from "./confirm.svelte";
   import type { Action, ChangelistEdit, FileChange, FileDiff, FilePart, Hunk, HistoryRow, Moving, Side, WorkingTree } from "./types";
   import { lane, plate, shortId, splitPath, tint, fileDeletionWidth } from "./format";
@@ -498,14 +499,14 @@
   });
 
   $effect(() => {
-    if (mainDiff) reads.show(shown, whole, diffSettings(), grouped, shown?.kind === "all" ? diffMatch : undefined);
-  });
-
-  $effect(() => {
+    const revision = prefs.secretRulesRevision;
+    reads.invalidateRules(revision, [reads, ...Object.values(sectionReads), ...listSectionReads.values()]);
+    if (!scope.isActive()) return;
+    if (mainDiff) reads.show(shown, whole, diffSettings(), grouped, shown?.kind === "all" ? diffMatch : undefined, revision);
     if (!allDiffs) return;
     for (const { files, side, group, read } of filteredSections) {
       const target: Shown | null = files.length ? { kind: "files", side, list: idOf(group), paths: files.map((f) => f.path) } : null;
-      read.show(target, whole, diffSettings(), grouped);
+      read.show(target, whole, diffSettings(), grouped, undefined, revision);
     }
   });
 
@@ -1577,8 +1578,8 @@
 </script>
 
 {#snippet fileRow(file: FileChange, group: List | "conflicted")}
-  {@const other = group === "staged" ? unstagedByPath.get(file.path) : unstagedList(group) ? stagedByPath.get(file.path) : undefined}
-  {@const share = unstagedList(group) ? shareOf(lists, file.path, idOf(group)) : null}
+  {const other = $derived(group === "staged" ? unstagedByPath.get(file.path) : unstagedList(group) ? stagedByPath.get(file.path) : undefined)}
+  {const share = $derived(unstagedList(group) ? shareOf(lists, file.path, idOf(group)) : null)}
   <ChangesFileRow {file} {group}
     strong={(!formOpen || !emptyCommit) && (formOpen && draft.changelist ? group === keyOf(draft.changelist) : group === "staged")} on={group !== "conflicted" && ticksOf(group).has(file.path)}
     open={isOpen(file, group)} moving={dragging?.group === group && dragging.files.includes(file)}
@@ -1597,11 +1598,11 @@
 {/snippet}
 
 {#snippet fileList(files: FileChange[], group: List | "conflicted", view: HistoryFilesViewport)}
-  {@const rows = groupTreeRows.get(group)}
+  {const rows = $derived(groupTreeRows.get(group))}
   {#snippet controls(folder: FileTreeFolder<FileChange>)}
     {#if group !== "conflicted"}
-      {@const paths = folder.files.map((file) => file.path)}
-      {@const count = paths.filter((path) => ticksOf(group).has(path)).length}
+      {const paths = $derived(folder.files.map((file) => file.path))}
+      {const count = $derived(paths.filter((path) => ticksOf(group).has(path)).length)}
       <ChangesCheckbox on={count === paths.length} some={count > 0 && count < paths.length}
         label={`Select files in ${folder.path}`} title={`Select files in ${folder.path}`}
         onclick={(event) => {
@@ -1640,7 +1641,7 @@
         {/if}
       </h1>
       {#if headId}
-        {@const id = headId}
+        {const id = $derived(headId)}
         <button type="button" class="head-link" disabled={!head} onclick={() => onSelect(id)}
           data-tooltip={head ? `${shortId(id)} ${head.summary}` : `${id} is not loaded`}>
           HEAD <span class="mono">{shortId(id)}</span>
@@ -1651,11 +1652,11 @@
       {/if}
       {#if mainDiff && (!toolbarFile || (!!openUnstaged && !!openStaged))}
         <div class="segmented part-switch" role="radiogroup" aria-label={toolbarFile ? `Which part of ${toolbarFile.path}` : "Which changes to review"}>
-          <button role="radio" aria-checked={toolbarSide === "unstaged"} class:on={toolbarSide === "unstaged"} disabled={!!toolbarFile && !openUnstaged}
+          <button role="radio" aria-checked={toolbarSide === "unstaged"} class={{ on: toolbarSide === "unstaged" }} disabled={!!toolbarFile && !openUnstaged}
             onclick={() => showSide("unstaged")}
             aria-describedby={toolbarFile && fileCaption ? fileHelpId : undefined}
             data-tooltip={!toolbarFile ? "Show unstaged changes" : openUnstaged ? fileCaption ?? "What stays out of the commit" : "Nothing of this file is left out of the commit"}>Unstaged</button>
-          <button role="radio" aria-checked={toolbarSide === "staged"} class:on={toolbarSide === "staged"} disabled={!!toolbarFile && !openStaged}
+          <button role="radio" aria-checked={toolbarSide === "staged"} class={{ on: toolbarSide === "staged" }} disabled={!!toolbarFile && !openStaged}
             onclick={() => showSide("staged")}
             data-tooltip={!toolbarFile ? "Show staged changes" : openStaged ? "What goes into the commit" : "Nothing of this file is staged yet"}>Staged</button>
           {#if toolbarFile && fileCaption}<span id={fileHelpId} hidden>{fileCaption}</span>{/if}
@@ -1713,11 +1714,11 @@
           <FoldAll onFold={foldAllSections} disabled={totalLoadedSectionDiffs === 0} />
           <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
         </div>
-        <div class="all-diffs diff-paint-contained" tabindex="-1" bind:this={allDiffsScroller} use:amendViewport={!!amending} use:diffScroll={color}>
+        <div class="all-diffs diff-paint-contained" tabindex="-1" bind:this={allDiffsScroller} {@attach fromAction(amendViewport, () => !!amending)} {@attach fromAction(diffScroll, () => color)}>
           {#if error}<p class="empty" role="alert">{error}</p>{/if}
           {#if amending}
             <div class="wide-amend">
-              <div class="amend-files" style:--cap-lane={lane(color)} class:expanded-capsule={lastExpanded}>
+              <div class={["amend-files", { "expanded-capsule": lastExpanded }]} style:--cap-lane={lane(color)}>
                 <ChangesAmendFiles source={lastFiles} files={visibleLastFiles} total={lastFiles.length} opened={lastOpen}
                   view={amendView} filter={amendFilter} onFilter={(next) => (amendFilter = next)} outerMatch={diffMatch} {color}
                   expanded={lastExpanded} onToggle={() => (lastExpanded = !lastExpanded)}
@@ -1732,9 +1733,9 @@
             <p class="empty">{fileCount ? "No files match the filter." : "No uncommitted changes."}</p>
           {/if}
           {#each visibleSections as { key, title, group, files, read }, index (key)}
-            {@const list = idOf(group)}
-            {@const progress = groupFeedback(group)}
-            {@const sectionExpanded = sectionDiffs[key]?.hasExpanded() ?? false}
+            {const list = $derived(idOf(group))}
+            {const progress = $derived(groupFeedback(group))}
+            {const sectionExpanded = $derived(sectionDiffs[key]?.hasExpanded() ?? false)}
             <div class="diff-section" bind:this={sectionEls[key]}>
               <div class="section-head" role="group" aria-label={`${title} changes`} tabindex="-1" bind:this={sectionHeadEls[key]}>
                 <DiffSectionHeading
@@ -1802,7 +1803,7 @@
         </div>
       </div>
     {/if}
-    <div class="diff" class:pane-hidden={!mainDiff} aria-label="Diff">
+    <div class={["diff", { "pane-hidden": !mainDiff }]} aria-label="Diff">
       {#if outOfCommitBanner}
         <div class="not-in-commit" role="status" aria-live="polite">
           <LucideIcon name="info" size={14} />
@@ -1857,10 +1858,10 @@
 {/if}
 
 {#if dragging}
-  {@const one = dragging.files.length === 1 ? splitPath(dragging.files[0].path) : null}
+  {const one = $derived(dragging.files.length === 1 ? splitPath(dragging.files[0].path) : null)}
   <div class="ghost" aria-hidden="true" style:left="{dragging.x + 12}px" style:top="{dragging.y - 14}px">
     {#if one}
-      {@const b = badge[dragging.files[0].status]}
+      {const b = $derived(badge[dragging.files[0].status])}
       <span class="badge {b.tone}">{b.text}</span><span class="path"><span class="dir">{one.dir}</span>{one.name}</span>
     {:else}
       <span class="path">{dragging.files.length} files</span>
@@ -1874,8 +1875,8 @@
 
   {#snippet filesPane(view: HistoryFilesViewport, title: HistoryFileTitle)}
     <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
-    <div class="files history-file-list" use:registerHistoryFiles={view} bind:this={filesBox} aria-label="Working copy"
-      data-steps use:tabStepper={{ step: stepper, canStep: canStepFiles, available: scope.fileSteppers }} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth}
+    <div class={["files history-file-list", { dragging: !!dragging }]} {@attach fromAction(registerHistoryFiles, () => view)} bind:this={filesBox} aria-label="Working copy"
+      data-steps {@attach fromAction(tabStepper, () => ({ step: stepper, canStep: canStepFiles, available: scope.fileSteppers }))} style:--file-deletion-width={deletionWidth}
       style:--selection-fill={tint(color, "head")} onkeydown={(event) => moveHistoryFileFocus(event, view)}
       style:--changes-row-cursor={dragging ? "grabbing" : null}>
       <FileList variant="worktree" total={fileFilterCount(filterSource)} source={filterSource}
@@ -1898,7 +1899,7 @@
             {@render fileList(shownConflicted, "conflicted", view)}
           </div>
         {/if}
-        <div class="group" class:drop={canDrop("unstaged")} class:over={dropOn === "unstaged"} data-drop="unstaged">
+        <div class={["group", { drop: canDrop("unstaged"), over: dropOn === "unstaged" }]} data-drop="unstaged">
           <ChangesGroupHeading group={"unstaged"} files={shownTracked} total={tracked.length} {color} {filtering}
             blocked={indexBlocked} feedback={groupFeedback("unstaged")}
             expanded={!shut.unstaged} selected={isAll("unstaged")} ticked={ticksOf("unstaged")} picked={pickedUnstaged}
@@ -1918,11 +1919,11 @@
         </div>
         {#each shownLists as g (g.list.id)}
           <!-- A changelist: some of the unstaged changes, under the name it was given. -->
-          {@const key = keyOf(g.list.id)}
-          {@const all = isAll("unstaged", false, g.list.id)}
-          {@const open = !shut[key]}
-          {@const picked = pickedFiles(key)}
-          <div class="group" class:drop={canDrop(key)} class:over={dropOn === key} data-drop={key}>
+          {const key = $derived(keyOf(g.list.id))}
+          {const all = $derived(isAll("unstaged", false, g.list.id))}
+          {const open = $derived(!shut[key])}
+          {const picked = $derived(pickedFiles(key))}
+          <div class={["group", { drop: canDrop(key), over: dropOn === key }]} data-drop={key}>
             <ChangesGroupHeading group={key} files={g.shown} total={g.files.length} {color} {filtering}
             blocked={indexBlocked} feedback={groupFeedback(key)}
             expanded={open} selected={all} ticked={ticksOf(key)} picked={picked} changelist={g.list} active={lists?.active === g.list.id}
@@ -1958,7 +1959,7 @@
             {/if}
           </div>
         {/if}
-        <div class="group" class:drop={canDrop("staged")} class:over={dropOn === "staged"} data-drop="staged">
+        <div class={["group", { drop: canDrop("staged"), over: dropOn === "staged" }]} data-drop="staged">
           <ChangesGroupHeading group={"staged"} files={shownStaged} total={staged.length} {color} {filtering}
             blocked={indexBlocked} feedback={groupFeedback("staged")}
             expanded={!shut.staged} selected={isAll("staged")} ticked={ticksOf("staged")} picked={pickedStaged}

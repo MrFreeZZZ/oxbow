@@ -339,7 +339,7 @@
       {#if disabled}<span>{disabled}</span>{/if}
     </section>
   {:else}
-    <section class="list" aria-label="Stashes" class:away={expanded && hasTarget()} inert={expanded && hasTarget()}>
+    <section class={["list", { away: expanded && hasTarget() }]} aria-label="Stashes" inert={expanded && hasTarget()}>
       <div class="list-head line">
         <div class="grow"><h2>Stashes</h2><span>{stashes.length} {stashes.length === 1 ? "stash" : "stashes"}</span></div>
         {@render recover()}
@@ -372,7 +372,7 @@
         onCheck={(key, paths) => { const card = cards.get(key); if (card) card.checked = togglePaths(card.checked, paths); }} />
     </section>
     {#if !hidden && current && hasTarget()}
-      <section class="detail" class:expanded style:width={expanded ? "100%" : panelWidth + "px"} aria-label="Stash details">
+      <section class={["detail", { expanded }]} style:width={expanded ? "100%" : panelWidth + "px"} aria-label="Stash details">
         {#if !expanded}<button class="vertical-splitter" data-tooltip="Drag to resize" tabindex="-1" onpointerdown={onGrip} aria-label="Resize the stash details"></button>{/if}
         <StashDetails bind:this={details} row={current} path={visibleTarget?.path ?? null} {base} {here} {version} {comparing} {panelActions}
           onCloseCompare={() => (comparing = false)} check={predictions.get(current.key) ?? null} {checkError} retry={() => retryCheck++}

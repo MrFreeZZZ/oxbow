@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { popoverEscape } from "./popoverEscape";
@@ -78,7 +79,7 @@
 {#if activity.open}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="catcher" onclick={() => (activity.open = false)}></div>
-  <div class="pop" role="dialog" use:popoverEscape={() => (activity.open = false)} aria-label="Activity">
+  <div class="pop" role="dialog" {@attach fromAction(popoverEscape, () => () => (activity.open = false))} aria-label="Activity">
     <div class="head">
       <span class="h">Activity</span>
       <span class="every">{auto ? `Auto-fetch every ${every} min` : "Auto-fetch is off"}</span>
@@ -90,13 +91,13 @@
     </div>
     <div class="list">
       {#if activity.running}
-        {@const item = activity.running}
+        {const item = $derived(activity.running)}
         <div class="row live">
           <span class="tile"><span class="spin"><LucideIcon name={actionIconNames.fetch} size={15} /></span></span>
           <span class="words">
             <span class="line"><span class="title">{item.title}</span>{#if activity.percent !== null}<span class="pct">{activity.percent}%</span>{/if}</span>
             <span class="detail">{item.sub}</span>
-            <span class="track"><span class="fill" class:busy={activity.percent === null} style:width="{activity.percent ?? 30}%"></span></span>
+            <span class="track"><span class={["fill", { busy: activity.percent === null }]} style:width="{activity.percent ?? 30}%"></span></span>
             {#if activity.showOutput}
               <div class="term mono selectable" aria-live="polite">
                 {#each activity.lines as line, i (i)}
@@ -123,15 +124,15 @@
       {/each}
       {#if activity.recent.length}<div class="section">Done</div>{/if}
       {#each activity.recent as item (item.id)}
-        {@const open = item.state === "failed" && !item.fixed && !item.pauseInactive && (item.pausedRemote || activity.problem?.id === item.id)}
-        {@const commands = item.commands ?? []}
-        {@const shown = unfolded.has(item.id) ? commands : commands.slice(0, FEW)}
-        <div class="row" class:live={open}>
-          <span class="tile" class:warn={open}><LucideIcon name={iconOf(item)} size={15} /></span>
+        {const open = $derived(item.state === "failed" && !item.fixed && !item.pauseInactive && (item.pausedRemote || activity.problem?.id === item.id))}
+        {const commands = $derived(item.commands ?? [])}
+        {const shown = $derived(unfolded.has(item.id) ? commands : commands.slice(0, FEW))}
+        <div class={["row", { live: open }]}>
+          <span class={["tile", { warn: open }]}><LucideIcon name={iconOf(item)} size={15} /></span>
           <span class="words">
             <span class="line"><span class="title">{item.title}</span><span class="time">{relativeTime(Math.floor(item.time / 1000))}</span></span>
             <!-- An action that went over several things says the ones that failed. -->
-            {#if item.sub}<span class="detail" class:bad={open || (item.state === "failed" && item.kind === "action")}>{item.sub}</span>{/if}
+            {#if item.sub}<span class={["detail", { bad: open || (item.state === "failed" && item.kind === "action") }]}>{item.sub}</span>{/if}
             {#if commands.length && !open}
               <div class="cmds mono selectable" aria-label="Git commands">
                 <button class="copy" data-tooltip="Copy the commands" onclick={() => copy(item)}>{copiedId === item.id ? "Copied" : "Copy"}</button>

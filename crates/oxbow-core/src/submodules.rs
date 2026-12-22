@@ -479,9 +479,7 @@ impl Repo {
                 inner: None,
             });
             let command = crate::ssh::interactive(command);
-            on_event(ActionEvent::Command {
-                display: command.display(),
-            });
+            on_event(ActionEvent::command(command.display()));
             let ran = crate::console::main(|| {
                 self.run_streaming(&command, &mut |line| on_event(ActionEvent::Line(line)), cancel)
             });

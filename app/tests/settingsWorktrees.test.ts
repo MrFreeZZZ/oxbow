@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import type { Request } from "../src/lib/confirm.svelte.ts";
 import type { RepoSettings } from "../src/lib/types.ts";
 
 const source = fs.readFileSync(new URL("../src/lib/settingsWorktrees.ts", import.meta.url), "utf8")
   .replace(/^import .*;\n/gm, "")
   .replace(/^export /gm, "");
-const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022 });
 const key = "oxbow.worktreefiles";
 
 function settings(value?: string, saving?: Promise<void>) {

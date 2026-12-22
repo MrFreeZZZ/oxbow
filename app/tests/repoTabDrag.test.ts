@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import { DRAG_THRESHOLD, draggedTabLeft, pastDragThreshold, projectDrop, tabDragOffsets, tabDropIndex, tabParkedLefts, type ProjectSlot, type TabSlot } from "../src/lib/repoTabDrag.ts";
 
 /** Adjacent tabs share one pixel for the divider. */

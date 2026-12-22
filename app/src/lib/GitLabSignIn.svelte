@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   // Sign in to GitLab with a personal access token: gitlab.com or a server of your own, one
   // account each. GitLab says whose the token is, its scopes and the server's version before
@@ -103,7 +104,7 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="dim">
-  <div class="sheet" use:modal role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={checking}>
+  <div class="sheet" {@attach fromAction(modal)} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={checking}>
     <div class="head">
       <span class="mark" aria-hidden="true">
         <LucideIcon name="gitlab" size={22} />

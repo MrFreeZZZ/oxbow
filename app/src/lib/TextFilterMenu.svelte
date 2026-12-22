@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { placeDiffOverlay } from "./diffScroll";
   import { prefs } from "./prefs.svelte";
   import { useRepoScope } from "./repoScope";
@@ -62,14 +63,14 @@
   <LucideIcon name="sliders-horizontal" size={14} />
   Text
   {#if tab.active.length}
-    <span class="filter-count" class:double={tab.active.length > 9}>{tab.active.length}</span>
+    <span class={["filter-count", { double: tab.active.length > 9 }]}>{tab.active.length}</span>
   {/if}
   <LucideIcon name="chevron-down" size={11} />
 </button>
 {#if anchor}
   <!-- Leave the conditional block in the header when its fixed overlay moves out. -->
   <div style:display="contents">
-    <div style:display="contents" use:placeDiffOverlay={true}>
+    <div style:display="contents" {@attach fromAction(placeDiffOverlay, () => true)}>
       <Menu {anchor} anchored belowAnchor alignRight label="Text filters" entries={entries()}
         onClose={() => { anchor?.focus({ preventScroll: true }); anchor = undefined; }} />
     </div>

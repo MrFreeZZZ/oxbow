@@ -1,3 +1,4 @@
+import { reportSize, secretRecovery } from "./secretRecovery.ts";
 import { offerBackup } from "./backup.ts";
 import type { RepoScope } from "./repoScope";
 // The merge sheet (bring a branch into the checked-out one: merge commit, squash, rebase or
@@ -261,6 +262,7 @@ function mergeSheet(scope: RepoScope, ctx: BranchContext, picked: Branch, p: Mer
       label: "Message",
       text: {
         value: message,
+        multiline: method === "squash",
         placeholder: "Commit message",
         edit: (value) => mergeSheet(scope, ctx, picked, p, method, value, cache),
       },
@@ -293,7 +295,18 @@ function mergeSheet(scope: RepoScope, ctx: BranchContext, picked: Branch, p: Mer
     status: method === "rebase" ? `Rebasing ${here} onto ${branch}…` : `Merging ${branch} into ${here}…`,
     done: method === "rebase" ? `Rebased ${here} onto ${branch}.` : `Merged ${branch} into ${here}.`,
     resolveConflicts: conflicts > 0,
-    recover: (failure) => stoppedOnConflicts(failure, method === "rebase" ? "rebase" : "merge"),
+    recover: (failure) => method === "squash" && failure.kind === "secrets"
+      ? {
+          title: "Squash stopped before commit",
+          body: [reportSize(failure), "The merge is staged. Review the changes, then use Continue to check them again and finish the squash."],
+          icon: "key", tone: "warn", secrets: failure.secrets ?? [], note: "Your merge message is kept.", close: "Close",
+          alt: { label: "Continue…", request: async () => {
+            const history = await scope.api.history(1);
+            if (history.operation?.kind !== "squash") throw Error("The squash changed. Review the current operation.");
+            return { ...resumeOperation(scope, { ...ctx, history }, history.operation), always: true };
+          } },
+        }
+      : stoppedOnConflicts(failure, method === "rebase" ? "rebase" : "merge"),
     action: {
       kind: "merge",
       branch: branchRef(picked),
@@ -480,8 +493,41 @@ export function skipRequest(ctx: BranchContext, op: Operation): Request {
   };
 }
 
+// Both the squash warning and the operation bar can open Continue. A refresh
+// replaces History, so keep the draft by tab and verify the underlying operation.
+const drafts = new WeakMap<RepoScope, { key: string; message: string }>();
+
+export function clearContinuationDraft(scope: RepoScope) {
+  drafts.delete(scope);
+}
+
+export function resumeOperation(scope: RepoScope, ctx: BranchContext, op: Operation): Request {
+  if (op.kind !== "merge" && op.kind !== "squash") return continueRequest(ctx, op);
+  const key = JSON.stringify([
+    ctx.history.worktrees.find(w => w.current)?.path, ctx.history.head.commit,
+    op.kind, op.branch, op.incoming, op.commit?.id, op.squashSource, op.message,
+  ]);
+  const draft = drafts.get(scope);
+  if (draft?.key !== key) drafts.delete(scope);
+  return continueRequest(ctx, op, draft?.key === key ? draft.message : undefined, message => {
+    drafts.set(scope, { key, message });
+  });
+}
+
 /** Commit the merge or go on with the rebase, once every conflict is resolved. */
-export function continueRequest(ctx: BranchContext, op: Operation, message?: string): Request {
+function continueRequest(ctx: BranchContext, op: Operation, message?: string, keep?: (message: string) => void): Request {
+  const request = continueSheet(ctx, op, message, keep);
+  if (op.kind === "stashApply" || !request.action) return request;
+  const action = request.action;
+  return { ...request, recover: (failure) => failure.kind === "secrets"
+    ? secretRecovery(failure, action, {
+        body: request.body, status: request.status, done: request.done, resolveConflicts: request.resolveConflicts,
+        recover: (again) => continueRequest(ctx, op, message).recover?.(again) ?? null,
+      })
+    : request.recover?.(failure) ?? null };
+}
+
+function continueSheet(ctx: BranchContext, op: Operation, message?: string, keep?: (message: string) => void): Request {
   const { noun, verb } = describe(op);
   const branch = op.branch ?? "HEAD";
   const commits = op.kind === "merge" || op.kind === "squash";
@@ -531,8 +577,12 @@ export function continueRequest(ctx: BranchContext, op: Operation, message?: str
             label: "Message",
             text: {
               value: text,
+              multiline: true,
               placeholder: "Commit message",
-              edit: (value) => continueRequest(ctx, op, value),
+              edit: (value) => {
+                keep?.(value);
+                return continueRequest(ctx, op, value, keep);
+              },
             },
           },
         ]

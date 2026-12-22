@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   // A branch's Name box with its prefix as a pop-up at the start, whose menu says what each prefix
   // is for. The name stays one string: a known prefix typed or pasted in the box takes the pop-up's
@@ -212,12 +213,10 @@
   });
 </script>
 
-<div class="prefixed" class:plain={!list.length} bind:this={box}>
+<div class={["prefixed", { plain: !list.length }]} bind:this={box}>
   {#if list.length}
     <button
-      class="type"
-      class:none={!parts.prefix}
-      class:open
+      class={["type", { none: !parts.prefix, open }]}
       aria-haspopup="menu"
       aria-expanded={open}
       data-tooltip="What the branch is for"
@@ -240,7 +239,7 @@
     aria-activedescendant={active >= 0 ? `${id}-branch-${active}` : undefined}
     spellcheck="false"
     autocomplete="off"
-    use:focusIf={focus}
+    {@attach fromAction(focusIf, () => focus)}
     onkeydown={onInputKey}
     oninput={onInput}
   />
@@ -262,7 +261,7 @@
           tabindex="-1"
           id="{id}-branch-{i}"
           aria-selected={i === active}
-          class:hovered={i === hovered}
+          class={{ hovered: i === hovered }}
           data-tooltip={ref.name}
           onpointermove={(event) => { if (event.pointerType !== "touch") hovered = i; }}
           onpointerleave={() => { if (hovered === i) hovered = -1; }}

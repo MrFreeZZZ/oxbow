@@ -115,7 +115,7 @@
 </script>
 
 {#snippet version_(label: string, commit: SeriesCommit | null)}
-  <div class="version" class:none={!commit}>
+  <div class={["version", { none: !commit }]}>
     <span class="label">{label}</span>
     {#if commit}
       <span class="mono">{shortId(commit.id)}</span>
@@ -127,7 +127,7 @@
 {/snippet}
 
 {#snippet head(p: SeriesPair)}
-  {@const [bg, fg] = tone[p.kind]()}
+  {const [bg, fg] = $derived(tone[p.kind]())}
   <div class="pair-head">
     <div class="versions">
       {@render version_("Before", p.old)}
@@ -149,9 +149,9 @@
     </p>
     {#if p.kind === "changed"}
       <div class="segmented" role="radiogroup" aria-label="Show">
-        <button role="radio" aria-checked={side === "between"} class:on={side === "between"} onclick={() => (side = "between")}>Between Versions</button>
-        <button role="radio" aria-checked={side === "old"} class:on={side === "old"} onclick={() => (side = "old")}>Before</button>
-        <button role="radio" aria-checked={side === "new"} class:on={side === "new"} onclick={() => (side = "new")}>After</button>
+        <button role="radio" aria-checked={side === "between"} class={{ on: side === "between" }} onclick={() => (side = "between")}>Between Versions</button>
+        <button role="radio" aria-checked={side === "old"} class={{ on: side === "old" }} onclick={() => (side = "old")}>Before</button>
+        <button role="radio" aria-checked={side === "new"} class={{ on: side === "new" }} onclick={() => (side = "new")}>After</button>
       </div>
     {/if}
   </div>
@@ -162,7 +162,7 @@
     {#if query.branches.length > 1}
       <div class="segmented" role="radiogroup" aria-label="Branch">
         {#each query.branches as b (b.branch)}
-          <button role="radio" aria-checked={b.branch === query.branch} class:on={b.branch === query.branch} onclick={() => onBranch(b.branch)}>{b.branch}</button>
+          <button role="radio" aria-checked={b.branch === query.branch} class={{ on: b.branch === query.branch }} onclick={() => onBranch(b.branch)}>{b.branch}</button>
         {/each}
       </div>
     {/if}
@@ -177,7 +177,7 @@
     {#if series}
       <div class="tally">
         {#each tally(series) as t (t.kind)}
-          {@const [bg, fg] = tone[t.kind]()}
+          {const [bg, fg] = $derived(tone[t.kind]())}
           <span class="capsule-label" style:background={bg} style:color={fg}>{t.text}</span>
         {/each}
       </div>
@@ -201,9 +201,9 @@
       <section class="list" aria-label="Commits, before and after" tabindex="0" onkeydown={onKey} bind:this={list}>
         <div class="list-head"><span>Newest first</span><span>{series.oldCount} before · {series.newCount} after</span></div>
         {#each series.pairs as p, i (i)}
-          {@const [bg, fg] = tone[p.kind]()}
-          {@const c = p.new ?? p.old!}
-          <button class="pair" class:on={picked === i} class:gone={p.kind === "dropped"} style:background={picked === i ? tint(color) : undefined} onclick={() => pick(i)}>
+          {const [bg, fg] = $derived(tone[p.kind]())}
+          {const c = $derived(p.new ?? p.old!)}
+          <button class={["pair", { on: picked === i, gone: p.kind === "dropped" }]} style:background={picked === i ? tint(color) : undefined} onclick={() => pick(i)}>
             <span class="tile" style:background={bg} style:color={fg}><LucideIcon name={ICONS[p.kind]} size={13} /></span>
             <span class="lines">
               <span class="summary">{c.summary}</span>
@@ -233,7 +233,7 @@
       </section>
       <aside class="panel" aria-label="The pair">
         {#if pair}
-          {@const commit = pair.kind === "changed" ? (side === "old" ? pair.old : side === "new" ? pair.new : null) : (pair.new ?? pair.old)}
+          {const commit = $derived(pair.kind === "changed" ? (side === "old" ? pair.old : side === "new" ? pair.new : null) : (pair.new ?? pair.old))}
           {#if commit}
             {#snippet banner()}{@render head(pair!)}{/snippet}
             <div class="holder">

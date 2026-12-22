@@ -224,7 +224,7 @@
     {#if env.length}
       <div class="env" aria-label="Environment">
         {#each env as row, i (i)}
-          <div class="env-row" class:warn={!row.ok}>
+          <div class={["env-row", { warn: !row.ok }]}>
             <span class="dot">
               <LucideIcon name={row.ok ? "check" : "info"} size={10} />
             </span>
@@ -268,10 +268,10 @@
       <!-- svelte-ignore a11y_interactive_supports_focus -->
       <div class="list" role="listbox" aria-label="Recent repositories" aria-busy={busy} bind:this={list} onkeydown={listKey}>
         {#each shown as row (row.repository.path)}
-          {@const r = row.repository}
-          {@const s = row.summary}
-          {@const state = status(row)}
-          <button class="row" class:on={selected?.repository.path === r.path} class:missing={r.missing}
+          {const r = $derived(row.repository)}
+          {const s = $derived(row.summary)}
+          {const state = $derived(status(row))}
+          <button class={["row", { on: selected?.repository.path === r.path, missing: r.missing }]}
             role="option" aria-selected={selected?.repository.path === r.path} data-path={r.path} disabled={loading}
             tabindex={selected?.repository.path === r.path ? 0 : -1} onclick={() => (selectedPath = r.path)}
             ondblclick={() => activate(row)} oncontextmenu={(event) => rowMenu(event, row)}>
@@ -281,7 +281,7 @@
             <span class="words"><span class="name">{r.name}</span><span class="where" data-tooltip={r.path}>{tilde(r.path, home)} · {relativeTime(r.opened)}</span></span>
             <span class="side">
               {#if s}<span class="branch" style:background={tint(s.color, "label")} style:color={plate(s.color)} data-tooltip={s.branch ?? s.commit ?? "No commits"}>{s.branch ?? (s.commit ? "Detached HEAD" : "No commits")}</span>{/if}
-              <span class="status" class:warn={state.warn} data-tooltip={state.text}>
+              <span class={["status", { warn: state.warn }]} data-tooltip={state.text}>
                 {#if state.warn}<LucideIcon name="triangle-alert" size={11} />{/if}
                 {#each state.parts ?? [state.text] as part, index}
                   {#if index}{" · "}{/if}
@@ -314,8 +314,8 @@
   </section>
 {#if !gone}    <aside aria-label="Selected repository">
       {#if selected}
-        {@const r = selected.repository}
-        {@const s = selected.summary}
+        {const r = $derived(selected.repository)}
+        {const s = $derived(selected.summary)}
         <div class="inspector">
           <div class="repo-identity">
             <div><h2>{r.name}</h2><p class="full-path">{tilde(r.path, home)}</p></div>
@@ -364,7 +364,7 @@
       <input bind:value={email} type="email" placeholder={info?.email ?? "jane@example.com"} aria-label="Email" spellcheck="false" autocomplete="email" />
     </div>
     <div class="identity-foot">
-      <span class:error={!!identityError}>{identityError ?? "Can be overridden per repository later."}</span>
+      <span class={{ error: !!identityError }}>{identityError ?? "Can be overridden per repository later."}</span>
       <button
         class="save"
         onclick={saveIdentity}

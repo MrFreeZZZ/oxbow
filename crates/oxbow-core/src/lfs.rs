@@ -462,9 +462,7 @@ impl Repo {
         if !files.is_empty() {
             on_event(ActionEvent::Parts { names: named.clone() });
         }
-        on_event(ActionEvent::Command {
-            display: command.display(),
-        });
+        on_event(ActionEvent::command(command.display()));
 
         // What git-lfs wrote to the progress file since the last look, a file at a time.
         let wanted: HashSet<&str> = named.iter().map(String::as_str).collect();

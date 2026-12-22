@@ -71,6 +71,10 @@ export function historyFileHeight(count: number, step: number, offsets?: readonl
 
 export const historyFileKey = (group: string, value: string) => JSON.stringify([group, value]);
 
+// Distinct Git names can decode to the same text. Use a separate numeric key
+// space for those rows only. Never pass a render key to a Git action.
+export const fileRenderKey = (key: string, index: number) => key.includes("\ufffd") ? index : key;
+
 export function historyFilePosition(node: HTMLElement): HistoryFilePosition | null {
   const row = node.closest<HTMLElement>("[data-history-file-key]");
   const key = row?.dataset.historyFileKey;

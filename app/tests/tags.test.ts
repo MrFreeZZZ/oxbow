@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import type { RepoScope } from "../src/lib/repoScope.ts";
 import type { History, TagComparison } from "../src/lib/types.ts";
 
 const source = fs.readFileSync(new URL("../src/lib/tags.ts", import.meta.url), "utf8")
   .replace(/^import .*;\n/gm, "")
   .replace(/^export /gm, "");
-const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022 });
 const useRemoteTagRequest: typeof import("../src/lib/tags.ts").useRemoteTagRequest =
   Function(js + "; return useRemoteTagRequest;")();
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick, untrack, type Snippet } from "svelte";
   import ConflictCombine from "./ConflictCombine.svelte";
   import { combineLine, type Combination } from "./conflictCombine";
@@ -631,9 +632,7 @@
       <div class="heads grid">
         {#each [ours, "Result", theirs] as title, k}
           <div
-            class="head"
-            class:result={k === 1}
-            class:complete={k === 1 && !count}
+            class={["head", { result: k === 1, complete: k === 1 && !count }]}
             style:--lane={k === 1 ? (count ? "var(--orange)" : "var(--green)") : k === 0 ? "var(--conflict-current)" : "var(--conflict-incoming)"}
           >
             <section>
@@ -660,7 +659,7 @@
       {#if review || whole}
         <div class="grid review">
           {#each columns as side}
-            <div class="cell" class:middle={side === "result"}>
+            <div class={["cell", { middle: side === "result" }]}>
               {#if whole}
                 {@render whole(side)}
               {:else if side === "result"}
@@ -683,7 +682,7 @@
           <svg width="0" height="0" style="position: absolute" aria-hidden="true">
             <defs>
               {#each ["open", "resolved"] as state}
-                {@const fill = state === "open" ? "var(--orange-soft)" : "var(--result-fill)"}
+                {const fill = $derived(state === "open" ? "var(--orange-soft)" : "var(--result-fill)")}
                 <linearGradient id="{gradientId}-{state}-left">
                   <stop offset="0" stop-color="var(--current-fill)" />
                   <stop offset="1" stop-color={fill} />
@@ -697,7 +696,7 @@
           </svg>
           <div class="panes">
             {#each columns as side, j}
-              <div class="pane" class:middle={side === "result"}>
+              <div class={["pane", { middle: side === "result" }]}>
                 <ConflictCode
                   model={documents[side]} search={paint(side)}
                   label={side === "result" ? "Result" : side === "ours" ? ours : theirs}
@@ -715,32 +714,35 @@
             {/each}
           </div>
           {#each display as item, i}
-            {@const { row: r, d } = item}
-            {@const k = r.k}
-            {@const open = k !== null && !d}
-            {@const hasResult = k !== null && !open}
-            {@const resolved = k !== null && !unresolved(d)}
-            <div class="overlay" data-k={k} data-auto={r.origin ? i : undefined} class:spot={autoRow === i}
-              class:change={k !== null} class:current={active === k && autoRow < 0} class:auto={!!r.origin}
-              class:open class:resolved class:drafting={partial(d)}>
+            {const { row: r, d } = $derived(item)}
+            {const k = $derived(r.k)}
+            {const open = $derived(k !== null && !d)}
+            {const hasResult = $derived(k !== null && !open)}
+            {const resolved = $derived(k !== null && !unresolved(d))}
+            <div class={["overlay", {
+              spot: autoRow === i,
+              change: k !== null,
+              current: active === k && autoRow < 0,
+              auto: !!r.origin,
+              open,
+              resolved,
+              drafting: partial(d),
+            }]} data-k={k} data-auto={r.origin ? i : undefined}>
               <div class="grid" style:height={aligned.heights[i] + "px"}>
                 {#each columns as side, j}
-                  {@const middle = side === "result"}
-                  {@const left = side === "ours"}
-                  {@const part = documents[side].parts[i]}
-                  {@const empty = !part.lines.length && (!middle || (!open && editing !== i))}
+                  {const middle = $derived(side === "result")}
+                  {const left = $derived(side === "ours")}
+                  {const part = $derived(documents[side].parts[i])}
+                  {const empty = $derived(!part.lines.length && (!middle || (!open && editing !== i)))}
                   <div
-                    class="cell {part.tone}"
-                    class:middle
-                    class:diff-empty-side={empty && !(middle && hasResult)}
-                    class:empty
+                    class={["cell", part.tone, { middle, "diff-empty-side": empty && !(middle && hasResult), empty }]}
                     style:height={middle && open ? "100%" : (aligned.measured[j][i] || lineHeight) + "px"}
                   >
                     {#if middle && hasResult}
-                      <div class="result-fill" class:diff-empty-side={empty}></div>
+                      <div class={["result-fill", { "diff-empty-side": empty }]}></div>
                     {/if}
                     {#if middle && open && editing !== i}
-                      {@const value = combinations[k!]}
+                      {const value = $derived(combinations[k!])}
                       <div class="bridge">
                         <div class="strip">
                           <button
@@ -773,9 +775,9 @@
                     {/if}
                     {#if middle && k !== null && d && !deleted}
                       {#if partial(d) || hasBoth(d)}
-                        {@const finish = partial(d)}
-                        {@const label = finish ? "Mark Block Resolved" : "Swap Order"}
-                        <button class="block-action toolbar-control" class:finish class:swap={!finish}
+                        {const finish = $derived(partial(d))}
+                        {const label = $derived(finish ? "Mark Block Resolved" : "Swap Order")}
+                        <button class={["block-action toolbar-control", { finish, swap: !finish }]}
                           data-tooltip={label} aria-label="{label} · Conflict {k + 1}" disabled={busy}
                           onclick={() => resolveBlock(i, k)}>
                           <Icon name={finish ? "check" : "arrow-left-right"} size={finish ? 15 : actionSize} />
@@ -796,10 +798,10 @@
                       {/if}
                     {/if}
                     {#if k === active && autoRow < 0 && side !== "result" && r.first[side] && r[side].length}
-                      {@const branch = left ? ours : theirs}
+                      {const branch = $derived(left ? ours : theirs)}
                       <div class="inspect">
                         {#each (["History", "Blame"] as const) as action}
-                          {@const label = action + " · " + branch + " · Conflict " + (k + 1)}
+                          {const label = $derived(action + " · " + branch + " · Conflict " + (k + 1))}
                           <button class="toolbar-control" data-tooltip={label} aria-label={label} data-action={side + action}
                             onclick={(e) => { selectRow(i); inspect(e.currentTarget, side, action); }}>
                             <Icon name={action === "History" ? "history" : "user"} size={actionSize} />
@@ -808,20 +810,21 @@
                       </div>
                     {/if}
                     {#if k !== null && side !== "result" && (d || (!deleted && editing !== i))}
-                      {@const manual = !partial(d) && (d === "base" || (d && typeof d === "object" && !d.order))}
-                      {@const taken = partial(d) ? d.sources.includes(side) && !checked(k, side).length
-                        : hasBoth(d) || d === (side === sides.left ? "left" : "right")}
-                      {@const name = left ? ours : theirs}
-                      {@const action = !d ? actionName(k, side, "Take") : d === "base" ? "Undo Base"
-                        : manual ? "Undo edit" : taken ? "Remove " + name : actionName(k, side, "Add")}
+                      {const manual = $derived(!partial(d) && (d === "base" || (d && typeof d === "object" && !d.order)))}
+                      {const taken = $derived(partial(d) ? d.sources.includes(side) && !checked(k, side).length
+                        : hasBoth(d) || d === (side === sides.left ? "left" : "right"))}
+                      {const name = $derived(left ? ours : theirs)}
+                      {const action = $derived(!d ? actionName(k, side, "Take") : d === "base" ? "Undo Base"
+                        : manual ? "Undo edit" : taken ? "Remove " + name : actionName(k, side, "Add"))}
                       {#if deleted && d !== "base" ? taken : !manual || !left}
                         <button
-                          class="toggle"
-                          class:take={!d}
-                          class:right={!d && !left}
-                          class:clear-choice={taken || !!manual}
-                          class:add-side={!!d && !taken && !manual}
-                          class:fromLeft={left}
+                          class={["toggle", {
+                            take: !d,
+                            right: !d && !left,
+                            "clear-choice": taken || !!manual,
+                            "add-side": !!d && !taken && !manual,
+                            fromLeft: left,
+                          }]}
                           data-side={side}
                           aria-label={action + " for conflict " + (k + 1)}
                           data-tooltip={!d || manual ? action : action + (taken ? " from Result" : " to Result")}
@@ -835,8 +838,8 @@
                 {/each}
                 {#if hasResult || (open && editing !== i)}
                   {#key open}
-                    {@const fill = gradientId + (resolved ? "-resolved" : "-open")}
-                    <svg class="contour" aria-hidden="true" use:outline>
+                    {const fill = $derived(gradientId + (resolved ? "-resolved" : "-open"))}
+                    <svg class="contour" aria-hidden="true" {@attach fromAction(outline)}>
                       <path fill="url(#{fill}-left)" />
                       <path fill="url(#{fill}-right)" />
                       <path fill="none" stroke={hasResult || (active === k && autoRow < 0) ? "currentColor" : "none"} stroke-linejoin="round" />
@@ -870,14 +873,14 @@
   {/if}
   {@render extras()}
   {#if !whole}
-    <strong aria-live="polite" class:complete={!count}
+    <strong aria-live="polite" class={{ complete: !count }}
       >{count
         ? `Resolve ${count} ${count === 1 ? "conflict" : "conflicts"} to stage this file`
         : review
           ? "Review before staging"
           : "All conflicts resolved"}</strong
     >
-    <button class="button" class:primary={!count} data-tooltip="Save and Stage" disabled={!!count || busy} onclick={stage}>Save and Stage</button>
+    <button class={["button", { primary: !count }]} data-tooltip="Save and Stage" disabled={!!count || busy} onclick={stage}>Save and Stage</button>
   {/if}
 </footer>
 

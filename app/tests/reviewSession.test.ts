@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import { ReviewSaves, settleReviewSaves } from "../src/lib/reviewSaves.ts";
 import * as drafts from "../src/lib/reviewDraft.ts";
 import type { ReviewDraft, ReviewDraftState, ReviewTarget } from "../src/lib/types.ts";

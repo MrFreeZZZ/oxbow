@@ -66,7 +66,7 @@
     </svg>
     <div class="rows">
       {#each preview.rows as row, i (i)}
-        <div class="row" class:muted={row.muted} class:bold={row.node === "merge" || (row.node === "new" && i === 0)} style:height="{ROW}px">
+        <div class={["row", { muted: row.muted, bold: row.node === "merge" || (row.node === "new" && i === 0) }]} style:height="{ROW}px">
           <span class="summary">{row.summary}</span>
           {#if row.node === "base"}<span class="tag">fork point</span>{/if}
           {#if row.sha}<span class="sha mono">{row.sha}</span>{:else if row.node !== "more"}<span class="new" style:color={plate(row.color)} style:background={tint(row.color, "label")}>new</span>{/if}
@@ -76,7 +76,7 @@
   </div>
 {/if}
 {#if preview.verdict}
-  {@const v = preview.verdict}
+  {const v = $derived(preview.verdict)}
   <div class="verdict {v.tone}">
     <span class="mark"><LucideIcon name={verdictIcon[v.tone]} size={12} /></span>
     <span class="words">

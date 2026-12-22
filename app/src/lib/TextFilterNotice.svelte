@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { showMarks } from "./textFilters";
   import LucideIcon from "./LucideIcon.svelte";
   import { useTextSelection } from "./textSelection.svelte";
@@ -19,8 +20,8 @@
 </script>
 
 {#if tab.active.length || tab.defaults.length}
-  <div class="notice-wrap" use:alignWithFiles>
-    <div class="notice" class:off={!tab.active.length} role="status">
+  <div class="notice-wrap" {@attach fromAction(alignWithFiles)}>
+    <div class={["notice", { off: !tab.active.length }]} role="status">
       {#if tab.active.length}
         <LucideIcon name="info" size={15} color="var(--orange)" />
         <div class="summary">

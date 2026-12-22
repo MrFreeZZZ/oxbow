@@ -28,7 +28,7 @@
   {#if part.kind === "text"}
     <p class="body selectable">{part.text}</p>
   {:else}
-    {@const old = before(part)}
+    {const old = $derived(before(part))}
     <div class="suggestion">
       <div class="head">
         <LucideIcon name="diff" size={13} />

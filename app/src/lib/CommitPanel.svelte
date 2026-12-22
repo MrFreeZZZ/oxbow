@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { canAlignReplacements } from "./diffRows";
   import { useRepoScope } from "./repoScope";
@@ -534,7 +535,7 @@
 <div class="panel">
   {@render banner?.()}
   <div class="header-container">
-    <div class="head" class:history-actions={!!panelActions}>
+    <div class={["head", { "history-actions": !!panelActions }]}>
       <div class="head-meta">
         <h1 class="selectable">
           <span class="head-title" data-tooltip={detail?.summary ?? row.summary}>{detail?.summary ?? row.summary}</span>
@@ -560,14 +561,14 @@
             <span class="avatar" style:background={person(row.authorEmail)} aria-hidden="true">{initials(row.authorName)}</span>
             <span class="author" data-tooltip={row.authorEmail ? `${row.authorName} <${row.authorEmail}>` : row.authorName}>{row.authorName}</span>
             {#if detail}
-              {@const authorDate = fullDate(detail.author.time)}
+              {const authorDate = $derived(fullDate(detail.author.time))}
               <span class="date" data-tooltip={commitTimeTooltip(detail.author.time)}>· {authorDate}</span>
             {/if}
           </div>
           {#if tags.length}
             <div class="tags">
               {#each tags as name (name)}
-                <span class="branch tag" class:local={localTags.includes(name)} data-tooltip={localTags.includes(name) ? `${name} · Not pushed yet` : name}>
+                <span class={["branch tag", { local: localTags.includes(name) }]} data-tooltip={localTags.includes(name) ? `${name} · Not pushed yet` : name}>
                   <LucideIcon name="tag" size={12} />
                   <span class="tag-name">{name}</span>
                 </span>
@@ -601,7 +602,7 @@
           <div class="more-parents">
             More parents
             {#each row.parents.slice(2) as parent (parent)}
-              {@const target = lookup(parent)}
+              {const target = $derived(lookup(parent))}
               <button class="parent mono" disabled={!target} onclick={() => onSelect(parent)} data-tooltip={target ? `${shortId(parent)} ${target.summary}` : `${parent} is not loaded`}>{shortId(parent)}</button>
             {/each}
           </div>
@@ -618,7 +619,7 @@
     {#if !inHistory}{@render filesPane()}{/if}
     <div class="diff" aria-label="Diff">
       <div class="header-container">
-        <div class="dhead diff-toolbar" class:all-changes={shownTab === null} class:with-totals={inHistory} class:with-text={variant === "commit"}>
+        <div class={["dhead diff-toolbar", { "all-changes": shownTab === null, "with-totals": inHistory, "with-text": variant === "commit" }]}>
           {#if shownTab === null}
             <div class="heading-slot" style:--file-deletion-width={fileDeletionWidth([], totals?.del)}>
               <DiffSectionHeading
@@ -636,7 +637,7 @@
               </DiffSectionHeading>
             </div>
           {:else}
-            {@const at = detail?.files.findIndex((f) => f.path === shownTab) ?? -1}
+            {const at = $derived(detail?.files.findIndex((f) => f.path === shownTab) ?? -1)}
             <span class="caption grow">
               <span class="diff-count">
                 {#if at >= 0 && detail}File {at + 1} of {detail.files.length.toLocaleString()}{/if}
@@ -651,7 +652,7 @@
         </div>
       </div>
       {#if variant === "commit"}<TextFilterNotice />{/if}
-      <div class="scroll diff-paint-contained" tabindex="-1" bind:this={scroller} use:diffScroll={color}>
+      <div class="scroll diff-paint-contained" tabindex="-1" bind:this={scroller} {@attach fromAction(diffScroll, () => color)}>
         {#if error}
           <p class="error" role="alert">{error}</p>
         {/if}
@@ -710,13 +711,12 @@
 {/snippet}
 
 {#snippet filesPane(view?: HistoryFilesViewport, title?: HistoryFileTitle)}
-    {@const viewport = view ?? standalone.view}
+    {const viewport = $derived(view ?? standalone.view)}
     <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
-    <div class="files history-file-list" class:standalone-files={!view} use:registerHistoryFiles={viewport} bind:this={filesBox}
-      data-comparison-files={view ? undefined : ""} aria-label="Changed files"
-      class:expanded-capsule={!view} class:active={!view} style:--cap-lane={view ? undefined : lane(color)}
+    <div class={["files history-file-list", { "standalone-files": !view, "expanded-capsule": !view, active: !view }]} {@attach fromAction(registerHistoryFiles, () => viewport)} bind:this={filesBox}
+      data-comparison-files={view ? undefined : ""} aria-label="Changed files" style:--cap-lane={view ? undefined : lane(color)}
       style:--file-deletion-width={fileDeletionWidth(files, totals?.del)}
-      data-steps use:tabStepper={{ step: stepFile, canStep: canStepFiles, available: scope.fileSteppers }} onkeydown={(event) => moveHistoryFileFocus(event, viewport)}>
+      data-steps {@attach fromAction(tabStepper, () => ({ step: stepFile, canStep: canStepFiles, available: scope.fileSteppers }))} onkeydown={(event) => moveHistoryFileFocus(event, viewport)}>
       {#if view && detail && !detail.shallowEnd}
         <FileList variant="history" total={detail.files.length} source={files} noMatches={!shownFiles.length}
           partial={detail.counted ? undefined : "Binary counts may be incomplete."} {filter} onFilter={filterFiles}
@@ -753,7 +753,7 @@
       {/if}
 
       {#snippet contents()}
-        <div class="list" use:standalone.attach={!view} style:--selection-fill={tint(color, "head")}
+        <div class="list" {@attach fromAction(standalone.attach, () => !view)} style:--selection-fill={tint(color, "head")}
           style:--selection-border={`color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`}>
           {#if !detail && error && view}<p class="error" role="alert">{error}</p>{/if}
           {#if !detail && !error}<p class="empty" role="status">Loading changed files…</p>{/if}
@@ -770,8 +770,8 @@
                   </span>
                 {/if}
               {/snippet}
-              {@const fileKey = historyFileKey(id, file.path)}
-              {@const open = showDetails && tab === file.path}
+              {const fileKey = $derived(historyFileKey(id, file.path))}
+              {const open = $derived(showDetails && tab === file.path)}
               <FileListRow {fileKey} selected={open} target={file} change={file} counts={detail?.counted || known.has(file.path)}
                 metadata={match} onclick={(e) => rowClick(e, file.path)} onkeydown={(event) => onFileKey(event, file.path)}
                 oncontextmenu={(e) => openFileMenu(e, file)} />

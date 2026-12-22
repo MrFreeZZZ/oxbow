@@ -333,6 +333,8 @@ pub enum FailureKind {
     Cancelled,
     /// The secrets check found what looks like a password or key in the staged lines.
     Secrets,
+    SecretExpired,
+    SecretScan,
     /// A check before commit failed.
     Check,
     /// Git could not resolve the identity for a commit.
@@ -378,6 +380,11 @@ pub struct Failure {
     /// For a commit the secrets check stopped: the lines it found.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secrets: Option<Box<Vec<crate::secrets::SecretFinding>>>,
+    pub secrets_truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_approval: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_fix_expect: Option<Box<crate::fix::FixExpect>>,
     /// For a commit a check before commit stopped: its command, as typed in Settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check: Option<Box<String>>,
@@ -440,7 +447,7 @@ impl Repo {
             // The end of what the check printed; git did not run.
             Error::Check(failed) => failed.output.clone(),
             // Nothing ran: the sheet says so in its own words, under git's.
-            Error::NoUndo(reason) => reason.clone(),
+            Error::NoUndo(reason, _) => reason.clone(),
             other => other.to_string(),
         };
         let mut failure = Failure {
@@ -451,9 +458,21 @@ impl Repo {
             hook: hook.filter(|_| kind == FailureKind::Hook).map(Box::new),
             ssh: None,
             secrets: match error {
-                Error::Secrets(found) => Some(Box::new(found.clone())),
+                Error::Secrets(found) => Some(Box::new(found.findings.clone())),
                 _ => None,
             },
+            secret_approval: match error {
+                Error::Secrets(report) => report.approval.clone(),
+                Error::NoUndo(_, Some(id)) => Some(id.0.clone()),
+                _ => None,
+            },
+            retry_fix_expect: match error {
+                Error::Secrets(report) => report.retry_fix_expect.clone(),
+                Error::SecretScan { retry_fix_expect, .. } => retry_fix_expect.clone(),
+                Error::Check(failed) => failed.retry_fix_expect.clone(),
+                _ => None,
+            },
+            secrets_truncated: matches!(error,Error::Secrets(report) if report.truncated),
             check: match error {
                 Error::Check(failed) => Some(Box::new(failed.command.clone())),
                 _ => None,
@@ -1074,11 +1093,13 @@ pub fn classify_failure(error: &Error, pushing_with_hook: bool) -> FailureKind {
         Error::Command { output, .. } => output,
         Error::Cancelled => return FailureKind::Cancelled,
         Error::Secrets(_) => return FailureKind::Secrets,
+        Error::SecretExpired => return FailureKind::SecretExpired,
+        Error::SecretScan { .. } => return FailureKind::SecretScan,
         Error::Check(_) => return FailureKind::Check,
         Error::CommitIdentity => return FailureKind::CommitIdentity,
         Error::Changed(_) => return FailureKind::Changed,
         Error::StashKept | Error::StashKeptByIndexLock(_) => return FailureKind::StashKept,
-        Error::NoUndo(_) => return FailureKind::NoUndo,
+        Error::NoUndo(..) => return FailureKind::NoUndo,
         Error::PartlyDone { .. } => return FailureKind::PartlyDone,
         _ => return FailureKind::Other,
     };

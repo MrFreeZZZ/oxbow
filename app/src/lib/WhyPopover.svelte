@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { popoverEscape } from "./popoverEscape";
   // Under a grey toolbar button that was clicked: why it can't run now, and the way out.
@@ -30,7 +31,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="catcher" onclick={onClose}></div>
-<div class="pop" role="dialog" use:popoverEscape={onClose} aria-label={title} bind:this={box}>
+<div class="pop" role="dialog" {@attach fromAction(popoverEscape, () => onClose)} aria-label={title} bind:this={box}>
   <span class="title">
     <LucideIcon name="info" size={16} color="var(--text2)" />
     {title}
@@ -44,7 +45,7 @@
   {#if fixes.length}
     <span class="buttons">
       {#each fixes as fix, i (i)}
-        <button class="button small" class:primary={i === fixes.length - 1} onclick={() => onFix(i)}>{fix.label}</button>
+        <button class={["button small", { primary: i === fixes.length - 1 }]} onclick={() => onFix(i)}>{fix.label}</button>
       {/each}
     </span>
   {/if}

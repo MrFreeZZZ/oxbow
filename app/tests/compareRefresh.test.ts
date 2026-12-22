@@ -4,7 +4,7 @@ import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import { workingSnapshotChanged } from "../src/lib/compareView.ts";
 
 // Run the actual refresh effects and both prepare methods. Only the IPC, tab,

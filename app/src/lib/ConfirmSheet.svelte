@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import CheckboxMark from "./CheckboxMark.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
@@ -117,6 +118,9 @@
   const recovery = $derived(failed ? confirm.recovery : null);
   const consoleTarget = $derived(failed ? confirm.failure?.console : undefined);
   const recoveryAction = $derived(recovery?.button ?? recovery?.act);
+  // A bypass can be the alternative, the only recovery, or the final confirmation.
+  const primaryException = $derived(failed ? recovery?.button?.exception : request?.exception);
+  const exception = $derived(primaryException || recovery?.alt?.exception);
   // What the sheet says: the request, or after a failure the way out of it.
   const shown = $derived.by(() => {
     if (!request) return null;
@@ -301,7 +305,8 @@
       ))
     ) {
       event.preventDefault();
-      confirm.go();
+      if (request?.focusCancel) confirm.cancel();
+      else confirm.go();
     }
   }
 
@@ -318,23 +323,30 @@
   $effect(() => {
     // A closed sheet forgets, so the same sheet opened again gets the focus again.
     if (!request) focusedFor = null;
-    const key = request && (confirm.phase === "ask" || recoveryAction || consoleTarget)
-      ? `${confirm.phase}:${request.title}:${consoleTarget?.id ?? ""}`
+    const key = request && (confirm.phase === "ask" || recoveryAction || consoleTarget || recovery?.secrets?.length)
+      ? `${confirm.phase}:${request.title}:${consoleTarget?.id ?? ""}:${recovery?.secrets?.length ? "secrets" : ""}`
       : null;
-    if (!scope.isActive()) { focusedFor = null; return; }
-    if (!key || key === focusedFor) return;
+    if (!scope.isActive() || !key) { focusedFor = null; return; }
+    if (key === focusedFor) return;
+    // A background WebView may defer animation frames. Focus the safe button
+    // as soon as it is mounted, before Return can reach the form underneath.
+    if (exception || request?.focusCancel || recovery?.secrets?.length || recovery?.button?.checkOnly) {
+      if (!cancelButton) return;
+      focusedFor = key;
+      cancelButton.focus({ preventScroll: true });
+      return;
+    }
     // A disabled primary button can't take focus. Wait for the plan if there's no text field.
     if (confirm.planning && !request?.fields?.some((field) => field.text)) return;
     focusedFor = key;
     requestAnimationFrame(() => {
-      if (!scope.isActive()) return;
+      if (!scope.isActive() || key !== focusedFor) return;
       // The first text box, when a sheet has several.
       const textBox = fieldsBox?.querySelector<HTMLInputElement | HTMLTextAreaElement>(".text");
       if (confirm.phase === "ask" && textBox) {
         textBox.focus();
         textBox.select();
-      } else if (request?.focusCancel && cancelButton) cancelButton.focus();
-      else (goButton ?? consoleButton)?.focus();
+      } else (goButton ?? consoleButton)?.focus();
     });
   });
 
@@ -361,9 +373,9 @@
 
 {#if request && shown}
   <!-- Run without asking: out of sight unless it takes a while, so a quick stage never flashes. -->
-  <div class="dim" class:quiet={confirm.quiet && running}>
-    <div class="sheet" use:modal role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-busy={running}>
-      <div class="top" class:editor={!!request.filterPreview}>
+  <div class={["dim", { quiet: confirm.quiet && running }]}>
+    <div class="sheet" {@attach fromAction(modal)} role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-busy={running}>
+      <div class={["top", { editor: !!request.filterPreview }]}>
         <span
           class="tile"
           style:background={shown.tone === "err" ? "var(--danger-soft)" : shown.tone === "warn" ? "var(--orange-soft)" : tint(color, "label")}
@@ -377,7 +389,7 @@
             <span class="body">
               {#each shown.body as part, i (i)}
                 {#if typeof part === "string"}{part}{:else if "branch" in part}<span class="chip" style:background={tint(part.color, "label")} style:color={plate(part.color)}>{part.branch}</span
-                  >{:else if "code" in part}<span class="chip mono" class:lock-path={!!confirm.failure?.indexLock}>{part.code}</span>{:else}<span class="quote">“{part.quote}”</span>{/if}
+                  >{:else if "code" in part}<span class={["chip mono", { "lock-path": !!confirm.failure?.indexLock }]}>{part.code}</span>{:else}<span class="quote">“{part.quote}”</span>{/if}
               {/each}
             </span>
           {/if}
@@ -385,7 +397,9 @@
       </div>
 
       {#if recovery?.secrets?.length}
-        <div class="secrets" aria-label="Possible secrets">
+        <!-- Keyboard users need to scroll the entire report without moving to an action. -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="secrets" tabindex="0" role="region" aria-label="Possible secrets">
           {#each recovery.secrets as found, i (i)}
             <div class="secret">
               <div class="secret-head">
@@ -400,7 +414,7 @@
       {/if}
 
       {#if request.fields?.length && confirm.phase === "ask"}
-        <div class="fields" class:editor={!!request.filterPreview} bind:this={fieldsBox}>
+        <div class={["fields", { editor: !!request.filterPreview }]} bind:this={fieldsBox}>
           {#each request.fields as field, i (i)}
             <div class="field">
               <span class="label">
@@ -409,8 +423,8 @@
               </span>
               <div class="inputs">
                 {#if field.color}
-                  {@const color = field.color}
-                  {@const inputId = `${titleId}-color-${i}`}
+                  {const color = $derived(field.color)}
+                  {const inputId = $derived(`${titleId}-color-${i}`)}
                   <div class="color-field">
                     <output for={inputId}>{color.value.toUpperCase()}</output>
                     <input
@@ -422,7 +436,7 @@
                     />
                   </div>
                 {:else if field.text && field.text.codePath !== undefined}
-                  {@const text = field.text}
+                  {const text = $derived(field.text)}
                   {#snippet scriptFallback(loading: boolean)}
                     <textarea
                       class="text multiline script-fallback"
@@ -446,7 +460,7 @@
                     {@render scriptFallback(false)}
                   {/await}
                 {:else if field.text?.multiline}
-                  {@const text = field.text}
+                  {const text = $derived(field.text)}
                   <textarea
                     class="text multiline"
                     value={text.value}
@@ -457,10 +471,10 @@
                     oninput={(e) => confirm.edit(text.edit(e.currentTarget.value))}
                   ></textarea>
                 {:else if field.text?.prefixes?.length || field.text?.branchRefs}
-                  {@const text = field.text}
+                  {const text = $derived(field.text)}
                   <PrefixField value={text.value} list={text.prefixes} branchRefs={text.branchRefs} placeholder={text.placeholder} label={field.label} focus={text.focus} onedit={(value) => confirm.edit(text.edit(value))} />
                 {:else if field.text}
-                  {@const text = field.text}
+                  {const text = $derived(field.text)}
                   <input
                     class="text"
                     value={text.value}
@@ -468,7 +482,7 @@
                     aria-label={field.label}
                     spellcheck="false"
                     autocomplete="off"
-                    use:focusIf={text.focus}
+                    {@attach fromAction(focusIf, () => text.focus)}
                     oninput={(e) => confirm.edit(text.edit(e.currentTarget.value))}
                   />
                 {/if}
@@ -476,9 +490,7 @@
                   <span class="chips">
                     {#each field.chips as chip (chip.label)}
                       <button
-                        class="chip-button"
-                        class:on={chip.on}
-                        class:mono={chip.mono}
+                        class={["chip-button", { on: chip.on, mono: chip.mono }]}
                         aria-pressed={chip.on}
                         disabled={!!chip.off}
                         data-tooltip={chip.off}
@@ -488,7 +500,7 @@
                   </span>
                 {/if}
                 {#if field.error}<span class="field-note error">{field.error}</span>{:else if field.note}<span class="field-note">{field.note}</span
-                  >{:else if field.text?.prefixes?.length && prefixOf(field.text.value, field.text.prefixes)}{@const p = prefixOf(field.text.value, field.text.prefixes)}<span
+                  >{:else if field.text?.prefixes?.length && prefixOf(field.text.value, field.text.prefixes)}{const p = $derived(prefixOf(field.text.value, field.text.prefixes))}<span
                     class="field-note"><span class="mono">{p?.prefix}</span> · {p?.words}</span
                   >{/if}
               </div>
@@ -498,7 +510,7 @@
       {/if}
 
       {#if request.filterPreview && confirm.phase === "ask"}
-        {@const test = request.filterPreview}
+        {const test = $derived(request.filterPreview)}
         <section class="test" aria-label="Filter preview">
           <div class="test-side">
             <div class="sample-head">
@@ -514,7 +526,7 @@
           <div class="direction"><LucideIcon name="arrow-right" size={16} color="var(--green)"/></div>
           <div class="test-side">
             <label for={titleId+'-result'}><LucideIcon name="diff" size={14} color="var(--accent)"/>Result {#if test.status}<small>{test.status}</small>{/if}</label>
-            <output class="mono" class:initial={test.initial} id={titleId+'-result'} for={titleId+'-sample'}>{test.result}</output>
+            <output class={["mono", { initial: test.initial }]} id={titleId+'-result'} for={titleId+'-sample'}>{test.result}</output>
           </div>
         </section>
       {/if}
@@ -547,8 +559,8 @@
               <div class="part-group">{item.group}</div>
             {/if}
             <div class="part">
-              <span class="part-words"><span class="part-name" class:mono={!item.words} data-tooltip={item.name}>{item.name}</span></span>
-              <span class="part-state" class:code={item.code} class:wrap={item.wrap}>{item.meta}</span>
+              <span class="part-words"><span class={["part-name", { mono: !item.words }]} data-tooltip={item.name}>{item.name}</span></span>
+              <span class={["part-state", { code: item.code, wrap: item.wrap }]}>{item.meta}</span>
             </div>
           {/each}
         </div>
@@ -653,7 +665,7 @@
       {/if}
 
       {#if note && confirm.phase === "ask"}
-        <div class="back" class:tip={!!request.filterPreview}>
+        <div class={["back", { tip: !!request.filterPreview }]}>
           {#if /\bUndo\b|\bback\b/.test(note)}
             <LucideIcon name={icons.undo} size={14} />
           {:else}
@@ -680,9 +692,9 @@
         <div class="lines mono selectable" bind:this={linesBox} aria-live="polite">
           {#if confirm.phase === "ask"}
             {#each confirm.commands as command, i (i)}
-              {@const paths = stdinPaths(command)}
+              {const paths = $derived(stdinPaths(command))}
               {#if stepPlaces.starts.has(i) && stepLines.length}
-                {@const n = stepPlaces.starts.get(i)!}
+                {const n = $derived(stepPlaces.starts.get(i)!)}
                 <div class="comment step-head">{`# ${n + 1} · ${stepLines[n]?.head ?? ""}`}</div>
               {/if}
               {#if command.before}{@render prompt(command.before)}{/if}
@@ -722,13 +734,23 @@
 
       {#if running}
         <div class="run">
-          <span class="track"><span class="fill" class:busy={confirm.progress === null} style:width="{confirm.progress ?? 30}%"></span></span>
+          <span class="track"><span class={["fill", { busy: confirm.progress === null }]} style:width="{confirm.progress ?? 30}%"></span></span>
           <button class="button" onclick={() => confirm.stop()} data-tooltip={withKeys("Stop", "Escape")}>Stop</button>
         </div>
       {:else}
-        <div class="foot">
+        {#snippet actionButton()}
+          {#if !failed}
+            <button class={["button primary", { danger: request.danger, exception: primaryException }]} bind:this={goButton} disabled={!confirm.canGo} data-tooltip={request.invalid ?? (request.focusCancel ? request.button : withKeys(request.button, multiline ? "Mod+Enter" : "Enter"))} onclick={() => confirm.go()}>{request.button}</button>
+          {:else if recovery?.button}
+            <button class={["button primary", { danger: recovery.button.danger, exception: primaryException }]} bind:this={goButton} disabled={confirm.recovering || !!recovery.button.blocked} data-tooltip={recovery.button.blocked} onclick={() => confirm.recover()}>{recovery.button.label}</button>
+          {:else if recovery?.act}
+            <button class="button primary" bind:this={goButton} disabled={confirm.recovering} onclick={() => confirm.act()}>{recovery.act.label}</button>
+          {/if}
+        {/snippet}
+        <div class={["foot", { "exception-actions": !!recovery?.secrets?.length || exception }]}>
+          {#if primaryException}{@render actionButton()}{/if}
           {#if !failed && request.back}
-            {@const back = request.back}
+            {const back = $derived(request.back)}
             <button
               class="alt back-button"
               onclick={() => {
@@ -738,9 +760,9 @@
             >
           {/if}
           {#if recovery?.alt}
-            <button class="alt" class:danger={recovery.alt.danger} onclick={() => confirm.alternative()}>{recovery.alt.label}</button>
+            <button class={[recovery.alt.exception ? "button primary exception" : "alt", { danger: recovery.alt.danger }]} disabled={confirm.recovering} onclick={() => confirm.alternative()}>{confirm.alternativeLabel}</button>
           {:else if !failed && request.alt}
-            {@const alt = request.alt}
+            {const alt = $derived(request.alt)}
             <button class="alt" onclick={() => confirm.change(alt.request())}>{alt.label}</button>
           {/if}
           {#if !failed && blocked && !request.filterPreview}
@@ -749,19 +771,14 @@
             <span class="note">{failed ? (recovery?.note ?? "Nothing else was run.") : ""}</span>
           {/if}
           {#if failed}
-            <button class="button" onclick={() => confirm.cancel()} data-tooltip={withKeys(recovery?.close ?? "Close", "Escape")}>{recovery?.close ?? "Close"}</button>
+            <button class="button" bind:this={cancelButton} onclick={() => confirm.cancel()} data-tooltip={withKeys(recovery?.close ?? "Close", "Escape")}>{recovery?.close ?? "Close"}</button>
             {#if consoleTarget}
-              <button class="button" class:primary={!recoveryAction} bind:this={consoleButton} onclick={() => confirm.openConsole()}>Open in Console</button>
-            {/if}
-            {#if recovery?.button}
-              <button class="button primary" class:danger={recovery.button.danger} bind:this={goButton} onclick={() => confirm.recover()}>{recovery.button.label}</button>
-            {:else if recovery?.act}
-              <button class="button primary" bind:this={goButton} onclick={() => confirm.act()}>{recovery.act.label}</button>
+              <button class={["button", { primary: !recoveryAction }]} bind:this={consoleButton} onclick={() => confirm.openConsole()}>Open in Console</button>
             {/if}
           {:else}
             <button class="button" bind:this={cancelButton} onclick={() => confirm.cancel()} data-tooltip={withKeys("Cancel", "Escape")}>Cancel</button>
-            <button class="button primary" class:danger={request.danger} bind:this={goButton} disabled={!confirm.canGo} data-tooltip={request.invalid ?? withKeys(request.button, multiline ? "Mod+Enter" : "Enter")} onclick={() => confirm.go()}>{request.button}</button>
           {/if}
+          {#if !primaryException}{@render actionButton()}{/if}
         </div>
       {/if}
     </div>
@@ -769,7 +786,7 @@
 {/if}
 
 {#if confirm.toast}
-  {@const toast = confirm.toast}
+  {const toast = $derived(confirm.toast)}
   {#key toast.id}
     <div
       bind:this={toastEl}
@@ -786,6 +803,9 @@
         <LucideIcon name={toastIcons[toast.tone]} size={16} />
       </span>
       <span class="words">{toast.text}</span>
+      {#if toast.action}
+        <button class="undo" onclick={() => { const action = toast.action; confirm.dismiss(); action?.run(); }}>{toast.action.label}</button>
+      {/if}
       {#if confirm.toastUndo}<button class="undo" onclick={() => confirm.undo()}>Undo</button>{/if}
       <button class="close" data-tooltip="Close" aria-label="Close" onclick={() => confirm.dismiss()}>
         <LucideIcon name="x" size={11} />
@@ -1318,7 +1338,33 @@
     margin-left: 58px;
     border-radius: var(--radius-l);
     background: var(--field);
-    overflow: hidden;
+    overflow-y: auto;
+    max-height: clamp(128px, 38dvh, 350px);
+    min-height: 84px;
+  }
+  .exception-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .exception-actions .note:empty {
+    display: none;
+  }
+  .exception-actions .note {
+    flex-basis: 100%;
+    order: -1;
+  }
+  .exception-actions .exception,
+  .exception-actions .alt {
+    margin-right: auto;
+  }
+  @media (max-width: 560px) {
+    .sheet:has(.secrets) {
+      padding: 16px;
+    }
+    .sheet:has(.secrets) .term,
+    .sheet .secrets {
+      margin-left: 0;
+    }
   }
   .secret {
     display: flex;
@@ -1331,15 +1377,16 @@
   }
   .secret-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
     min-width: 0;
   }
   .where-line {
     font-size: var(--text-small);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    min-width: 100px;
+    flex: 1;
+    overflow-wrap: anywhere;
   }
   .line-no {
     color: var(--text2);

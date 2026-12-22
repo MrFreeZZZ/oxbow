@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import CheckboxMark from "./CheckboxMark.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   // New Repository: git init in a new or existing folder, starter files, and the first commit,
   // with the exact commands. A folder that is a repository already is opened instead.
 
+  import { reportSize } from "./secretRecovery.ts";
   import { useRepoScope } from "./repoScope";
   import { modal } from "./modal";
   import { open as chooseFolder } from "@tauri-apps/plugin-dialog";
@@ -179,12 +181,24 @@
     try {
       const created = await api.createRepo(asked);
       path = created.path;
-      const secret = created.secrets[0];
-      if (secret) {
-        // The files are staged without a commit: Changes shows them, and the commit asks there.
+      if (created.secrets.length || created.secretScanError) {
         made = path;
-        const more = created.secrets.length > 1 ? ` and ${created.secrets.length - 1} more` : "";
-        failure = `The repository is made, but the secrets check held back the first commit: ${secret.kind} in ${secret.path}, line ${secret.line}${more}. The files are staged; check them in Changes, then commit.`;
+        const title = "First commit stopped";
+        const detail = created.secretScanError ?? reportSize(created);
+        const body = ["The repository was created locally. The files are staged. Nothing was published. ", detail];
+        if (scope.confirm.request) {
+          failure = body.join("");
+          return;
+        }
+        onClose();
+        await scope.confirm.show({
+          title, icon: "key", body, button: "Open Changes",
+          recover: () => ({
+            title, body, icon: "key", tone: "warn", secrets: created.secrets.length ? created.secrets : undefined,
+            close: "Close", note: "Review the files in Changes.",
+            act: { label: "Open Changes", run: async () => onDone(created.path) },
+          }),
+        }, { kind: "secrets", incoming: [], remoteTip: null, hook: null, output: "" });
         return;
       }
       if (toGitHub) {
@@ -259,7 +273,7 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="dim">
-  <div class="sheet" use:modal role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={running}>
+  <div class="sheet" {@attach fromAction(modal)} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={running}>
     <div class="head">
       <span class="title" id={titleId}>New Repository</span>
       <span class="sub">Starts version control in a new folder, or in a folder you already have.</span>
@@ -289,7 +303,7 @@
         <div class="row">
           <div class="segmented" role="radiogroup" aria-label="First branch">
             {#each branches as b (b)}
-              <button role="radio" aria-checked={branch === b} class:on={branch === b} onclick={() => (branch = b)}>{b}</button>
+              <button role="radio" aria-checked={branch === b} class={{ on: branch === b }} onclick={() => (branch = b)}>{b}</button>
             {/each}
           </div>
           {#if info?.defaultBranch}<span class="hint">From Settings → Git → Branches</span>{/if}
@@ -339,16 +353,16 @@
                 Publish to GitHub
               </button>
               {#if owners.orgs.length}
-                <label class="popup" class:off={!publishing}>
+                <label class={["popup", { off: !publishing }]}>
                   <span class="grey">Owner</span>
                   <select bind:value={owner} aria-label="Owner" disabled={!publishing}>
                     {#each [owners.login, ...owners.orgs] as o (o)}<option value={o}>{o}</option>{/each}
                   </select>
                 </label>
               {/if}
-              <div class="segmented" class:off={!publishing} role="radiogroup" aria-label="Visibility">
-                <button role="radio" aria-checked={isPrivate} class:on={isPrivate} disabled={!publishing} onclick={() => (isPrivate = true)}>Private</button>
-                <button role="radio" aria-checked={!isPrivate} class:on={!isPrivate} disabled={!publishing} onclick={() => (isPrivate = false)}>Public</button>
+              <div class={["segmented", { off: !publishing }]} role="radiogroup" aria-label="Visibility">
+                <button role="radio" aria-checked={isPrivate} class={{ on: isPrivate }} disabled={!publishing} onclick={() => (isPrivate = true)}>Private</button>
+                <button role="radio" aria-checked={!isPrivate} class={{ on: !isPrivate }} disabled={!publishing} onclick={() => (isPrivate = false)}>Public</button>
               </div>
             </div>
             {#if publishing && toPublish && toPublish.name !== name.trim()}
@@ -367,7 +381,7 @@
                 <CheckboxMark on={labPublishing} />
                 Publish to GitLab
               </button>
-              <label class="popup" class:off={!labPublishing}>
+              <label class={["popup", { off: !labPublishing }]}>
                 <span class="grey">Namespace</span>
                 <select bind:value={space} aria-label="Namespace" disabled={!labPublishing}>
                   {#each places as p (p.account.host)}
@@ -375,9 +389,9 @@
                   {/each}
                 </select>
               </label>
-              <div class="segmented" class:off={!labPublishing} role="radiogroup" aria-label="GitLab visibility">
+              <div class={["segmented", { off: !labPublishing }]} role="radiogroup" aria-label="GitLab visibility">
                 {#each [["private", "Private"], ["internal", "Internal"], ["public", "Public"]] as [id, label] (id)}
-                  <button role="radio" aria-checked={visibility === id} class:on={visibility === id} disabled={!labPublishing} onclick={() => (visibility = id as GitLabVisibility)}>{label}</button>
+                  <button role="radio" aria-checked={visibility === id} class={{ on: visibility === id }} disabled={!labPublishing} onclick={() => (visibility = id as GitLabVisibility)}>{label}</button>
                 {/each}
               </div>
             </div>

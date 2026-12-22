@@ -9,7 +9,7 @@
     <strong>{settings ? "Settings" : repository.name}</strong>
     <span><Icon name={settings ? "settings" : "git-branch"} size={14} />{settings ? title : branch}</span>
   </aside>
-  <main class:settings>
+  <main class={{ settings }}>
     <h1>{title}</h1>
     {#if state === "ready"}
       {@render children()}

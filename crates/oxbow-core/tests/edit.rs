@@ -51,7 +51,11 @@ fn a_cherry_pick_that_conflicts_is_resolved_and_continued() {
         stages: repo.conflict_file("a.txt").unwrap().stages,
     })
     .unwrap();
-    repo.perform(&Action::Continue { message: None }).unwrap();
+    repo.perform(&Action::Continue {
+        secret_approval: None,
+        message: None,
+    })
+    .unwrap();
     assert!(repo.operation().unwrap().is_none());
     assert_eq!(read(&fx, "a.txt"), "one\nTWO on feature\nthree\n");
     // git's "# Conflicts:" notes stay out of the message.

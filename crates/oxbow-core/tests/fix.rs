@@ -251,7 +251,7 @@ fn a_forgotten_file_goes_into_the_last_commit_with_its_message() {
         &repo,
         Fix::AddToLast {
             paths: vec!["forgotten.txt".into()],
-            allow_secrets: false,
+            secret_approval: None,
             skip_checks: false,
         },
     );
@@ -432,23 +432,24 @@ fn a_forgotten_file_with_a_secret_stops_until_allowed() {
     // A fake key, split so that secret scanners don't take this file for a leak.
     fx.write("deploy.env", concat!("AWS_ACCESS_KEY_ID=AKIA", "Q7XKZ3M4P2LJ6WVB\n"));
     let repo = Repo::open(fx.path()).unwrap();
-    let add = |allow_secrets| {
+    let add = |secret_approval| {
         fix(
             &repo,
             Fix::AddToLast {
                 paths: vec!["deploy.env".into()],
-                allow_secrets,
+                secret_approval,
                 skip_checks: false,
             },
         )
     };
-    let err = repo.perform(&add(false)).unwrap_err();
+    let err = repo.perform(&add(None)).unwrap_err();
     assert!(matches!(err, Error::Secrets(_)), "{err:?}");
     assert_eq!(fx.git(&["rev-list", "--count", "HEAD"]), "2");
     assert_eq!(fx.git(&["show", "--format=", "--name-only", "HEAD"]), "a.txt");
 
     // Staged by the stopped run, the same files changed: Add Anyway still runs.
-    repo.perform(&add(true)).unwrap();
+    repo.perform(&add(repo.explain_failure(&add(None), &err).secret_approval))
+        .unwrap();
     assert_eq!(
         fx.git(&["show", "--format=", "--name-only", "HEAD"]),
         "a.txt\ndeploy.env"
@@ -471,7 +472,7 @@ fn files_left_unpicked_stay_out_of_the_last_commit_even_when_staged() {
         &repo,
         Fix::AddToLast {
             paths: vec!["forgotten.txt".into()],
-            allow_secrets: false,
+            secret_approval: None,
             skip_checks: false,
         },
     );
@@ -485,6 +486,33 @@ fn files_left_unpicked_stay_out_of_the_last_commit_even_when_staged() {
     // Its staged edit is still staged, the other one still not.
     assert_eq!(fx.git(&["status", "--porcelain"]), "MM b.txt");
     assert_eq!(fx.git(&["show", ":b.txt"]), "ONE\ntwo");
+}
+
+#[test]
+fn a_changed_rename_source_stops_add_to_last_before_staging() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "first\n", "First");
+    let head = fx.commit("b", "second\n", "Second");
+    fx.git(&["mv", "a", "x"]);
+    fx.git(&["mv", "b", "y"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let action = fix(
+        &repo,
+        Fix::AddToLast {
+            paths: vec!["x".into()],
+            secret_approval: None,
+            skip_checks: false,
+        },
+    );
+    assert!(displays(&repo, &action).last().unwrap().ends_with("--only -- x a"));
+    fx.write("x", "second\n");
+    fx.write("y", "first\n");
+    fx.git(&["add", "x", "y"]);
+    let index = fx.git(&["write-tree"]);
+    let result = repo.perform_with(&action, &mut |_| panic!("the stale fix ran"), &Default::default());
+    assert!(matches!(result, Err(Error::Changed(_))));
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(fx.git(&["write-tree"]), index);
 }
 
 #[test]
@@ -503,7 +531,7 @@ fn a_staged_file_can_be_added_to_the_last_commit() {
         &repo,
         Fix::AddToLast {
             paths: vec!["b.txt".into(), "forgotten.txt".into()],
-            allow_secrets: false,
+            secret_approval: None,
             skip_checks: false,
         },
     );
@@ -603,7 +631,10 @@ fn continue_after_a_conflict_finishes_the_move() {
     assert_eq!(fx.git(&["branch", "--show-current"]), "feature");
 
     // Continue shows the steps left after its own.
-    let cont = Action::Continue { message: None };
+    let cont = Action::Continue {
+        secret_approval: None,
+        message: None,
+    };
     let shown = displays(&repo, &cont);
     assert_eq!(shown[0], "git cherry-pick --continue");
     assert_eq!(shown[1], format!("git branch -f main {}", base));

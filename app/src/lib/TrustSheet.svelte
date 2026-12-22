@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   // «Do you really want to let it run these programs?»: a repository Oxbow didn't clone or
   // create has settings that make git run programs. Opening, it can open Restricted; once open
@@ -46,7 +47,7 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="dim">
-  <div class="sheet" use:modal role="dialog" aria-modal="true" aria-labelledby={titleId} bind:this={box}>
+  <div class="sheet" {@attach fromAction(modal)} role="dialog" aria-modal="true" aria-labelledby={titleId} bind:this={box}>
     <div class="top">
       <span class="tile"><LucideIcon name="shield-alert" size={22} /></span>
       <div class="words">

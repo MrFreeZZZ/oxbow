@@ -23,6 +23,7 @@ interface Ask {
   settings: string;
   round: number;
   target: Shown;
+  keepPicked?: boolean;
 }
 
 function sameAsk(a: Ask, b: Ask) {
@@ -77,6 +78,9 @@ export class ChangesReads {
   #countWanted = 0;
   #count: { load: number; running: boolean } | null = null;
   #asked: Ask | null = null;
+  #secretRulesRevision = 0;
+  #beforeRules: Ask | null = null;
+  #stoppingDiff: Promise<void> | null = null;
   #loadingMore = false;
   #listed: (next: WorkingTree) => void;
   #diffsIn: () => void;
@@ -210,14 +214,41 @@ export class ChangesReads {
     this.tree = { ...tree, staged: apply("staged"), unstaged: apply("unstaged"), counted: true };
   }
 
+  /** Drop old highlights even in hidden tabs. All sections share one Stop. */
+  invalidateRules(revision: number, panels: ChangesReads[] = [this]) {
+    const lanes: string[] = [];
+    const stopping: ChangesReads[] = [];
+    for (const panel of panels) {
+      if (panel.#secretRulesRevision === revision) continue;
+      panel.#secretRulesRevision = revision;
+      const previous = panel.#asked;
+      if (previous) panel.#beforeRules = previous;
+      panel.#start(null);
+      panel.diffs = [];
+      panel.diffsOf = null;
+      if (previous && !panel.#stoppingDiff) {
+        lanes.push(panel.sectionOf?.lane ?? LANES[previous.side]);
+        stopping.push(panel);
+      }
+    }
+    if (!lanes.length) return;
+    const stop = this.api.stopReads(lanes).catch(() => {}).finally(() => {
+      for (const panel of stopping) panel.#stoppingDiff = null;
+    });
+    for (const panel of stopping) panel.#stoppingDiff = stop;
+  }
+
   /** Read the diffs of `target` for the diff column; `matches` filters every file of a side. Runs
    *  in an effect: it reads again when what it reads changes. */
-  show(target: Shown | null, wholeFile: boolean, settings: string, grouped: Grouped, matches?: (file: FileChange) => boolean) {
+  show(target: Shown | null, wholeFile: boolean, settings: string, grouped: Grouped, matches?: (file: FileChange) => boolean, secretRulesRevision = 0) {
+    this.invalidateRules(secretRulesRevision);
     const source = this.sectionOf?.source ?? this;
     const round = source.loads;
     const early = source.#pendingFiles;
     // The main file view shows the whole diff. Sections need the current changelist grouping.
     if (early && target && (this.sectionOf || target.kind !== "file")) return;
+    const previous = this.#beforeRules;
+    this.#beforeRules = null;
     const t = early?.tree ?? source.tree;
     const g = grouped;
     if (!t || !target) {
@@ -241,6 +272,7 @@ export class ChangesReads {
       .filter((f) => (target.kind === "file" ? f.path === target.path : chosen ? chosen.has(f.path) : !matches || matches(f)))
       .map((f) => f.path);
     const ask: Ask = { side: target.side, paths, whole: wholeFile, reading: early ? early.reading : source.reading, settings, round, target };
+    if (previous && sameAsk(previous, ask)) ask.keepPicked = true;
     if (this.#asked && sameAsk(this.#asked, ask)) {
       if (!sameShown(this.#asked.target, target)) {
         this.#asked.target = target;
@@ -272,6 +304,14 @@ export class ChangesReads {
       this.diffsOf = null;
     }
     if (!ask) return;
+    if (this.#stoppingDiff) {
+      void this.#stoppingDiff.then(() => {
+        if (this.#asked === ask) this.#firstPage(ask);
+      });
+    } else this.#firstPage(ask);
+  }
+
+  #firstPage(ask: Ask) {
     const first = ask.paths.length ? this.api.workingDiffPage(ask.paths, ask.side, ask.whole, ask.reading, 0, PAGE_LINES, this.sectionOf?.lane ?? LANES[ask.side]) : Promise.resolve({ diffs: [], next: null, files: 0 });
     first.then(
       (page) => {
@@ -280,7 +320,7 @@ export class ChangesReads {
         this.diffsOf = ask.target;
         this.more = page.next;
         this.pending = page.files - page.diffs.length;
-        this.#diffsIn();
+        if (!ask.keepPicked) this.#diffsIn();
         this.#diffResult = { round: ask.round, ready: true };
       },
       (err) => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import type { CommitFileContext } from "../src/lib/changesMenu.ts";
 import { commitFileActions, commitFileRequest } from "../src/lib/commitFiles.ts";
 import { shortId, splitPath } from "../src/lib/format.ts";
@@ -41,7 +41,7 @@ const globals = {
   workingFileMenuItem: () => ({ kind: "item", label: "Open Working Copy", icon: "", run() {} }),
   NEWEST_SAVED: "local",
 };
-const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022 });
 const commitFileMenu = Function(...Object.keys(globals), `${js}; return commitFileMenu;`)(...Object.values(globals)) as (
   scope: Pick<typeof globals, "api" | "confirm" | "nav">,
   repo: string,

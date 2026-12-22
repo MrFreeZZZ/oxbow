@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick, untrack, type Snippet } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { stopped } from "./api";
@@ -80,7 +81,7 @@
     ? excluded ? "No other changes to show. Conflicted files are excluded from Staged Only." : "There are no changes to show."
     : comparison.mode === "split" && !comparison.aheadCount
     ? targetLabel + " is already included in " + baseLabel + "." : "The commits leave no net changes.");
-  const { view, attach } = fileListViewport(HISTORY_FILE_ROW, () => listHeight, () => hasSearch ? 42 : 0);
+  const { view, mount } = fileListViewport(HISTORY_FILE_ROW, () => listHeight, () => hasSearch ? 42 : 0);
 
   // As in Stashes, limit background reads to cards near the viewport. Keep only
   // a count for closed cards. The full file lists belong to the expanded commits.
@@ -342,18 +343,18 @@
 {/snippet}
 
 {#snippet commit(c: CompareCommit, tint: number, ancestor = false)}
-  {@const open = expanded.has(c.id)}
-  {@const renderCard = ancestor || open || id === c.id || nearby.has(c.id)}
-  {@const data = details.get(c.id)}
-  {@const size = sizes.get(c.id)}
-  {@const matches = open && data ? (c.id === id ? visible : compareFiles(data.files, filterOf(c.id))) : []}
-  <div class="cap item" class:expanded-capsule={open} class:active={id === c.id} style:--cap-lane={lane(tint)}>
+  {const open = $derived(expanded.has(c.id))}
+  {const renderCard = $derived(ancestor || open || id === c.id || nearby.has(c.id))}
+  {const data = $derived(details.get(c.id))}
+  {const size = $derived(sizes.get(c.id))}
+  {const matches = $derived(open && data ? (c.id === id ? visible : compareFiles(data.files, filterOf(c.id))) : [])}
+  <div class={["cap item", { "expanded-capsule": open, active: id === c.id }]} style:--cap-lane={lane(tint)}>
     <div class="card">
       <button class="commit" data-compare-row={c.id} data-file-focus={historyFileKey(c.id, "")}
         aria-current={id === c.id && !path ? "true" : undefined} aria-expanded={open} data-tooltip={c.summary}
         onclick={() => activate(c.id)} onkeydown={e => cardKey(e, c.id)}>
         {#if renderCard}
-          <span class="dot" class:ring={ancestor}></span>
+          <span class={["dot", { ring: ancestor }]}></span>
           <span class="words">
             {#if ancestor}<span class="meta">Common ancestor</span>{/if}
             <span class="subject">{#if ancestor}<span class="mono">{shortId(c.id)}</span>{" "}{/if}{c.summary}</span>
@@ -385,10 +386,10 @@
   {:else}This commit has no file changes.{/if}
 {/snippet}
 
-<div class="body" class:listOnly={layout === "list"} class:diffOnly={layout === "diff"}
+<div class={["body", { listOnly: layout === "list", diffOnly: layout === "diff" }]}
   data-comparison-files={working ? undefined : ""} style:--cap-lane={lane(colorOf(targetLabel))}
-  use:tabStepper={{ step: fileTabs(visible.map(f => f.path), path, stepTo), canStep: !working && visible.length > 0 && scope.isActive(), available: scope.fileSteppers }}>
-  <div class="list" role="navigation" aria-label="Comparison" use:attach>
+  {@attach fromAction(tabStepper, () => ({ step: fileTabs(visible.map(f => f.path), path, stepTo), canStep: !working && visible.length > 0 && scope.isActive(), available: scope.fileSteppers }))}>
+  <div class="list" role="navigation" aria-label="Comparison" {@attach mount}>
     {#if hasSearch}
       <div class="find">
         <label class="search-control">
@@ -409,8 +410,8 @@
       </div>
     {/if}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <div role="group" bind:this={rows} bind:offsetHeight={listHeight} use:registerHistoryFiles={view} onkeydown={e => moveHistoryFileFocus(e, view)}>
-      <div class="cap" class:expanded-capsule={expanded.has("") && hasSummaryList} class:active={!id}>
+    <div role="group" bind:this={rows} bind:offsetHeight={listHeight} {@attach fromAction(registerHistoryFiles, () => view)} onkeydown={e => moveHistoryFileFocus(e, view)}>
+      <div class={["cap", { "expanded-capsule": expanded.has("") && hasSummaryList, active: !id }]}>
         <div class="card">
           <button class="label" data-compare-row="" data-file-focus={historyFileKey("", "")} aria-current={!id && !path ? "true" : undefined}
             style:--file-deletion-width={fileDeletionWidth([], totals?.del)}
@@ -428,23 +429,24 @@
       {#if !hasSummaryList}<div class="explain">{empty}</div>{/if}
       {#if search.trim() && !groups.length}<p role="status">No matching commits</p>{/if}
       {#each groups as group (group.side)}
-        {@const name = group.side === "base" ? baseLabel : targetLabel}
+        {const name = $derived(group.side === "base" ? baseLabel : targetLabel)}
         <button class="group" aria-expanded={!folded.has(group.side)} onclick={() => { if (!folded.delete(group.side)) folded.add(group.side); }}>
           {@render triangle(!folded.has(group.side))}
           <strong class="cut" data-tooltip={name}>Only on {name}</strong><span class="number">{search.trim() ? group.rows.length + " of " : ""}{group.total}</span>
         </button>
         {#if !folded.has(group.side)}
           {#each batches(group.rows) as batch (batch.map(c => c.id).join())}
-            <div use:observe={batch}>
+            <div {@attach fromAction(observe, () => batch)}>
               {#each batch as c (c.id)}{@render commit(c, colorOf(name))}{/each}
             </div>
           {/each}
           {#if group.loaded < group.total}<div class="explain">Showing the latest {group.loaded} of {group.total} commits.</div>{/if}
         {/if}
       {/each}
-      {#if comparison.mergeBase}
-        {#key comparison.mergeBase.id}
-          <div class="ancestor" use:observe={[comparison.mergeBase]}>{@render commit(comparison.mergeBase, colorOf(comparison.mergeBase.id), true)}</div>
+      {const ancestor = $derived(comparison.mergeBase)}
+      {#if ancestor}
+        {#key ancestor.id}
+          <div class="ancestor" {@attach fromAction(observe, () => [ancestor])}>{@render commit(ancestor, colorOf(ancestor.id), true)}</div>
         {/key}
       {/if}
     </div>
@@ -474,7 +476,7 @@
 </div>
 
 {#snippet triangle(open: boolean)}
-  <svg class="triangle" class:open viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M5.75 4.5v7L10.25 8Z" /></svg>
+  <svg class={["triangle", { open }]} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M5.75 4.5v7L10.25 8Z" /></svg>
 {/snippet}
 
 {#if menu}

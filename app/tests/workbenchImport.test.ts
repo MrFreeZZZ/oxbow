@@ -20,8 +20,10 @@ test("the theme importer reads JSONC, resolves includes and honors local overrid
   const inherited = { scope: "keyword.control", settings: { foreground: "#AF00DB" } };
   const local = { scope: "keyword", settings: { foreground: "#CF222E" } };
   fs.writeFileSync(path.join(dir, "base.json"), JSON.stringify({ colors: base, tokenColors: [inherited] }));
+  fs.mkdirSync(path.join(dir, "variants"));
+  fs.writeFileSync(path.join(dir, "variants", "middle.json"), '{"include":"../base.json","colors":{"editor.background":"#ffd"}}');
   fs.writeFileSync(child, `{
-    "include": "./base.json",
+    "include": "./variants/middle.json",
     // Override the border without having to duplicate the inherited background.
     "colors": ${JSON.stringify(overrides)},
     "tokenColors": [${JSON.stringify(local)}],
@@ -29,18 +31,26 @@ test("the theme importer reads JSONC, resolves includes and honors local overrid
   assert.deepEqual(readWorkbenchSource(child).rules, [inherited, local]);
   const imported = readWorkbenchColors(child);
   assert.deepEqual(imported, {
-    "editor.background": "#EEFFEE", "tab.activeBorderTop": "#336699", "button.background": "#88FFBBAA",
+    "editor.background": "#FFFFDD", "tab.activeBorderTop": "#336699", "button.background": "#88FFBBAA",
     "textLink.foreground": "#0055AA",
   });
   const { theme } = prepareTheme({
     id: "user/sample/plain/light", packageId: "sample", variantId: "plain", revision: "v1",
     source: "file", name: "Sample", look: "light", highContrast: false,
   }, {
-    colors: { ...base, ...overrides, "sideBar.background": undefined },
+    colors: { ...base, "editor.background": "#ffd", ...overrides, "sideBar.background": undefined },
     syntax: { settings: [], brackets: [] },
   });
   assert.deepEqual(theme.workbench, imported);
   assert.deepEqual(packWorkbench(themeVariables(theme)), packWorkbench(themeVariables({ ...theme, workbench: imported })));
   fs.writeFileSync(path.join(dir, "base.json"), '{"include":"./future.json"}');
   assert.throws(() => readWorkbenchColors(child), /Circular theme include/);
+});
+
+test("the theme importer reports the source file and the JSONC error", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oxbow-theme-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "invalid.json");
+  fs.writeFileSync(file, '{"colors": }');
+  assert.throws(() => readWorkbenchSource(file), /invalid\.json: Expression expected\./);
 });

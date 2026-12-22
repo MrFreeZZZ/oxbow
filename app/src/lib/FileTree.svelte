@@ -1,4 +1,5 @@
 <script lang="ts" generics="T extends { path: string }">
+  import { fromAction } from "svelte/attachments";
   import type { Snippet } from "svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { useRepoScope } from "./repoScope";
@@ -8,7 +9,7 @@
   import type { FileTreeFolder, FileTreeRow } from "./fileTree";
   import FileTreeFolderIcon from "./FileTreeFolderIcon.svelte";
   import TreeRow from "./FileTreeRow.svelte";
-  import { historyFileIndex, historyFilePosition, registerHistoryFiles, type HistoryFilesViewport } from "./historyFiles";
+  import { fileRenderKey, historyFileIndex, historyFilePosition, registerHistoryFiles, type HistoryFilesViewport } from "./historyFiles";
   import HistoryFileRows from "./HistoryFileRows.svelte";
   import { pressed } from "./shortcuts";
 
@@ -91,7 +92,7 @@
     {#if entry.kind === "file"}
       {@render row(entry.file)}
     {:else}
-      <div class="folder-row diff-list-row diff-list-file" class:checkable={!!onSelect}>
+      <div class={["folder-row diff-list-row diff-list-file", { checkable: !!onSelect }]}>
         {@render controls?.(entry)}
         <button type="button" class="folder-name tree-folder-label diff-list-row-control"
           data-file-focus={entry.key}
@@ -109,11 +110,11 @@
   </TreeRow>
 {/snippet}
 
-<div class="file-tree" role="group" aria-label="File tree" bind:this={root} use:registerHistoryFiles={view} onkeydowncapture={onKey}>
+<div class="file-tree" role="group" aria-label="File tree" bind:this={root} {@attach fromAction(registerHistoryFiles, () => view)} onkeydowncapture={onKey}>
   {#if view}
     <HistoryFileRows {rows} {view} row={treeRow} heightOf={matches ? matchHeight : undefined} />
   {:else}
-    {#each rows as entry (entry.key)}{@render treeRow(entry)}{/each}
+    {#each rows as entry, index (fileRenderKey(entry.key, index))}{@render treeRow(entry)}{/each}
   {/if}
 </div>
 

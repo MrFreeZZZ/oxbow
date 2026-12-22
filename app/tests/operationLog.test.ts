@@ -2,7 +2,7 @@ import { fileListDefaults } from "../src/lib/fileListSettings.ts";
 import { ReadLane } from "../src/lib/reads.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
 import { test } from "node:test";
@@ -1128,17 +1128,31 @@ test("file previews replace a pending read without stopping the new file or the 
 });
 
 test("Undo keeps measured heights on append and refresh and forgets removed keys", () => {
+  type Row = { offsetHeight: number };
+  const observers: Observer[] = [];
   class Observer {
-    callback: () => void;
-    constructor(callback: () => void) { this.callback = callback; }
-    observe() { this.callback(); }
-    disconnect() {}
+    rows = new Set<Row>();
+    callback: (entries: { target: Row }[]) => void;
+    constructor(callback: Observer["callback"]) {
+      this.callback = callback;
+      observers.push(this);
+    }
+    observe(target: Row) { this.rows.add(target); }
+    unobserve(target: Row) { this.rows.delete(target); }
+    flush() { this.callback(Array.from(this.rows, target => ({ target }))); }
   }
   let list!: ReturnType<typeof mountList>;
   const leave = runtime.effect_root(() => { list = mountList(Observer); });
   list.load(["a", "b"]);
   runtime.flush();
-  list.measure({ offsetHeight: 180 }, "a");
+  const a = { offsetHeight: 180 }, b = { offsetHeight: 70 };
+  const removeA = list.measure(a, "a"), removeB = list.measure(b, "b");
+  assert.equal(observers.length, 1);
+  const [observer] = observers;
+  observer.flush();
+  assert.deepEqual(list.offsets(), [0, 182, 254]);
+  b.offsetHeight = 46;
+  observer.flush();
   assert.deepEqual(list.offsets(), [0, 182, 230]);
   list.load(["a", "b", "c"]);
   runtime.flush();
@@ -1146,11 +1160,17 @@ test("Undo keeps measured heights on append and refresh and forgets removed keys
   list.load(["b", "a"]);
   runtime.flush();
   assert.deepEqual(list.offsets(), [0, 48, 230]);
+  removeA();
+  assert.deepEqual([...observer.rows], [b]);
   list.load(["b"]);
   runtime.flush();
+  // A queued notification for a detached row must not revive its height.
+  observer.callback([{ target: a }]);
   list.load(["a", "b"]);
   runtime.flush();
   assert.deepEqual(list.offsets(), [0, 48, 96]);
+  removeB();
+  assert.equal(observer.rows.size, 0);
   leave();
   assert.match(component, /\{#key view\.deep\.category\}\s*<OperationList/);
 });

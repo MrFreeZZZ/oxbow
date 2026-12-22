@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import CheckboxMark from "./CheckboxMark.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { onDestroy, tick, untrack, type ComponentProps } from "svelte";
@@ -373,7 +374,7 @@
     <div class="fold" bind:offsetHeight={foldHeight}>
       {#if isReflog}
         <button role="switch" aria-checked={!log.filters.allMoves} onclick={() => view.updateReflog({ allMoves: !log.filters.allMoves })}>
-          <span class="switch" class:on={!log.filters.allMoves}></span> Lost only
+          <span class={["switch", { on: !log.filters.allMoves }]}></span> Lost only
         </button>
         <span class="lost-count" role="status">
           <LucideIcon name="git-branch" size={16} color="var(--orange)" />
@@ -382,11 +383,11 @@
       {:else}
         <button role="switch" aria-checked={filters.risky} onclick={() => steps.filters = { ...filters, risky: !filters.risky }}>
           <LucideIcon name="triangle-alert" size={16} color="var(--orange)" />
-          Only risky <span class="switch" class:on={filters.risky}></span>
+          Only risky <span class={["switch", { on: filters.risky }]}></span>
         </button>
         <button role="switch" aria-checked={filters.failed} onclick={() => steps.filters = { ...filters, failed: !filters.failed }}>
           <LucideIcon name="circle-x" size={16} />
-          Failed <span class="switch" class:on={filters.failed}></span>
+          Failed <span class={["switch", { on: filters.failed }]}></span>
         </button>
         {#if filtered}
           <button class="link" onclick={() => { view.clearStepFilters(); void tick().then(focusRow); }}>Clear Filters</button>
@@ -404,7 +405,7 @@
     {/if}
     {#if options}
       <div class="catcher" role="presentation" onclick={closeOptions}></div>
-      <div class="options" role="dialog" aria-modal="true" aria-label="View Options" tabindex="-1" bind:this={dialog} use:modal use:popoverEscape={closeOptions}
+      <div class="options" role="dialog" aria-modal="true" aria-label="View Options" tabindex="-1" bind:this={dialog} {@attach fromAction(modal)} {@attach fromAction(popoverEscape, () => closeOptions)}
         style:--below-tools={toolsHeight + foldHeight + "px"}>
         <strong>Row density</strong>
         <div class="segmented" role="radiogroup" aria-label="Row density">
@@ -417,7 +418,7 @@
         {#if !isDeep}
         <hr />
         <button class="group" role="switch" aria-checked={layout.days} disabled={!writable} onclick={() => save({ days: !layout.days })}>
-          Group by date <span class="switch" class:on={layout.days}></span>
+          Group by date <span class={["switch", { on: layout.days }]}></span>
         </button>
         <hr />
         <strong>Columns</strong>
@@ -474,7 +475,7 @@
         {:else if column === "head"}
           <span class="mono" data-tooltip={entry.headAfter.commit ?? "No commit yet"}>{entry.headAfter.commit?.slice(0, 7) ?? "Unborn"}</span>
         {:else if column === "snapshot"}
-          <span class="snapshot" class:warn={entry.expires - now < 86400} data-tooltip={"Expires " + date(entry.expires)}>
+          <span class={["snapshot", { warn: entry.expires - now < 86400 }]} data-tooltip={"Expires " + date(entry.expires)}>
             <LucideIcon name="layers" size={16} />
             {snapshotLabel(entry.expires, now)}
           </span>
@@ -482,7 +483,7 @@
       {/snippet}
       {#snippet actions(entry)}
         {#if entry === oplog.entries[0] && steps.expanded !== entry.id}
-          {@const action = actionsFor(oplog.entries, entry, false)}
+          {const action = $derived(actionsFor(oplog.entries, entry, false))}
           <button class="button mini undo" disabled={!!action.reason} data-tooltip={action.reason ?? action.label}
             onclick={action.write}>{action.label}</button>
         {:else}
@@ -494,11 +495,11 @@
       {/snippet}
       {#snippet details(entry)}
         {#if target && target.id === entry.id}
-          {@const actions = actionsFor(oplog.entries, entry, target.after)}
-          {@const changes = steps.details === "changes"}
-          {@const live = steps.details === "now" && !!entry.before.worktree}
+          {const actions = $derived(actionsFor(oplog.entries, entry, target.after))}
+          {const changes = $derived(steps.details === "changes")}
+          {const live = $derived(steps.details === "now" && !!entry.before.worktree)}
           <div style:height={zoom ? zoom.height + "px" : undefined}>
-            <div class="detail-panel" class:zoomed={!!zoom} bind:this={panel}>
+            <div class={["detail-panel", { zoomed: !!zoom }]} bind:this={panel}>
               <div class="tabs">
                 <button aria-current={steps.details === "overview" ? "page" : undefined} onclick={() => { zoom = null; steps.details = "overview"; }}>Overview</button>
                 <button aria-current={changes ? "page" : undefined} onclick={() => steps.details = "changes"}>Changes</button>
@@ -515,7 +516,7 @@
                       </button>
                     {/each}
                   </div>
-                  {@const label = zoom ? "Exit expanded view" : "Expand changes"}
+                  {const label = $derived(zoom ? "Exit expanded view" : "Expand changes")}
                   <button class="toolbar-control" data-tooltip={label} aria-label={label} onclick={toggleZoom}>
                     <LucideIcon name={zoom ? "minimize-2" : "maximize-2"} size={16} />
                   </button>
@@ -566,7 +567,7 @@
       ]} onClose={() => { jump?.focus(); jump = undefined; }} />
     {/if}
     {#if hidden}
-      {@const point = hidden}
+      {const point = $derived(hidden)}
       <Menu anchor={point.anchor} label="Hidden Operation" entries={[
         { kind: "note", label: "Filters hide this operation." },
         { kind: "item", label: "Clear Filters and Show Operation", icon: menuIcons.history, run: () => { view.clearStepFilters(); void reveal(point.id); } },

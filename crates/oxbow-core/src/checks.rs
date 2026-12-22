@@ -39,6 +39,7 @@ pub struct CheckFailure {
     pub command: String,
     pub code: Option<i32>,
     pub output: String,
+    pub(crate) retry_fix_expect: Option<Box<crate::fix::FixExpect>>,
 }
 
 /// A value of `oxbow.check` as a check; `None` for an empty one.
@@ -229,9 +230,7 @@ impl Repo {
             if let Some(index) = index {
                 command = index.command(command);
             }
-            on_event(ActionEvent::Command {
-                display: command.display(),
-            });
+            on_event(ActionEvent::command(command.display()));
             let mut lines: std::collections::VecDeque<String> = std::collections::VecDeque::new();
             let ran = crate::console::role(CHECKS_ROLE, || {
                 self.run_streaming(
@@ -252,8 +251,9 @@ impl Repo {
                 Ok(_) => {}
                 Err(Error::Command { code, .. }) => {
                     return Err(Error::Check(Box::new(CheckFailure {
-                        command: check,
+                        command: crate::console::mask(&check),
                         code,
+                        retry_fix_expect: None,
                         output: Vec::from(lines).join("\n").trim_end().to_owned(),
                     })));
                 }

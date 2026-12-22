@@ -14,9 +14,9 @@
   const p = $derived(splitPath(path));
 </script>
 
-<span class="path-name" class:grow class:nameFirst>
+<span class={["path-name", { grow, nameFirst }]}>
   <!-- Right to left so the ellipsis cuts the start; the marks keep the slashes where they are. -->
-  {#if folders && p.dir}<span class="dir">{`‎${p.dir}‎`}</span>{/if}<span class="file" class:strong>{#if oldName}{oldName}<span class="arrow">{" → "}</span>{/if}{p.name}</span>
+  {#if folders && p.dir}<span class="dir">{`‎${p.dir}‎`}</span>{/if}<span class={["file", { strong }]}>{#if oldName}{oldName}<span class="arrow">{" → "}</span>{/if}{p.name}</span>
 </span>
 
 <style>

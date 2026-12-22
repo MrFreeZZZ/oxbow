@@ -14,7 +14,7 @@
 
 {#if badge}
   <span class="badge" data-tooltip={badge.title}>{badge.badge}</span>
-  <span class="note" class:warn={badge.warn}>{badge.note}</span>
+  <span class={["note", { warn: badge.warn }]}>{badge.note}</span>
 {:else}
   {#if moveBadge}<span class="badge" data-tooltip={file.oldPath ? `From ${file.oldPath}` : undefined}>{moveBadge}</span>{/if}
   <FileLineCounts add={file.additions} del={file.deletions} {trimZero} />

@@ -141,7 +141,7 @@
     <div class="head" style:--lane={pending ? "var(--orange)" : "var(--green)"}>
       <Icon name="pencil" size={15}/><strong>Result {target}</strong><span>Working draft</span>
       <span class="spacer"></span>
-      <span class:warning={pending > 0} class="state">
+      <span class={["state", { warning: pending > 0 }]}>
         <Icon name={pending ? "circle-dashed" : "circle-check"} size={14}/>
         {pending ? pending + " unresolved" : "All conflicts resolved"}
       </span>
@@ -151,7 +151,7 @@
     <Comparison hunks={diff.hunks} {path} {lineMarker} focus={ranges[current] ?? null}
       empty={emptyComparison(diff, "Result", "Result matches " + labels[side] + ".")} />
   {:else}
-    <p role="status" class:warning={!!error}>{error || "Comparing files…"}</p>
+    <p role="status" class={{ warning: !!error }}>{error || "Comparing files…"}</p>
   {/if}
   <footer bind:offsetHeight={barHeight}>
     {#if origins.length}
@@ -165,7 +165,7 @@
     <span class="spacer"></span>
     <div class="actions">
       <button class="button" data-tooltip="Back to Editor (Esc)" onclick={back}><Icon name="arrow-left" size={15}/>Back to Editor</button>
-      <button class="button" class:primary={!pending} disabled={!canStage} onclick={stage}>Save and Stage</button>
+      <button class={["button", { primary: !pending }]} disabled={!canStage} onclick={stage}>Save and Stage</button>
     </div>
   </footer>
 </section>

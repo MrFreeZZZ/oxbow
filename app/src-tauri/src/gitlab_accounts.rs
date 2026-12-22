@@ -196,9 +196,7 @@ pub async fn gitlab_publish(
         let web_url = if create == Some(false) {
             format!("{}/{}/{}", server.web, publish.namespace, publish.name)
         } else {
-            emit(ActionEvent::Command {
-                display: client.create_project_request(&publish).display(),
-            });
+            emit(ActionEvent::command(client.create_project_request(&publish).display()));
             let made = client.create_project(&publish).map_err(|err| err.to_string())?;
             emit(ActionEvent::Line(OutputLine {
                 text: format!("Created {} ({})", made.web_url, made.visibility),
@@ -209,9 +207,7 @@ pub async fn gitlab_publish(
         };
         let dir = PathBuf::from(&path);
         for command in publish.commands(&server) {
-            emit(ActionEvent::Command {
-                display: command.display(),
-            });
+            emit(ActionEvent::command(command.display()));
             oxbow_core::cli::run_streaming_in(&dir, &command, &mut |line| emit(ActionEvent::Line(line)), &cancel)
                 .map_err(|err| match err {
                     oxbow_core::Error::Command { output, .. } => output,

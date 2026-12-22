@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { diffScroll } from "./diffScroll";
@@ -89,7 +90,7 @@
     <span class="title">Saved {whenSaved(v.at)}</span>
     <span class="byline">{relativeTime(v.at / 1000)} · {bytes(v.size)} · {what}</span>
   </span>
-  <button class="button" class:on={comparing} aria-pressed={comparing} onclick={() => (comparing = !comparing)} disabled={!v.kept} data-tooltip={comparing ? "Show what this version changed" : "How the file on disk now differs from this version"}>
+  <button class={["button", { on: comparing }]} aria-pressed={comparing} onclick={() => (comparing = !comparing)} disabled={!v.kept} data-tooltip={comparing ? "Show what this version changed" : "How the file on disk now differs from this version"}>
     {comparing ? "Show Its Changes" : "Compare with Current"}
   </button>
   <button class="button" onclick={() => restoreVersion(v)} disabled={!v.kept} data-tooltip="Put the file on disk back as it was saved; Undo takes it back">Restore…</button>
@@ -105,7 +106,7 @@
 {#if error}
   <p class="note error" role="alert">{error}</p>
 {:else if v.kept}
-  <div class="scroll" use:diffScroll={color}>
+  <div class="scroll" {@attach fromAction(diffScroll, () => color)}>
     <DiffView
       {ignoring}
       {diffs}

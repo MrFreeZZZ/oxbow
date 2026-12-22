@@ -226,11 +226,7 @@ impl Repo {
         .env("GIT_LITERAL_PATHSPECS", "1");
         let out = self.spawn_cancellable_within(&command, MAX_CONFLICT_CODE_BYTES, cancel)?;
         if !out.success && !out.cut {
-            return Err(Error::Command {
-                command: command.display(),
-                code: out.code,
-                output: String::from_utf8_lossy(&out.stderr).into_owned(),
-            });
+            return Err(command.failure(out.code, &[], &out.stderr));
         }
         let text = String::from_utf8_lossy(&out.stdout);
         let mut records = text.split("\0\n").skip(1).peekable();

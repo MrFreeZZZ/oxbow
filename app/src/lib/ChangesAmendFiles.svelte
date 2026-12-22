@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import Menu from "./Menu.svelte";
@@ -78,13 +79,13 @@
 
 <!-- The wide review shares its scroll container with the diff. The Staged group uses History's navigation. -->
 <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
-<div bind:this={root} use:registerHistoryFiles={view} onkeydown={onToggle ? (event) => moveHistoryFileFocus(event, view) : undefined}>
+<div bind:this={root} {@attach fromAction(registerHistoryFiles, () => view)} onkeydown={onToggle ? (event) => moveHistoryFileFocus(event, view) : undefined}>
   {#if onToggle && onFilter}
     <FileList variant="amend" {source} partial="Binary counts may be incomplete." noMatches={!files.length} {total} {filter} {onFilter} {color} collapsed={!expanded}>
       {#snippet header(controls)}
         <div class="heading">
           <button class="button mini text disclosure" type="button" aria-expanded={expanded} disabled={!total} data-tooltip={help} onclick={onToggle}>
-            <svg class="icon" class:shut={!expanded} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M4.5 5.75h7L8 10.25Z" /></svg>
+            <svg class={["icon", { shut: !expanded }]} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M4.5 5.75h7L8 10.25Z" /></svg>
             From last commit <span>{outerMatch || fileFilterActive(filter) ? files.length + " of " : ""}{total.toLocaleString()}</span>
           </button>
           {@render controls()}

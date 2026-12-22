@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick, untrack } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import { stopped } from "./api";
@@ -198,7 +199,7 @@
   <DiffTools textFilters foldButtons={path === null ? foldButtons : undefined} {whole} onToggleWhole={() => whole = !whole} />
 </div>
 <TextFilterNotice />
-<div class="scroll diff-paint-contained" class:grouped={groups.length > 1} use:diffScroll={color} role="region" aria-label="Diff" tabindex="-1" bind:this={scroller}>
+<div class="scroll diff-paint-contained" data-grouped={groups.length > 1 ? "" : undefined} {@attach fromAction(diffScroll, () => color)} role="region" aria-label="Diff" tabindex="-1" bind:this={scroller}>
   {#if error}
     <p role="alert">{error} <button class="button mini" onclick={() => retry++}>Retry</button></p>
   {:else if !visible.length && filtering}
@@ -208,7 +209,7 @@
   {/if}
   {#key selectionKey}
     {#each groups as group (group.status)}
-      {@const title = changeBadge[group.status].title}
+      {const title = $derived(changeBadge[group.status].title)}
       <div class="diff-section">
         {#if groups.length > 1}
           <div class="section-head" role="group" aria-label={title + " changes"} tabindex="-1" bind:this={heads[group.status]}>
@@ -254,7 +255,7 @@
   .diff-section:not(:last-child) { --diff-last-file-bottom: 1px; }
   .diff-section + .diff-section { margin-top: 5px; }
   .scroll { flex: 1; min-height: 0; overflow-y: auto; --diff-first-file-top: 0px; }
-  .scroll.grouped { --diff-first-file-top: 6px; }
+  .scroll[data-grouped] { --diff-first-file-top: 6px; }
   p { padding: var(--space-3); text-align: center; color: var(--text2); overflow-wrap: anywhere; }
   @container (max-width: 620px) {
     .diff-toolbar { gap: var(--space-1); }

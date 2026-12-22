@@ -30,7 +30,7 @@
   data-tooltip={title ?? (expanded ? "Collapse all files" : "Expand all files")}
   onclick={() => onToggle(nextFoldAll(expanded))}
 >
-  <svg class="icon chevron" class:shut={!expanded} viewBox="0 0 16 16" aria-hidden="true">
+  <svg class={["icon chevron", { shut: !expanded }]} viewBox="0 0 16 16" aria-hidden="true">
     <path fill="currentColor" stroke="none" d="M4.5 5.75h7L8 10.25Z" />
   </svg>
   <span class="label">{label}</span>

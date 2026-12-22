@@ -404,8 +404,8 @@
       <div class="notes" aria-hidden="true">
         <div class="note-rows" bind:this={noteRows}>
           {#each { length: drawn.to - drawn.from } as _, k (drawn.from + k)}
-            {@const line = drawn.from + k}
-            {@const note = notes.get(line + 1)}
+            {const line = $derived(drawn.from + k)}
+            {const note = $derived(notes.get(line + 1))}
             {#if note}<div class="note {note.level ?? ''}" style:top="{line * lineHeight}px">{note.text}</div>{/if}
           {/each}
         </div>
@@ -416,7 +416,7 @@
   {#if checked.problems.length}
     <div class="problems" role="list" aria-label="Problems">
       {#each checked.problems as problem, i (i)}
-        <div class="problem {problem.level}" class:current={current === problem} role="listitem">
+        <div class={["problem", problem.level, { current: current === problem }]} role="listitem">
           <button class="where" onclick={() => goTo(problem)} data-tooltip={problem.line ? "Go to it" : undefined}>
             <LucideIcon name={problem.level === "error" ? "circle-alert" : "triangle-alert"} size={14} color={problem.level === "error" ? "var(--danger)" : "var(--orange)"} />
             <span class="line-no">{problem.line ? `Line ${problem.line}` : "File"}</span>
@@ -435,7 +435,7 @@
       {#if error}
         <span class="failed">{error}</span>
       {:else if bar}
-        <span class:failed={bar.error} class:sub={!bar.error}>{bar.text}</span>
+        <span class={{ failed: bar.error, sub: !bar.error }}>{bar.text}</span>
       {/if}
       <span class="spacer"></span>
       <button class="button small" disabled={!dirty || (!exists && text === file?.text)} onclick={revert}>Revert</button>

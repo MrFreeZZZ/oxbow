@@ -5,7 +5,7 @@ import {
 import { afterClear, consoleClearPlan, consoleClearTargets, consoleDays, consoleEntryFor, dayOf, duration, entryText, exitOf, outputOpen, ownCommands, picked, retainedFolds, revealFolds, shows, stamp, trimmed, upsert, type ConsoleEntry, type ConsoleRan } from "../src/lib/console.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import { test } from "node:test";
 
 const ran = (display: string, extra: Partial<ConsoleRan> = {}): ConsoleRan => ({ display, time: 0, millis: 5, code: 0, stopped: false, ...extra });

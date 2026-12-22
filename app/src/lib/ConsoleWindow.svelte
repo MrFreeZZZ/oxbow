@@ -584,7 +584,7 @@
   <FindField bind:this={search} model={findModel} label="Find in console" />
 {/snippet}
 
-<div class="console" class:mac class:narrow>
+<div class={["console", { mac, narrow }]}>
   <div class="workspace" inert={!!clearing}>
     <header data-tauri-drag-region>
       <strong data-tauri-drag-region>Console</strong>
@@ -637,7 +637,7 @@
       </div>
     {/if}
 
-    <div class="body" bind:clientHeight={bodyHeight} class:expanded={expanded && !!current}>
+    <div class={["body", { expanded: expanded && !!current }]} bind:clientHeight={bodyHeight}>
       <div class="list" style:flex-basis={current ? size + "px" : "100%"}>
         <ConsoleLog bind:this={log} entries={shown} {layout} {narrow} all={source.kind === "all"} {nameOf}
           {selected} {current} {following} {pause} {pick} context={openRowMenu} {pattern} matches={found.results} {at}
@@ -681,18 +681,18 @@
   {/if}
 
   {#if clearing}
-    {@const onlyCount = clearing.only?.count ?? 0}
-    {@const count = clearing.repos.reduce((n, repo) => n + repo.count, 0)}
+    {const onlyCount = $derived(clearing.only?.count ?? 0)}
+    {const count = $derived(clearing.repos.reduce((n, repo) => n + repo.count, 0))}
     <div class="dim" role="presentation" onclick={dismissClear}></div>
     <div class="sheet" bind:this={sheet} role="dialog" aria-modal="true" aria-labelledby="clear-title">
       <h2 id="clear-title">Do you really want to clear the console history?</h2>
       <p>The commands and their output go away for good. Your commits, branches and the Undo history stay as they are.</p>
       <div class="choices" role="radiogroup" aria-label="Clear">
         <button role="radio" aria-checked={!clearing.all} disabled={clearInProgress || !onlyCount} onclick={() => clearing && (clearing.all = false)}>
-          <span class="radio" class:on={!clearing.all}></span>Only {clearing.only?.name ?? nameOf(path === undefined ? repos?.current ?? null : path)}<small>{entryCount(onlyCount)}</small>
+          <span class={["radio", { on: !clearing.all }]}></span>Only {clearing.only?.name ?? nameOf(path === undefined ? repos?.current ?? null : path)}<small>{entryCount(onlyCount)}</small>
         </button>
         <button role="radio" aria-checked={clearing.all} disabled={clearInProgress} onclick={() => clearing && (clearing.all = true)}>
-          <span class="radio" class:on={clearing.all}></span>All repositories<small>{entryCount(count)} in {clearing.repos.length}</small>
+          <span class={["radio", { on: clearing.all }]}></span>All repositories<small>{entryCount(count)} in {clearing.repos.length}</small>
         </button>
       </div>
       <div class="info">

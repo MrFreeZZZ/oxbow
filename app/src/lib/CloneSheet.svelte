@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   // Clone Repository: a URL checked as it is typed, the folder it goes to, submodules and shallow
   // switches, the exact command, then git's three phases as it runs.
@@ -292,7 +293,7 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="dim">
-  <div class="sheet" use:modal role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={phase === "running"}>
+  <div class="sheet" {@attach fromAction(modal)} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={phase === "running"}>
     <div class="head">
       <span class="title" id={titleId}>Clone Repository</span>
       <span class="sub">Any Git URL works: SSH or HTTPS, GitHub, GitLab, Bitbucket or your own server.</span>
@@ -317,7 +318,7 @@
       {#if probe.state === "checking"}
         <div class="probe">Checking…</div>
       {:else if probe.state === "ok" && probe.result}
-        {@const r = probe.result}
+        {const r = $derived(probe.result)}
         <div class="probe ok">
           <LucideIcon name="check" size={12} />
           {#if r.transport === "local"}<span>Found on this computer</span>{:else}<span>Reachable over {r.transport}</span>{/if}
@@ -394,8 +395,8 @@
       <div class="progress" aria-live="polite">
         {#if isSubmodule}<div class="submodule">Submodule {tilde(cloningInto, home)}</div>{/if}
         {#each phases as p, i (p.label)}
-          {@const done = p.pct >= 100 || active > i}
-          <div class="phase" class:current={i === active} class:done>
+          {const done = $derived(p.pct >= 100 || active > i)}
+          <div class={["phase", { current: i === active, done }]}>
             <span class="mark">
               {#if done}<LucideIcon name="check" size={9} />{/if}
             </span>
@@ -413,11 +414,11 @@
     {:else}
       <div class="options">
         <button class="option" role="switch" aria-checked={submodules} onclick={() => (submodules = !submodules)}>
-          <span class="switch" class:on={submodules}><span class="knob"></span></span>
+          <span class={["switch", { on: submodules }]}><span class="knob"></span></span>
           <span class="words"><span>Include submodules</span><span class="note">Clones and checks out its submodules too</span></span>
         </button>
         <button class="option" role="switch" aria-checked={shallow} onclick={() => (shallow = !shallow)}>
-          <span class="switch" class:on={shallow}><span class="knob"></span></span>
+          <span class={["switch", { on: shallow }]}><span class="knob"></span></span>
           <span class="words"><span>Shallow clone</span><span class="note">Latest commit only. Faster, but History shows just that commit</span></span>
         </button>
       </div>

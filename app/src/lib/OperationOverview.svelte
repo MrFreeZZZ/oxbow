@@ -123,7 +123,7 @@
 
 {#snippet branch(name: string | null)}
   {#if name}
-    {@const color = colorOf(name)}
+    {const color = $derived(colorOf(name))}
     <span class="chip" style:color={plate(color)} style:background={tint(color, "label")} data-tooltip={name}>
       <LucideIcon name="git-branch" size={16} /> <span class="name">{name}</span>
     </span>

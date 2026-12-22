@@ -214,11 +214,7 @@ fn run_global(args: &[&str]) -> Result<String> {
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
-        Err(Error::Command {
-            command: shown.display(),
-            code: output.status.code(),
-            output: String::from_utf8_lossy(&output.stderr).into_owned(),
-        })
+        Err(shown.failure(output.status.code(), &[], &output.stderr))
     }
 }
 

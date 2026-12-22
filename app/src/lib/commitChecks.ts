@@ -65,13 +65,23 @@ type CommitAction = Action & { kind: "commit" };
 /** The way out of a commit that fails again, with the action it ran. */
 type Again = (failure: Failure, action: CommitAction) => Recovery | null;
 
+export function commitVerb(action: CommitAction): "Amend" | "Commit" {
+  return action.amend ? "Amend" : "Commit";
+}
+
+/** Hook and repository check overrides respect the user's confirmation setting. */
+export function commitAlternative(action: CommitAction, suffix: "Anyway" | "Without Hook", request: () => Request): Recovery["alt"] {
+  const directLabel = commitVerb(action) + " " + suffix;
+  return { label: directLabel + "…", directLabel, danger: true, exception: true, request };
+}
+
 /** The way out when a check before commit stopped a commit: Try Again, or Commit Anyway,
  *  which skips the checks this once. */
 export function checkRecovery(failure: Failure, action: CommitAction, summary: string, branch: string, again: Again): Recovery {
   return {
     ...checkFailed(failure, action.amend ? "amending" : "committing"),
     button: { label: "Try Again", action, status: `Committing to ${branch}…`, done: "Committed.", recover: (next) => again(next, action) },
-    alt: { label: action.amend ? "Amend Anyway…" : "Commit Anyway…", danger: true, request: () => skipChecksRequest(action, summary, branch, failure.check ?? "", again) },
+    alt: commitAlternative(action, "Anyway", () => skipChecksRequest(action, summary, branch, failure.check ?? "", again)),
     note: "Your message is kept.",
     close: "Close",
   };
@@ -83,8 +93,10 @@ function skipChecksRequest(action: CommitAction, summary: string, branch: string
     title: action.amend ? "Amend without the checks?" : "Commit without the checks?",
     body: ["Skips the checks before commit this once, so ", { quote: summary }, " goes in although ", { code: command || "a check" }, " failed."],
     icon: "hook",
-    button: action.amend ? "Amend Anyway" : "Commit Anyway",
+    button: commitVerb(action) + " Anyway",
     danger: true,
+    exception: true,
+    focusCancel: true,
     note: "The checks run again on your next commit.",
     status: `Committing to ${branch}…`,
     done: `Committed to ${branch} without the checks.`,

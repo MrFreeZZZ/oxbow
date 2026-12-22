@@ -119,7 +119,7 @@
   const ENTER = ["Enter", "Mod+Enter"];
 </script>
 
-{#snippet marked(text: string, hits: number[])}{#each pieces(text, hits) as piece, k (k)}<span class:hit={piece.hit}>{piece.text}</span>{/each}{/snippet}
+{#snippet marked(text: string, hits: number[])}{#each pieces(text, hits) as piece, k (k)}<span class={{ hit: piece.hit }}>{piece.text}</span>{/each}{/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="catcher" onclick={onClose}></div>
@@ -134,8 +134,8 @@
   </div>
   <div class="tabs" role="tablist" aria-label="Types">
     {#each KINDS as k (k.kind)}
-      {@const n = found[k.kind].length}
-      <button role="tab" class="tab" class:on={kind === k.kind} class:none={!n} aria-selected={kind === k.kind} data-tooltip={query.trim() ? `${countOf(k.kind, n)} match` : countOf(k.kind, n)} onclick={() => ((kind = k.kind), input?.focus())}>
+      {const n = $derived(found[k.kind].length)}
+      <button role="tab" class={["tab", { on: kind === k.kind, none: !n }]} aria-selected={kind === k.kind} data-tooltip={query.trim() ? `${countOf(k.kind, n)} match` : countOf(k.kind, n)} onclick={() => ((kind = k.kind), input?.focus())}>
         <LucideIcon name={objectIconNames[k.kind]} size={16} />
         {k.title}
         <span class="count">{n}</span>
@@ -150,12 +150,16 @@
       </p>
     {:else}
       {#each shown as row, i (row.item.key)}
-        {@const item = row.item}
-        <button class="item" class:on={i === active} data-index={i} role="option" aria-selected={i === active} onmousemove={() => (active = i)} onclick={() => go(item, actionsOf(item, history)[0])}>
+        {const item = $derived(row.item)}
+        <button class={["item", { on: i === active }]} data-index={i} role="option" aria-selected={i === active} onmousemove={() => (active = i)} onclick={() => go(item, actionsOf(item, history)[0])}>
           {#if item.kind === "branches"}
             <span class="dot" style:background={lane(colorOf(item.branch!))}></span>
           {:else}
-            <span class="object-icon" class:tag={item.kind === "tags"} class:here={item.worktree?.current} class:dim={item.worktree?.missing || (item.submodule && !item.submodule.cloned)}>
+            <span class={["object-icon", {
+              tag: item.kind === "tags",
+              here: item.worktree?.current,
+              dim: item.worktree?.missing || (item.submodule && !item.submodule.cloned),
+            }]}>
               <LucideIcon name={objectIconNames[item.kind]} size={16} />
             </span>
           {/if}
@@ -177,7 +181,7 @@
     <span class="hint"><kbd>{keys("Tab")}</kbd> next type</span>
     <span class="grow"></span>
     {#each actions as action, k (action.id)}
-      <button class="button small act" class:primary={k === 0} onclick={() => current && go(current, action)} data-tooltip="{action.label} ({keys(ENTER[k])})">
+      <button class={["button small act", { primary: k === 0 }]} onclick={() => current && go(current, action)} data-tooltip="{action.label} ({keys(ENTER[k])})">
         <LucideIcon name={ACTION_ICONS[action.id]} size={16} />
         {action.label}
         <kbd>{keys(ENTER[k])}</kbd>

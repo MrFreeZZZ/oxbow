@@ -1,4 +1,5 @@
 <script lang="ts" generics="T extends { path: string; oldPath?: string | null }">
+  import { fromAction } from "svelte/attachments";
   import { tick, untrack, type Snippet } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { keysTo } from "./changesList";
@@ -94,7 +95,7 @@
 </script>
 
 {#snippet leaf(file: T, group: FileListGroup<T>)}
-  {@const box = check?.(file)}
+  {const box = $derived(check?.(file))}
   {#snippet checkbox()}
     {#if box}
       <ChangesCheckbox on={box.on} some={box.some} label={box.label} title={box.title} placement="heading"
@@ -118,7 +119,7 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegates navigation from row buttons) -->
-<div class="standalone-files expanded-capsule active" role="group" aria-label={title} bind:this={root} use:registerHistoryFiles={viewport.view}
+<div class="standalone-files expanded-capsule active" role="group" aria-label={title} bind:this={root} {@attach fromAction(registerHistoryFiles, () => viewport.view)}
   style:--cap-lane={lane(color)} onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
   <FileList {variant} total={loading ? NaN : fileFilterCount(source)} {source} {partial} noMatches={!loading && !shown.length} {filter} onFilter={filterFiles} onFilterCleared={restorePosition} {color}>
     {#snippet header(controls)}
@@ -131,7 +132,7 @@
       </div>
       {@render summary?.()}
     {/snippet}
-    <div class="list" use:viewport.attach>
+    <div class="list" {@attach viewport.mount}>
       {#each blocks as { group, tree, rows } (group.label)}
         {#if groups.length > 1}
           <div class="diff-list-row diff-list-group">{group.label} {group.files.length}</div>

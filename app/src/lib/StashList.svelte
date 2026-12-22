@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick, untrack } from "svelte";
   import FileLineCounts from "./FileLineCounts.svelte";
   import LucideIcon from "./LucideIcon.svelte";
@@ -298,29 +299,29 @@
 <div class="stash-list" role="tree" tabindex="-1" aria-label="Stashes, newest first" bind:this={viewport}
   bind:clientHeight={height} bind:clientWidth={width} onscroll={() => schedule(false)} onkeydown={navigation}>
   {#each rows as item, index (item.key)}
-    {@const s = item.stash}
-    {@const key = item.key}
-    {@const open = expanded.has(key)}
-    {@const metadata = item.files}
-    {@const summary = stashSummary(metadata, words)}
-    {@const filesId = `${listId}-stash-files-${index}`}
-    {@const branch = s.branch ? (item.gone ? `${s.branch} was deleted` : `Stashed on ${s.branch}`) : "Stashed on a detached HEAD"}
-    {@const time = relativeTime(s.time)}
-    <div data-stash={key} class:expanded-capsule={open} class:active={open && picked === key}
+    {const s = $derived(item.stash)}
+    {const key = $derived(item.key)}
+    {const open = $derived(expanded.has(key))}
+    {const metadata = $derived(item.files)}
+    {const summary = $derived(stashSummary(metadata, words))}
+    {const filesId = $derived(`${listId}-stash-files-${index}`)}
+    {const branch = $derived(s.branch ? (item.gone ? `${s.branch} was deleted` : `Stashed on ${s.branch}`) : "Stashed on a detached HEAD")}
+    {const time = $derived(relativeTime(s.time))}
+    <div data-stash={key} class={{ "expanded-capsule": open, active: open && picked === key }}
       style:--cap-lane={lane(item.color)} style:--stash-selection={tint(item.color, "head")}
-      data-sha={s.id} use:observe>
-      <div class="card-wrap" class:open class:picked={picked === key}>
+      data-sha={s.id} {@attach fromAction(observe)}>
+      <div class={["card-wrap", { open, picked: picked === key }]}>
         <button class="card" role="treeitem" data-id={key} aria-expanded={open} aria-selected={picked === key} aria-controls={open ? filesId : undefined}
           aria-current={target?.id === key && target.path === null ? "true" : undefined}
           onclick={(event) => { event.currentTarget.focus({ preventScroll: true }); onToggle(key, true); }}
           onkeydown={(event) => cardKey(event, key, index, open)} oncontextmenu={(event) => onMenu(event, item)}>
           <span class="line name">
-            <svg class="triangle" class:open viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M5.75 4.5v7L10.25 8Z" /></svg>
+            <svg class={["triangle", { open }]} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M5.75 4.5v7L10.25 8Z" /></svg>
             <strong class="cut" data-tooltip={s.title}>{s.title}</strong>
             <span class="mono ref">{stashName(s)}</span>
           </span>
           <span class="line stats" data-tooltip={`${branch} · ${time}${s.untracked ? " · + untracked" : ""}`}>
-            <span class="pill cut" class:gone={item.gone} style:color={plate(item.color)} style:background={tint(item.color, "label")} data-tooltip={branch}>{s.branch ?? shortId(s.base)}</span>
+            <span class={["pill cut", { gone: item.gone }]} style:color={plate(item.color)} style:background={tint(item.color, "label")} data-tooltip={branch}>{s.branch ?? shortId(s.base)}</span>
             <span class="cut">{time}</span>
             {#if item.files?.untracked.length || (!item.files && s.untracked)}<span class="tag cut">+ untracked</span>{/if}
             {#if summary}

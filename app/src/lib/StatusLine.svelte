@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { popoverEscape } from "./popoverEscape";
@@ -150,7 +151,7 @@
   };
 </script>
 
-  <button class="toolbar-control toolbar-picker status" class:open bind:this={trigger}
+  <button class={["toolbar-control toolbar-picker status", { open }]} bind:this={trigger}
     onclick={() => (open = !open)} aria-expanded={open} aria-haspopup="dialog"
     aria-label={warning ? `${label} · ${warning}` : label} data-tooltip={description}>
     {#if unknown || warning}
@@ -165,7 +166,7 @@
   {#if open}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="catcher" onclick={close}></div>
-    <div class="card" role="dialog" use:popoverEscape={close} aria-label="Where your work is">
+    <div class="card" role="dialog" {@attach fromAction(popoverEscape, () => close)} aria-label="Where your work is">
       <div class="head">
         <span class="h">Where your work is</span>
         <span class="hint">{noTracking ? `Oxbow couldn’t read where ${branch} pushes and pulls` : upstream ? `${branch} tracks ${upstream}` : remote && history.head.commit ? `${branch} is not on ${remote} yet` : `${branch} is only on this computer`}</span>
@@ -173,7 +174,7 @@
       <div class="summary">
         {#each parts as part, i (i)}
           {#if i}<span aria-hidden="true">·</span>{/if}
-          <span class:warn={part.warn} data-tooltip={part.title}>{part.text}</span>
+          <span class={{ warn: part.warn }} data-tooltip={part.title}>{part.text}</span>
         {/each}
       </div>
       <div class="flow">
@@ -188,7 +189,7 @@
             {#if changesError}<span class="detail warn" data-tooltip={changesError}>git status failed</span>{/if}
             <button class="button small act" onclick={() => onRetry("changes")}>Retry</button>
           {:else}
-            <span class="n" class:zero={!(changes?.unstaged ?? 0)}>{changes?.unstaged ?? 0}</span>
+            <span class={["n", { zero: !(changes?.unstaged ?? 0) }]}>{changes?.unstaged ?? 0}</span>
             <span class="what">{changes?.conflicted ? `${plural(changes.unstaged, "file")}, ${changes.conflicted} conflicted` : `${(changes?.unstaged ?? 0) === 1 ? "file" : "files"} changed`}</span>
             <span class="detail">Edited, not staged yet</span>
             <button class="button small act" disabled={!changes} onclick={then(onChanges)}>Review</button>
@@ -204,7 +205,7 @@
             <span class="n warn">?</span>
             <span class="what">not known</span>
           {:else}
-            <span class="n" class:zero={!changes?.staged}>{changes?.staged ?? 0}</span>
+            <span class={["n", { zero: !changes?.staged }]}>{changes?.staged ?? 0}</span>
             <span class="what">{(changes?.staged ?? 0) === 1 ? "file" : "files"} staged</span>
           {/if}
           <span class="detail">Go into the next commit</span>
@@ -219,9 +220,9 @@
             <span class="detail warn" data-tooltip={errorLine(reads?.tracking.error ?? null)}>Couldn’t read the upstreams</span>
             <button class="button small act" disabled={trackingPhase === "loading"} onclick={() => onRetry("tracking")}>{trackingPhase === "loading" ? "Reading…" : "Retry"}</button>
           {:else if t && !t.gone}
-            <span class="n" class:zero={!ahead}>{ahead}</span>
+            <span class={["n", { zero: !ahead }]}>{ahead}</span>
             <span class="what">{ahead === 1 ? "commit" : "commits"} to push</span>
-            {@const force = !!t.rewritten && !isProtected(history.protected, t.branch)}
+            {const force = $derived(!!t.rewritten && !isProtected(history.protected, t.branch))}
             <span class="detail">{force ? `Replace old versions on ${t.remote}` : t.rewritten ? `Old versions stay on ${t.remote}: protected` : ahead ? `Not on ${t.remote} yet` : `All on ${t.remote}`}</span>
             <button class="button small act" disabled={!ahead && !t.rewritten} onclick={then(onPush)}>{force ? "Force Push…" : "Push…"}</button>
           {:else}
@@ -245,9 +246,9 @@
             <span class="detail">Read the upstream first</span>
             <button class="button small act" disabled={!remote || !!activity.running} onclick={then(onFetch)}>Fetch</button>
           {:else if upstream && t}
-            <span class="n" class:zero={!behind}>{behind}</span>
+            <span class={["n", { zero: !behind }]}>{behind}</span>
             <span class="what">{t.rewritten ? "old versions there" : `new ${behind === 1 ? "commit" : "commits"} there`}</span>
-            <span class="detail" class:warn={stale}>{checked === null ? "Not fetched yet" : `As of the fetch ${ago(checked)}`}</span>
+            <span class={["detail", { warn: stale }]}>{checked === null ? "Not fetched yet" : `As of the fetch ${ago(checked)}`}</span>
             {#if behind}
               <button class="button small act" onclick={then(() => onPull())}>Pull…</button>
             {:else}
@@ -277,7 +278,7 @@
       {#if problems.length && reads}
         <div class="problems">
           {#each problems as part (part)}
-            {@const state = reads[part]}
+            {const state = $derived(reads[part])}
             <div class="problem">
               <LucideIcon name="triangle-alert" size={16} color="var(--orange)" />
               <span class="words">
@@ -302,7 +303,7 @@
               {:else if activity.problem && (activity.problem.remote === null || activity.problem.remote === f.remote)}
                 <span class="time warn">Failed · {activity.problem.sub}</span>
               {:else}
-                <span class="time" class:warn={f.time === null || now - f.time > 86_400}>{f.time === null ? "Never from this clone" : ago(f.time)}</span>
+                <span class={["time", { warn: f.time === null || now - f.time > 86_400 }]}>{f.time === null ? "Never from this clone" : ago(f.time)}</span>
               {/if}
             </div>
           {/each}

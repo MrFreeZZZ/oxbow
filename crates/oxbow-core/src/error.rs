@@ -1,5 +1,13 @@
 use std::fmt::Display;
 
+/// An ephemeral handle. Diagnostics must never contain the value.
+pub struct RetryId(pub(crate) String);
+impl std::fmt::Debug for RetryId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<retry>")
+    }
+}
+
 /// Errors returned by `oxbow-core`.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -38,9 +46,17 @@ pub enum Error {
     /// The repository is not how it was when the action was planned, so it did not run.
     #[error("{0}")]
     Changed(String),
+    #[error("The 10-minute confirmation expired. Check the staged changes again before committing.")]
+    SecretExpired,
     /// The secrets check stopped a commit: the staged lines that look like secrets.
     #[error("the staged changes look like they hold a password or key")]
-    Secrets(Vec<crate::secrets::SecretFinding>),
+    Secrets(crate::secrets::SecretReport),
+    #[error("Could not check the staged changes for secrets ({reason}).")]
+    SecretScan {
+        reason: &'static str,
+        code: Option<i32>,
+        retry_fix_expect: Option<Box<crate::fix::FixExpect>>,
+    },
     /// A check before commit failed, so nothing was committed.
     #[error("the check `{}` failed", .0.command)]
     Check(Box<crate::checks::CheckFailure>),
@@ -56,7 +72,7 @@ pub enum Error {
     /// The state before the action couldn't be saved for Undo, so it did not run: it can run
     /// again without Undo once that is chosen.
     #[error("Oxbow couldn't save the state for Undo, so nothing ran: {0}")]
-    NoUndo(String),
+    NoUndo(String, Option<RetryId>),
     #[error("Git needs a name and email to commit in this repository.")]
     CommitIdentity,
     /// An action that goes over several things one at a time, e.g. Update All over the

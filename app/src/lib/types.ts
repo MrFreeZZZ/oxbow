@@ -701,7 +701,7 @@ export type Action = (
   /** Stop tracking `paths`: they leave the index and stay on disk. */
   | { kind: "untrack"; paths: string[] }
   /** `changelist`: commit what that changelist holds, not the staged changes. */
-  | { kind: "commit"; message: string; amend: boolean; empty?: boolean; noVerify?: boolean; allowSecrets?: boolean; skipChecks?: boolean; signOff?: boolean; changelist?: string | null }
+  | { kind: "commit"; message: string; amend: boolean; empty?: boolean; noVerify?: boolean; secretApproval?: string; skipChecks?: boolean; signOff?: boolean; changelist?: string | null }
   /** What changelist `list` (null: Unstaged) holds of `paths`: whole files, and its own changes of a shared one. */
   | { kind: "stageChangelist"; list: string | null; paths: string[] }
   | { kind: "discardChangelist"; list: string | null; paths: string[] }
@@ -735,7 +735,7 @@ export type Action = (
   /** `expect`: only while the branch there is still at this commit (--force-with-lease). */
   | { kind: "deleteRemoteBranch"; remote: string; branch: string; expect?: string | null }
   | { kind: "merge"; branch: string; method: MergeMethod; message: string | null }
-  | { kind: "continue"; message: string | null }
+  | { kind: "continue"; message: string | null; secretApproval?: string }
   | { kind: "abort" }
   | { kind: "skip" }
   | { kind: "resolve"; path: string; picks: Resolution[]; text?: string; stages?: string }
@@ -785,7 +785,7 @@ export type Action = (
   | { kind: "restore"; id: string; after: boolean }
   | { kind: "clearOperationLog" }
   | { kind: "editStack"; plan: StackPlan }
-  | { kind: "addToCommit"; commit: string; allowSecrets?: boolean; skipChecks?: boolean }
+  | { kind: "addToCommit"; commit: string; secretApproval?: string; skipChecks?: boolean }
   | { kind: "pushBranches"; remote: string; branches: { branch: string; upstream: string; lease: string | null }[] }
   | { kind: "pullRequestMerged"; remote: string; base: string; branch: string }
   /** Only while `branch` is still at `sha`, the commit GitHub merged. */
@@ -820,7 +820,7 @@ export type Action = (
 export type Fix =
   /** The last `count` commits go to `to`, a new branch with `create`; pushed ones are reverted and copied. */
   | { kind: "moveCommits"; count: number; to: string; create: boolean }
-  | { kind: "addToLast"; paths: string[]; allowSecrets?: boolean; skipChecks?: boolean }
+  | { kind: "addToLast"; paths: string[]; secretApproval?: string; skipChecks?: boolean }
   | { kind: "undoLast"; mode: ResetMode }
   | { kind: "revertPushed"; commit: string; push: boolean }
   /** `commit`: a commit only the reflog keeps; without it, where HEAD is. */
@@ -833,6 +833,7 @@ export interface FixExpect {
   upstream: string | null;
   remotes: string;
   files: string;
+  retryIndex?: string;
 }
 
 export interface FixFile {
@@ -1018,6 +1019,7 @@ export type Pick = "base" | "ours" | "theirs" | "oursThenTheirs" | "theirsThenOu
 export type Resolution = Pick | { lines: string[] };
 
 export interface Operation {
+  squashSource?: string;
   kind: OperationKind;
   /** The branch that changes: the checked-out one, or the one being rebased. */
   branch: string | null;
@@ -1159,6 +1161,8 @@ export interface OutsideChange {
 
 export type FailureKind =
   | "secrets"
+  | "secretScan"
+  | "secretExpired"
   /** A check before commit failed; nothing was committed. */
   | "check"
   | "commitIdentity"
@@ -1197,6 +1201,9 @@ export interface Failure {
   hook: string | null;
   /** For a commit Oxbow stopped: what looks like a password or key in the staged lines. */
   secrets?: SecretFinding[];
+  secretsTruncated?: boolean;
+  secretApproval?: string;
+  retryFixExpect?: FixExpect;
   /** For a commit a check before commit stopped: its command; `output` is the end of what it printed. */
   check?: string;
   /** For a refused SSH connection: what Oxbow found out. */
@@ -1217,7 +1224,8 @@ export interface SecretFinding {
   line: number;
   /** What it looks like, e.g. "GitHub token". */
   kind: string;
-  /** The line with the secret masked, e.g. `TOKEN = "ghp_R8mZ••••••••Gt"`. */
+  canUnstage?: boolean;
+  /** Opaque mask with no bytes from the original line. */
   masked: string;
 }
 
@@ -1402,7 +1410,17 @@ export interface DeviceCode {
 }
 
 /** Oxbow's own settings, from settings.json. */
-export interface AllSettings {
+export interface SecretPatternProblem {
+  index: number;
+  reason: "empty" | "duplicate" | "invalid" | "unreadable" | "invalidToggle";
+}
+
+export interface SecretStatus {
+  secretRulesRevision?: number;
+  secretPatternsProblem?: SecretPatternProblem | null;
+}
+
+export interface AllSettings extends SecretStatus {
   themeGeneration?: number;
   /** The number of the last change in them, as `settings-changed` sends it. */
   revision: number;

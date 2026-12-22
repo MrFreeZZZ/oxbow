@@ -80,7 +80,7 @@
     {#if ci.pinned}
       <button class="button small" onclick={()=>ci.showLatestAttempt()}>Latest attempt</button>
     {:else if primary==="cancelRun" || primary==="rerunFailed" || primary==="rerunAll" || primary==="runAgain"}
-      <button class="button small" class:quiet={primary==="rerunFailed"} disabled={!!actions[0]?.reason} data-tooltip={actions[0]?.reason}
+      <button class={["button small", { quiet: primary==="rerunFailed" }]} disabled={!!actions[0]?.reason} data-tooltip={actions[0]?.reason}
         onclick={()=>request(primary,run.key)}>
         <Icon name={primary==="cancelRun"?"circle-stop":"rotate-cw"} size={14}/>
         {primary==="cancelRun"?(lab?"Cancel pipeline":"Cancel run"):primary==="rerunFailed"?(lab?"Retry failed jobs":"Re-run failed jobs"):lab?"Run pipeline again":"Re-run all jobs"}
@@ -111,8 +111,8 @@
         {#if problem}<button class="button small icon-only" aria-label="Copy error" onclick={()=>copy(problem!.text)}><Icon name="copy" size={14}/></button>{/if}
       </div>
       {#if problem?.path && problem.line}
-        {@const path = problem.path}
-        {@const line = problem.line}
+        {const path = $derived(problem.path)}
+        {const line = $derived(problem.line)}
         <button class="error-path" onclick={()=>openSource(path,line,run.sha)}><code>{path}:{line}</code></button>
       {/if}
       {#if problem}<span>{problem.text.split("\n").slice(-1)[0]}</span>{/if}

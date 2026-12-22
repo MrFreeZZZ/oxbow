@@ -8,6 +8,7 @@
 </script>
 
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import CheckboxMark from "./CheckboxMark.svelte";
   import Menu from "./Menu.svelte";
   import { diffFileMenu } from "./changesMenu";
@@ -410,7 +411,7 @@
 </script>
 
 {#snippet lineNotes(diff: FileDiff, line: DiffLine)}
-  {@const key = keyOf(diff.file.path, line)}
+  {const key = $derived(keyOf(diff.file.path, line))}
   {#each threads.get(key) ?? [] as t (t.id)}
     <ReviewThread thread={t} {session} {me} />
   {/each}
@@ -434,7 +435,7 @@
 {/snippet}
 
 {#snippet movedNotes(diff: FileDiff)}
-  {@const list = since ? [] : moved(diff.file.path)}
+  {const list = $derived(since ? [] : moved(diff.file.path))}
   {#if list.length}
     <div class="moved">
       <span class="moved-head">On {shortId(draftCommit ?? "")}, the version you read: the file changed since</span>
@@ -446,8 +447,8 @@
 {/snippet}
 
 {#snippet fileActions(diff: FileDiff)}
-  {@const path = diff.file.path}
-  {@const on = session.viewed.has(path)}
+  {const path = $derived(diff.file.path)}
+  {const on = $derived(session.viewed.has(path))}
   <button
     class="viewed"
     role="checkbox"
@@ -495,15 +496,15 @@
       {/snippet}
     </FileListPane>
   </div>
-  <div class="diff diff-paint-contained" bind:this={scroller} use:diffScroll={color}>
+  <div class="diff diff-paint-contained" bind:this={scroller} {@attach fromAction(diffScroll, () => color)}>
     {#if reviewed}
       <div class="pushed">
         <LucideIcon name="arrow-up" size={14} color="var(--accent-ink)" />
         <div class="pushed-text">
           <span><b>{pushedText(pr, reviewed)}</b> Your comments stay on {shortId(reviewed)}, the version you read.</span>
           <div class="segmented" role="radiogroup" aria-label="Changes shown">
-            <button role="radio" aria-checked={!since} class:on={!since} onclick={() => (choice = { since: false })}>All Changes</button>
-            <button role="radio" aria-checked={since} class:on={since} onclick={() => (choice = { since: true })}>Since Your Review</button>
+            <button role="radio" aria-checked={!since} class={{ on: !since }} onclick={() => (choice = { since: false })}>All Changes</button>
+            <button role="radio" aria-checked={since} class={{ on: since }} onclick={() => (choice = { since: true })}>Since Your Review</button>
           </div>
         </div>
       </div>

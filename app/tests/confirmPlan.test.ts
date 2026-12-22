@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
+import { commitRecovery } from "../src/lib/changes.ts";
+import { approved, reviewedAction, secretRecovery } from "../src/lib/secretRecovery.ts";
 import { addLine, cutLine } from "../src/lib/liveLines.ts";
 import type { Request, confirm } from "../src/lib/confirm.svelte.ts";
 import type { Action, Failure, Plan } from "../src/lib/types.ts";
@@ -15,28 +17,42 @@ const source = fs.readFileSync(new URL("../src/lib/confirm.svelte.ts", import.me
 const compiled = compileModule(ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), { filename: "confirm.svelte.js", generate: "client" }).js.code
   .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
 
-function fixture() {
+function fixture(confirmEnabled = false) {
   const plans = new Map<string, ReturnType<typeof Promise.withResolvers<Plan>>>();
   const performed: Action[] = [];
+  const checked: Action[] = [];
+  const recheck = Promise.withResolvers<string>();
   const execution = Promise.withResolvers<string>();
+  const repeated = Promise.withResolvers<string>();
+  const final = Promise.withResolvers<string>();
+  const withoutUndo: boolean[] = [];
   const openedSettings: string[] = [];
   const openedConsole: ConsoleReference[] = [];
+  const dismissed: string[] = [];
   const globals = {
+    approved, reviewedAction,
+    errorLine: (message: string) => message,
     $: runtime,
     getCurrentWindow: () => ({ listen: async () => () => {} }),
-    prefs: { get: () => false },
+    prefs: { get: (key: string) => key === "oxbow.confirm.enabled" && confirmEnabled },
     addLine,
     cutLine,
-    windowOplog: {},
+    windowOplog: { newest: async () => null },
     windowApi: {
+      dismissSecretApproval: async (id: string) => { dismissed.push(id); },
       planAction: (action: Extract<Action, { kind: "renameBranch" }>) => {
         const plan = Promise.withResolvers<Plan>();
         plans.set(action.to, plan);
         return plan.promise;
       },
-      performAction: (action: Action) => {
+      recheckSecrets: (action: Action) => {
+        checked.push(action);
+        return recheck.promise;
+      },
+      performAction: (action: Action, bypass: boolean) => {
+        withoutUndo.push(bypass);
         performed.push(action);
-        return execution.promise;
+        return [execution, repeated, final][performed.length - 1].promise;
       },
       openSettings: async (section: string) => { openedSettings.push(section); },
       openConsole: async (target: ConsoleReference) => { openedConsole.push(target); },
@@ -48,7 +64,7 @@ function fixture() {
     plans.get(name)!.resolve({ commands: [{ display, args: [], comment: null, input: null, before: null, todo: null }], notKept: [] });
     await Promise.resolve();
   };
-  return { sheet, plans, performed, execution, reply, openedSettings, openedConsole };
+  return { sheet, plans, performed, checked, recheck, execution, repeated, final, withoutUndo, reply, openedSettings, openedConsole, dismissed };
 }
 
 const rename = (to: string): Request => ({
@@ -199,4 +215,292 @@ test("a pull with multiple rebase targets keeps Git output and opens the exact C
   assert.equal(sheet.phase, "failed");
   sheet.cancel();
   assert.equal(await done, false);
+});
+
+test("closing the second confirmation revokes the exact approval without running it", async () => {
+  const { sheet, dismissed, performed, plans } = fixture();
+  const action: Action = { kind: "commit", message: "Save work", amend: false };
+  const request: Request = {
+    title: "Commit?", body: [], button: "Commit", icon: "commit", action,
+    recover: failure => secretRecovery(failure, action, { body: [] }),
+  };
+  const failure: Failure = { kind: "secrets", secretApproval: "first", output: "", incoming: [], remoteTip: null, hook: null };
+  const result = sheet.show(request, failure);
+  await Promise.resolve();
+  const next = sheet.alternative();
+  await Promise.resolve();
+  assert.equal(sheet.planning, true);
+  assert.equal(sheet.phase, "ask");
+  assert.equal(sheet.request?.focusCancel, true);
+  plans.values().next().value!.resolve({ commands: [], notKept: [] });
+  await next;
+  assert.equal(sheet.request?.focusCancel, true);
+  sheet.cancel();
+  assert.equal(await result, false);
+  assert.deepEqual(dismissed, ["first"]);
+  assert.deepEqual(performed, []);
+});
+
+test("canceling a NoUndo-first retry revokes its comparison handle", async () => {
+  const { sheet, dismissed, execution } = fixture();
+  const action: Action = { kind: "commit", message: "Save work", amend: false };
+  const result = sheet.run({ title: "Commit?", body: [], button: "Commit", icon: "commit", action });
+  await Promise.resolve();
+  execution.reject({ kind: "noUndo", output: "No snapshot", secretApproval: "compare" });
+  await Promise.resolve();
+  assert.deepEqual(sheet.recovery?.button?.action, { ...action, secretApproval: "compare" });
+  sheet.cancel();
+  assert.equal(await result, false);
+  assert.deepEqual(dismissed, ["compare"]);
+});
+
+test("Check Again drops expired approval and opens a fresh report without executing the action", async () => {
+  const { sheet, checked, recheck, performed, plans } = fixture();
+  const action: Action = { kind: "commit", message: "Save work", amend: false };
+  const failed: Failure = { kind: "secretExpired", output: "Expired", incoming: [], remoteTip: null, hook: null };
+  const done = sheet.show({
+    title: "Commit?", body: [], button: "Commit Anyway", icon: "commit", action: { ...action, secretApproval: "expired" },
+    recover: failure => secretRecovery(failure, action, { body: [] }),
+  }, failed);
+  assert.equal(sheet.recovery?.title, "Confirmation expired");
+  assert.equal(sheet.recovery?.button?.label, "Check Again");
+  assert.equal(plans.size, 0);
+  const retry = sheet.recover();
+  assert.deepEqual(checked, [action]);
+  recheck.reject({ ...failed, kind: "secrets", secretApproval: "fresh", output: "" });
+  await retry;
+  const next = await sheet.recovery?.alt?.request();
+  assert.deepEqual(next?.action, { ...action, secretApproval: "fresh" });
+  assert.deepEqual(performed, []);
+  sheet.cancel();
+  assert.equal(await done, false);
+});
+
+test("incomplete squash checks its continuation, a clean result never commits", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { sheet, checked, recheck, performed } = fixture();
+  const done = sheet.show({
+    title: "Squash?", body: [], button: "Squash", icon: "commit",
+    action: { kind: "merge", method: "squash", message: "Save work", branch: "topic" },
+  }, { kind: "secretScan", output: "Incomplete", incoming: [], remoteTip: null, hook: null });
+  assert.equal(sheet.recovery?.title, "Secrets check incomplete");
+  const retry = sheet.recover();
+  assert.deepEqual(checked, [{ kind: "continue", message: null }]);
+  recheck.resolve("");
+  await retry;
+  assert.equal(await done, false);
+  assert.deepEqual(performed, []);
+});
+
+test("the commit override shows an ellipsis exactly when it asks before executing", async () => {
+  for (const enabled of [false, true]) for (const amend of [false, true]) {
+    for (const kind of ["check", "hook", "secrets"] as const) {
+      const { sheet, plans, performed } = fixture(enabled);
+      const action = { kind: "commit", message: "Save work", amend } as const;
+      const failure: Failure = { kind, output: "", incoming: [], remoteTip: null, hook: null,
+        secretApproval: kind === "secrets" ? "once" : undefined };
+      const verb = amend ? "Amend" : "Commit";
+      const ask = enabled || kind === "secrets";
+      sheet.show({ title: verb, body: [], button: verb, icon: "commit", action,
+        recover: f => commitRecovery(f, action, action.message, "main") }, failure);
+      await Promise.resolve();
+      assert.equal(sheet.alternativeLabel, verb + (kind === "hook" ? " Without Hook" : " Anyway") + (ask ? "…" : ""));
+      const next = sheet.alternative();
+      await Promise.resolve();
+      if (ask) plans.values().next().value!.resolve({ commands: [], notKept: [] });
+      await next;
+      assert.equal(sheet.phase, ask ? "ask" : "running");
+      assert.equal(sheet.recovering, false);
+      if (ask) {
+        assert.equal(sheet.request?.button, verb + " Anyway");
+        assert.deepEqual(performed, []);
+        sheet.cancel();
+      } else {
+        const flag = kind === "hook" ? { noVerify: true } : { skipChecks: true };
+        assert.deepEqual(performed, [{ ...action, ...flag }]);
+      }
+    }
+  }
+});
+
+test("Check Again after staging in Fix uses the post-stage expectation on each check", async () => {
+  const { sheet, recheck, checked, performed } = fixture();
+  const expect = { head: "head", branch: "main", upstream: null, remotes: "", files: "before" };
+  const retryFixExpect = { ...expect, files: "after" };
+  const action: Action = { kind: "fix", expect, fix: { kind: "addToLast", paths: ["demo"] } };
+  const failed: Failure = { kind: "secretScan", output: "Incomplete", incoming: [], remoteTip: null, hook: null };
+  const done = sheet.show({
+    title: "Add?", body: [], button: "Add", icon: "commit", action,
+  }, { ...failed, retryFixExpect });
+  const retry = sheet.recover();
+  recheck.reject(failed);
+  await retry;
+  await sheet.recover();
+  assert.deepEqual(checked, Array(2).fill({ ...action, expect: retryFixExpect }));
+  assert.equal(action.expect.files, "before");
+  assert.deepEqual(performed, []);
+  sheet.cancel();
+  assert.equal(await done, false);
+});
+
+test("Continue Without Undo stays with a retry through a second secrets confirmation", async () => {
+  const actions: Action[] = [
+    { kind: "commit", message: "Save work", amend: false },
+    { kind: "addToCommit", commit: "head" },
+    { kind: "fix", expect: { head: "head", branch: "main", upstream: null, remotes: "", files: "before" }, fix: { kind: "addToLast", paths: ["demo"] } },
+  ];
+  for (const action of actions) {
+    const { sheet, plans, performed, execution, repeated, final, withoutUndo } = fixture();
+    const done = sheet.run({
+      title: "Save?", body: [], button: "Save", icon: "commit", action,
+      recover: failure => secretRecovery(failure, action, { body: [] }),
+    });
+    await Promise.resolve();
+    execution.reject({ kind: "noUndo", output: "No snapshot", secretApproval: "compare" });
+    await Promise.resolve();
+    sheet.recover();
+    assert.deepEqual(withoutUndo, [false, true]);
+    const failed: Failure = { kind: "secrets", secretApproval: "fresh", output: "", incoming: [], remoteTip: null, hook: null,
+      retryFixExpect: action.kind === "fix" ? { ...action.expect, files: "after" } : undefined };
+    repeated.reject(failed);
+    await Promise.resolve();
+    const next = sheet.alternative();
+    await Promise.resolve();
+    plans.values().next().value!.resolve({ commands: [], notKept: [] });
+    await next;
+    assert.equal(sheet.request?.withoutUndo, true);
+    sheet.go();
+    assert.deepEqual(withoutUndo, [false, true, true]);
+    assert.deepEqual(performed[2], approved(action, failed));
+    final.reject({ kind: "changed", output: "Changed" });
+    await Promise.resolve();
+    sheet.cancel();
+    assert.equal(await done, false);
+  }
+});
+
+test("a stopped squash leaves both approvals behind when Continue opens", async () => {
+  const { sheet, plans, execution, repeated, final, withoutUndo, performed } = fixture();
+  const next: Action = { kind: "continue", message: null };
+  const done = sheet.run({
+    title: "Squash?", body: [], button: "Squash", icon: "commit",
+    action: { kind: "merge", method: "squash", message: "Original", branch: "topic" },
+    recover: () => ({
+      title: "Squash stopped before commit", body: [], icon: "key", tone: "warn", note: "",
+      alt: { label: "Continue…", request: () => ({
+        title: "Commit?", body: [], button: "Commit", icon: "commit", action: next, always: true,
+      }) },
+    }),
+  });
+  await Promise.resolve();
+  execution.reject({ kind: "noUndo", output: "No snapshot" });
+  await Promise.resolve();
+  sheet.recover();
+  repeated.reject({ kind: "secrets", output: "" });
+  await Promise.resolve();
+  const open = sheet.alternative();
+  await Promise.resolve();
+  plans.values().next().value!.resolve({ commands: [], notKept: [] });
+  await open;
+  assert.equal(sheet.request?.withoutUndo, undefined);
+  sheet.go();
+  assert.deepEqual(withoutUndo, [false, true, false]);
+  assert.deepEqual(performed[2], next);
+  final.reject({ kind: "noUndo", output: "New snapshot", secretApproval: "new" });
+  await Promise.resolve();
+  assert.deepEqual(sheet.recovery?.button?.action, { ...next, secretApproval: "new" });
+  sheet.cancel();
+  assert.equal(await done, false);
+});
+
+test("unstaging and closing a tab release the prompt and retained output", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const close of [false, true]) {
+    const { sheet, dismissed, execution, performed, plans } = fixture();
+    const action: Action = { kind: "commit", message: "Save", amend: false };
+    const done = sheet.show({
+      ...rename("review"), action, recover: f => secretRecovery(f, action, { body: [] }),
+    }, { kind: "secrets", secretApproval: "release", output: "", incoming: [], remoteTip: null, hook: null,
+      secrets: [{ path: "a", canUnstage: true, line: 1, masked: "***", kind: "Password" }] });
+    plans.values().next().value!.resolve({ commands: [], notKept: [] });
+    if (close) sheet.dispose();
+    else {
+      sheet.recover();
+      assert.deepEqual(performed, [{ kind: "unstage", paths: ["a"] }]);
+      sheet.onEvent({ kind: "command", display: "git restore --staged a" });
+      execution.resolve("");
+    }
+    assert.equal(await done, !close);
+    assert.deepEqual(dismissed, ["release"]);
+    assert.deepEqual(sheet.lines, []);
+    assert.deepEqual(sheet.commands, []);
+  }
+});
+
+test("recovery runs once and a stale result cannot dismiss the next dialog", async () => {
+  for (const mode of ["act", "alternative"] as const) {
+    const { sheet } = fixture();
+    let count = 0;
+    const gate = Promise.withResolvers<void>();
+    const run = async () => { count++; await gate.promise; return "Old"; };
+    const done = sheet.show({ ...rename("first"), recover: () => ({
+      title: "Retry", body: [], tone: "warn", icon: "key",
+      act: { label: "Reload", run }, alt: { label: "Again", request: async () => { await run(); return rename("old"); } },
+    }) }, { kind: "other", output: "", incoming: [], remoteTip: null, hook: null });
+    const first = sheet[mode]();
+    await sheet[mode]();
+    assert.equal(count, 1);
+    assert.equal(sheet.recovering, true);
+    sheet.cancel();
+    assert.equal(await done, false);
+    const next = sheet.show({ ...rename("next"), title: "New" }, { kind: "other", output: "", incoming: [], remoteTip: null, hook: null });
+    gate.resolve();
+    await first;
+    assert.equal(sheet.request?.title, "New");
+    assert.equal(sheet.toast, null);
+    sheet.cancel();
+    assert.equal(await next, false);
+  }
+});
+
+test("Check Again keeps a multiline continuation and handles cancellation and errors", async () => {
+  for (const kind of ["cancelled", "other"] as const) {
+    const { sheet, checked, recheck, performed } = fixture();
+    const action: Action = { kind: "continue", message: "Title\n\n#123 edited" };
+    const failure: Failure = { kind: "secretScan", output: "Incomplete", incoming: [], remoteTip: null, hook: null };
+    const done = sheet.show({ ...rename("continue"), action }, failure);
+    const retry = sheet.recover();
+    assert.deepEqual(checked, [action]);
+    recheck.reject({ ...failure, kind });
+    await retry;
+    if (kind === "other") {
+      assert.equal(sheet.failure?.kind, "other");
+      sheet.cancel();
+    }
+    assert.equal(await done, false);
+    assert.deepEqual(performed, []);
+  }
+});
+
+test("a request arriving after disposal resolves without opening a sheet", { timeout: 1000 }, async () => {
+  const { sheet, plans, performed } = fixture();
+  sheet.dispose();
+  assert.equal(await sheet.run(rename("late")), false);
+  assert.equal(sheet.request, null);
+  assert.equal(plans.size, 0);
+  assert.deepEqual(performed, []);
+});
+
+test("cancelling a multi-step action keeps its total in the toast and releases the steps", async () => {
+  const { sheet, execution } = fixture();
+  const action: Action = { kind: "commit", message: "Save work", amend: false };
+  const done = sheet.run({ title: "Commit?", body: [], button: "Commit", icon: "commit", action });
+  await Promise.resolve();
+  sheet.onEvent({ kind: "parts", names: ["one", "two", "three"] });
+  for (const name of ["one", "two"]) sheet.onEvent({ kind: "part", name, state: "done", error: null, inner: null });
+  execution.reject({ kind: "cancelled", output: "", incoming: [], remoteTip: null, hook: null });
+  assert.equal(await done, false);
+  assert.deepEqual(sheet.parts, []);
+  assert.equal(sheet.toast?.text, "Stopped after 2 of 3. Nothing else was run.");
+  sheet.dispose();
 });

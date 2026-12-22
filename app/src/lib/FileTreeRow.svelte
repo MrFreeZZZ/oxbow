@@ -9,9 +9,9 @@
   } = $props();
 </script>
 
-<div class="tree-row" class:leaf={folderOpen === undefined} data-file-tree-key={fileKey} style:--tree-depth={depth}>
+<div class={["tree-row", { leaf: folderOpen === undefined }]} data-file-tree-key={fileKey} style:--tree-depth={depth}>
   {@render children()}
-  <span class="guides" class:branch={folderOpen} aria-hidden="true">
+  <span class={["guides", { branch: folderOpen }]} aria-hidden="true">
     {#each Array(depth + Number(!!folderOpen)) as _, level (level)}
       <span class="guide" style:--tree-depth={level}></span>
     {/each}

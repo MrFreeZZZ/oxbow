@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick, untrack, type Snippet } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { openMenuWithKey } from "./changesMenu";
@@ -64,14 +65,14 @@
 </script>
 
 {#snippet fileRow(file: FileChange)}
-  {@const meta = metadata?.get(file.path)}
+  {const meta = $derived(metadata?.get(file.path))}
   <FileListRow fileKey={historyFileKey(id, file.path)} target={file} change={file} counts={counted}
     selected={current === file.path}
     onclick={(e) => { e.currentTarget.focus({ preventScroll: true }); onOpen(file.path, false); }}
     oncontextmenu={(e) => onMenu(e, file)} onkeydown={(e) => keydown(e, file)}>
     {#snippet actions()}
       {#if meta?.last}
-        {@const sha = meta.last}
+        {const sha = $derived(meta.last)}
         <button class="sha mono" aria-label="Open commit {shortId(sha)}"
           data-tooltip={`Latest change on ${meta.onlyBase ? base : target} · ${shortId(sha)}`}
           onclick={() => onCommit(sha)}>{meta.onlyBase ? "Only " + base : shortId(sha)}</button>
@@ -80,7 +81,7 @@
   </FileListRow>
 {/snippet}
 
-<div bind:this={root} use:registerHistoryFiles={view} style:--file-deletion-width={fileDeletionWidth(files)}>
+<div bind:this={root} {@attach fromAction(registerHistoryFiles, () => view)} style:--file-deletion-width={fileDeletionWidth(files)}>
   <FileList variant="compare" sharedMode externalTrigger bind:trigger total={source.length} {source} noMatches={!files.length}
     partial={counted ? undefined : "Binary counts may be incomplete."} filter={query} {onFilter} onFilterCleared={revealSelection} {color}>
     {#if !files.length}

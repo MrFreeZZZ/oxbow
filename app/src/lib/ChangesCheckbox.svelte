@@ -7,7 +7,7 @@
   } = $props();
 </script>
 
-<button class="tick" class:on class:some class:heading={placement === "heading"}
+<button class={["tick", { on, some, heading: placement === "heading" }]}
   role="checkbox" aria-checked={some ? "mixed" : on} tabindex="-1" aria-label={label}
   data-tooltip={title} {disabled} {onclick}>
   <CheckboxMark {on} {some} />

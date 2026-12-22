@@ -68,7 +68,7 @@
   {#snippet children(close)}
     <div class="heading">{parsed.text ? `Search “${parsed.text}” in` : "Search in"}</div>
     {#each modes as m (m.mode)}
-      <button class="mode" class:on={m.mode === parsed.mode} role="menuitemradio" aria-checked={m.mode === parsed.mode} onclick={() => { search.pick(m.mode); close(); }}>
+      <button class={["mode", { on: m.mode === parsed.mode }]} role="menuitemradio" aria-checked={m.mode === parsed.mode} onclick={() => { search.pick(m.mode); close(); }}>
         <span class="check">{#if m.mode === parsed.mode}<LucideIcon name="check" size={14} />{/if}</span>
         <span class="what">
           <span class="name">{m.menu}</span>

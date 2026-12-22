@@ -38,7 +38,7 @@
   }
 </script>
 
-<div class="picker" class:commit={isCompareSha(value)}>
+<div class={["picker", { commit: isCompareSha(value) }]}>
   <button bind:this={trigger} class="toolbar-control toolbar-picker field" aria-label={label + " " + compareLabel(value)}
     aria-describedby={subject ? subjectId : undefined} data-tooltip={subject ? value + " · " + subject : value}
     onclick={() => open = !open} aria-haspopup="dialog" aria-expanded={open}>
@@ -49,7 +49,7 @@
     {/if}
     <span class="text">
       <span class="label">{label}</span>
-      <span class="value" class:mono={isCompareSha(value)}>{compareLabel(value)}</span>
+      <span class={["value", { mono: isCompareSha(value) }]}>{compareLabel(value)}</span>
       {#if subject}<span id={subjectId} class="subject">{subject}</span>{/if}
     </span>
     <LucideIcon name="chevron-down" size={13} color="var(--text2)" />

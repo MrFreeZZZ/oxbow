@@ -7,17 +7,22 @@ import { pathToFileURL } from "node:url";
 import { packWorkbench, pickWorkbenchColors } from "../app/src/lib/workbenchTheme.ts";
 
 const output = new URL("../app/src/lib/workbenchColors.json", import.meta.url);
-let ts;
+let ts, api;
 
-export function readWorkbenchSource(file, active = new Set()) {
+export function readWorkbenchSource(file) {
+  ts ??= createRequire(new URL("../app/package.json", import.meta.url))("typescript/sync");
+  api ??= new ts.API();
+  return readTheme(file, new Set(), api);
+}
+
+function readTheme(file, active, api) {
   const path = realpathSync(file);
   if (active.has(path)) throw new Error(`Circular theme include: ${file}`);
   active.add(path);
-  ts ??= createRequire(new URL("../app/package.json", import.meta.url))("typescript");
-  const { config, error } = ts.parseConfigFileTextToJson(path, readFileSync(path, "utf8"));
-  if (error) throw new Error(`${file}: ${ts.flattenDiagnosticMessageText(error.messageText, "\n")}`);
+  const { config, error } = api.parseConfigFileTextToJson(path, readFileSync(path, "utf8"));
+  if (error) throw new Error(`${file}: ${ts.flattenDiagnosticMessage(error, "\n")}`);
   if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error(`Expected a theme object in ${file}`);
-  const parent = typeof config.include === "string" ? readWorkbenchSource(resolve(dirname(path), config.include), active) : null;
+  const parent = typeof config.include === "string" ? readTheme(resolve(dirname(path), config.include), active, api) : null;
   return {
     colors: { ...parent?.colors, ...config.colors },
     rules: (parent?.rules ?? []).concat(config.tokenColors ?? []),

@@ -41,7 +41,7 @@
   }
 </script>
 
-<div class="field search-control" class:active>
+<div class={["field search-control", { active }]}>
   <LucideIcon name="search" size={13} />
   <input
     bind:this={input}
@@ -55,15 +55,14 @@
     data-tooltip={withKeys(label, combo("find"))}
   />
   <button
-    class="case"
-    class:on={model.find.matchCase}
+    class={["case", { on: model.find.matchCase }]}
     onclick={() => (model.find = { ...model.find, matchCase: !model.find.matchCase })}
     aria-pressed={model.find.matchCase}
     aria-label="Match case"
     data-tooltip={model.find.matchCase ? "Matching letter case" : "Ignoring letter case"}>Aa</button
   >
   {#if active}
-    <span class="place" class:pending={model.pending} aria-live="polite" aria-busy={model.pending}>
+    <span class={["place", { pending: model.pending }]} aria-live="polite" aria-busy={model.pending}>
       {model.found.count && model.found.at < 0 ? `– of ${model.found.count}` : model.found.count ? `${model.found.at + 1} of ${model.found.count}` : "None"}
     </span>
     <button class="arrow" onclick={() => model.findStep(-1)} disabled={!model.found.count} aria-label="Previous match" data-tooltip={withKeys("Previous Match", "Shift+Enter")}>

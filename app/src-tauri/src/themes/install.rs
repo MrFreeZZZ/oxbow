@@ -37,7 +37,7 @@ impl Prepared {
         slot: &str,
         variant: &str,
         validate: impl FnOnce(settings::Settings) -> CommandResult<settings::Settings>,
-    ) -> CommandResult<(ThemeCatalog, settings::Settings)> {
+    ) -> CommandResult<(ThemeCatalog, preferences::PreparedSettings)> {
         let _guard = lock(root)?;
         let before = latest(root, current)?;
         let existing = self.duplicate(&before);
@@ -61,12 +61,14 @@ impl Prepared {
         };
         let mut values = validate(raw.clone())?;
         values.insert(slot.into(), id.into());
+        let prepared = preferences::PreparedSettings::for_theme(values, &raw)?;
+        let values = &prepared.values;
         if next != before {
-            publish(root, Some(self), &before, &next, &raw, &values, |_| Ok(()))?;
-        } else if values != raw {
-            replace_settings(&file, &raw, &values)?;
+            publish(root, Some(self), &before, &next, &raw, values, |_| Ok(()))?;
+        } else if values != &raw {
+            replace_settings(&file, &raw, values)?;
         }
-        Ok((next, values))
+        Ok((next, prepared))
     }
 
     pub(super) fn new(package: CandidatePackage) -> CommandResult<Self> {
@@ -200,7 +202,7 @@ pub(crate) struct Plan {
 
 pub(crate) enum Change {
     Conflict(Plan),
-    Applied(ThemeCatalog, settings::Settings, Option<String>),
+    Applied(ThemeCatalog, preferences::PreparedSettings, Option<String>),
 }
 
 fn latest(root: &Path, current: &ThemeCatalog) -> CommandResult<ThemeCatalog> {
@@ -361,9 +363,12 @@ impl Plan {
                 }
             }
         }
-        publish(root, candidate.as_ref(), &before, &next, &raw, &values, |_| Ok(()))?;
+        let prepared = preferences::PreparedSettings::for_theme(values, &raw)?;
+        publish(root, candidate.as_ref(), &before, &next, &raw, &prepared.values, |_| {
+            Ok(())
+        })?;
         let warning = retire(root, self.previous, trash).err();
-        Ok(Change::Applied(next, values, warning))
+        Ok(Change::Applied(next, prepared, warning))
     }
 }
 
@@ -500,12 +505,11 @@ fn directory(path: &Path) -> CommandResult<std::path::PathBuf> {
     Ok(path.to_owned())
 }
 
-fn settings_text(values: &settings::Settings) -> CommandResult<String> {
-    Ok(serde_json::to_string_pretty(values).map_err(|e| e.to_string())? + "\n")
-}
-
+// Recovery restores only theme keys. Preserve unrelated edits even if their rules are invalid.
 fn replace_settings(path: &Path, before: &settings::Settings, after: &settings::Settings) -> CommandResult<()> {
-    replace_checked(path, &settings_text(after)?, || check_settings(path, before))
+    let mut staged = settings::stage_unique(path, &settings::settings_text(after)?).map_err(io)?;
+    check_settings(path, before)?;
+    staged.commit().map_err(io)
 }
 
 fn check_settings(path: &Path, before: &settings::Settings) -> CommandResult<()> {
@@ -516,7 +520,10 @@ fn check_settings(path: &Path, before: &settings::Settings) -> CommandResult<()>
 }
 
 fn write_new(path: &Path, text: &str) -> CommandResult<()> {
-    let mut file = File::create_new(path).map_err(io)?;
+    write_created(path, File::create_new(path).map_err(io)?, text)
+}
+
+fn write_created(path: &Path, mut file: File, text: &str) -> CommandResult<()> {
     if let Err(error) = file.write_all(text.as_bytes()).and_then(|_| file.sync_all()) {
         drop(file);
         let _ = fs::remove_file(path);
@@ -748,7 +755,7 @@ fn publish(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
     };
-    let text = settings_text(after)?;
+    let text = (before != after).then(|| settings::settings_text(after)).transpose()?;
     let id = Uuid::new_v4().to_string();
     let tmp = file.with_extension(format!("{id}.new"));
     let packages = directory(&dir)?.join("packages");
@@ -776,7 +783,7 @@ fn publish(
     let mut journal = Journal {
         // A pre-existing revision is never ours to discard on rollback.
         pending: package.filter(|_| revision.is_some()).map(PendingRevision::new),
-        settings_tmp: (before != after).then(|| (id, digest(text.as_bytes()))),
+        settings_tmp: text.as_ref().map(|text| (id, digest(text.as_bytes()))),
         previous: previous.clone(),
         generation: next.generation,
         checksum: digest(index.as_bytes()),
@@ -804,13 +811,14 @@ fn publish(
             }
             Ok(())
         })?;
-        if before != after {
-            write_new(&tmp, &text)?;
+        if let Some(text) = &text {
+            write_created(&tmp, settings::create_private(&tmp).map_err(io)?, text)?;
         }
         stage(Stage::Indexed)?;
         check_settings(&file, before)?;
-        if before != after {
+        if text.is_some() {
             fs::rename(&tmp, &file).map_err(io)?;
+            settings::invalidate(&file);
         }
         stage(Stage::Saved)?;
         stage(Stage::Committed)
@@ -892,6 +900,83 @@ mod tests {
         Ok(after)
     }
 
+    #[cfg(unix)]
+    fn assert_private(root: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(root.join("settings.json")).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn recovery_restores_only_theme_keys_even_with_external_invalid_rules() {
+        for stage in [Stage::Indexed, Stage::Saved] {
+            let dir = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+            let root = dir.path();
+            let file = root.join("settings.json");
+            let log = root.join("themes/journal.json");
+            assert!(std::panic::catch_unwind(|| install(root, &duo(), Some(stage))).is_err());
+            if stage == Stage::Indexed {
+                let journal: Journal = serde_json::from_slice(&fs::read(&log).unwrap()).unwrap();
+                let tmp = file.with_extension(format!("{}.new", journal.settings_tmp.unwrap().0));
+                fs::rename(tmp, &file).unwrap();
+            }
+            let mut values = settings::cached(&file).unwrap();
+            values.insert(
+                "oxbow.secrets.patterns".into(),
+                serde_json::json!([{"kind":"text","pattern":"["}]),
+            );
+            fs::write(&file, json(&values).unwrap()).unwrap();
+            values.remove("oxbow.theme.dark").unwrap();
+            drop(read_guard(root).unwrap());
+            assert!(!log.exists());
+            assert_eq!(settings::cached(&file).unwrap(), values);
+            #[cfg(unix)]
+            assert_private(root);
+            drop(lock(root).unwrap());
+        }
+    }
+
+    #[test]
+    fn an_index_only_update_does_not_rewrite_or_validate_invalid_settings() {
+        let dir = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+        let root = dir.path();
+        let old = install(root, &duo(), None).unwrap();
+        let file = root.join("settings.json");
+        let mut values = settings::read(&file).unwrap();
+        values.insert("oxbow.secrets.patterns".into(), true.into());
+        let original = json(&values).unwrap();
+        fs::write(&file, &original).unwrap();
+        let candidate = revised();
+        let plan = change(root, &old, Some(&candidate));
+        plan.apply(
+            root,
+            &old,
+            Some(candidate),
+            || Ok(()),
+            |_| Err("Trash unavailable".into()),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+        let current = ThemeCatalog::read(root).unwrap();
+        let removal = change(root, &current, None);
+        assert!(removal.apply(root, &current, None, || Ok(()), |_| panic!()).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+    }
+
+    #[test]
+    fn oversized_theme_settings_never_reach_the_journal() {
+        let dir = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+        let root = dir.path();
+        let file = root.join("settings.json");
+        let original = format!(r#"{{"other":"{}"}}"#, "x".repeat(settings::MAX_SETTINGS - 15));
+        fs::write(&file, &original).unwrap();
+        assert!(install(root, &duo(), None).unwrap_err().contains("8 MiB"));
+        assert!(!root.join("themes/journal.json").exists());
+        assert_eq!(fs::read_to_string(file).unwrap(), original);
+    }
+
     #[test]
     fn install_selects_second_variant() {
         let dir = oxbow_core::cli::private_temp_folder("theme-").unwrap();
@@ -917,6 +1002,8 @@ mod tests {
             settings::read(&dir.path().join("settings.json")).unwrap()["oxbow.theme.dark"],
             selected.id
         );
+        #[cfg(unix)]
+        assert_private(dir.path());
     }
 
     #[test]
@@ -1007,9 +1094,11 @@ mod tests {
                 Ok,
             )
             .unwrap();
-        assert_eq!(settings["oxbow.theme.dark"], first.installed[0].id);
+        assert_eq!(settings.values["oxbow.theme.dark"], first.installed[0].id);
         assert_eq!(next, first);
         assert_eq!(ThemeCatalog::read(dir.path()).unwrap(), first);
+        #[cfg(unix)]
+        assert_private(dir.path());
     }
 
     #[test]
@@ -1035,8 +1124,14 @@ mod tests {
         assert!(apply().is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), "{broken");
         assert_eq!(ThemeCatalog::read(root).unwrap(), current);
+        let invalid = r#"{"oxbow.secrets.patterns":[{"kind":"text","pattern":"["}]}"#;
+        fs::write(&file, invalid).unwrap();
+        assert_eq!(apply().err().unwrap(), "Secret pattern 1 is invalid.");
+        assert_eq!(fs::read_to_string(&file).unwrap(), invalid);
+        assert_eq!(ThemeCatalog::read(root).unwrap(), current);
         fs::write(file, text).unwrap();
-        let (next, values) = apply().unwrap();
+        let (next, prepared) = apply().unwrap();
+        let values = prepared.values;
         assert_eq!(next.generation, 2);
         assert_eq!(next.installed.len(), 4);
         assert_eq!(values["oxbow.theme.dark"], current.installed[1].id);
@@ -1365,6 +1460,8 @@ mod tests {
         assert_eq!(plan.replacements.len(), 3);
         plan.apply(root, &old, None, || Ok(()), |_| Err("Trash unavailable".into()))
             .unwrap();
+        #[cfg(unix)]
+        assert_private(root);
         assert!(ThemeCatalog::read(root).unwrap().installed.is_empty());
         let next = settings::read(&file).unwrap();
         assert_eq!(next.len(), 2);
@@ -1388,6 +1485,8 @@ mod tests {
         plan.apply(root, &old, Some(candidate), || Ok(()), |_| Err("unavailable".into()))
             .unwrap();
         assert!(settings::read(&root.join("settings.json")).unwrap().is_empty());
+        #[cfg(unix)]
+        assert_private(root);
     }
 
     #[test]

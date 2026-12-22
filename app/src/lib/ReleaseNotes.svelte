@@ -29,7 +29,7 @@
 
 {#snippet content(items: Token[], depth = 0, context = "")}
   {#each items as item}
-    {@const token = item as MarkedToken}
+    {const token = $derived(item as MarkedToken)}
     {#if depth > 32}
       {token.raw}
     {:else if token.type === "heading"}
@@ -72,7 +72,7 @@
     {:else if token.type === "del"}
       <del>{@render content(token.tokens, depth + 1)}</del>
     {:else if token.type === "link"}
-      {@const title = linkTitle(token.href)}
+      {const title = $derived(linkTitle(token.href))}
       {#if title}
         <button class="link" data-tooltip={title} aria-label={context ? `${token.text} for ${context}` : undefined}
           onclick={() => open(token.href)}>{@render content(token.tokens, depth + 1)}</button>

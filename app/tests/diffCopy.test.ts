@@ -1,29 +1,39 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
-import ts from "typescript";
+import { divAttributes } from "./markup.ts";
+import * as ts from "./transpile.ts";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
 import { splitForFile } from "../src/lib/diffRows.ts";
 
 const view = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.url), "utf8");
+const bindings = divAttributes(view, "selectable").filter(attr => {
+  if (attr.type !== "AttachTag" || attr.expression.type !== "CallExpression") return false;
+  const action = attr.expression.callee;
+  return action?.type === "Identifier" && action.name === "copyRoot";
+});
+assert.equal(bindings.length, 1, "Expected one copyRoot attachment on the selectable code");
+const attachment = view.slice(bindings[0].start + "{@attach".length, bindings[0].end - 1);
 const state = view.slice(view.indexOf("  let copySelection"), view.indexOf("  const syntaxBlocks"));
 const lifecycle = view.slice(view.indexOf("  const codeRoots"), view.indexOf("  function beginMouseSelection"));
 const selection = view.slice(view.indexOf("  function codeSelection"), view.indexOf("  function lineSelection"));
 const events = view.slice(view.indexOf("  function beginMouseSelection"), view.indexOf("  function copyCode"));
 const source = `
-  function start(code, action, split = false, fullWidthOneSided = false) {
+  function start(code, split = false, fullWidthOneSided = false) {
     let active = $state(true);
     let diff = $state.raw({ file: { path: "same.txt" } });
+    let cut = $state.raw(null);
     const scope = { isActive: () => active };
     const copyParts = () => {};
     ${state}
     ${lifecycle}
     ${selection}
     ${events}
-    action(code, copyRoot, () => [diff, null]);
+    attach(code, () => ${attachment});
     return {
       replace: (next) => diff = next,
+      setCut: (next) => cut = next,
       setActive: (value) => active = value,
       select: () => copySelection = { code, x: 0, y: 0 },
       selected: () => copySelection?.code,
@@ -40,6 +50,12 @@ const compiled = compileModule(ts.transpile(source, { target: ts.ScriptTarget.ES
   filename: "diffCopy.svelte.js", generate: "client",
 }).js.code.replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
 
+function fixture(Element: unknown, document: unknown) {
+  return Function("$", "untrack", "attach", "Element", "document", "splitForFile", `${compiled}; return start;`)(
+    runtime, runtime.untrack, runtime.attach, Element, document, splitForFile,
+  );
+}
+
 test("copy accepts full-width selections in Side by Side but still requires a side for modified files", (t) => {
   class ElementRef {
     closest(selector: string) { return selector === ".code.selectable" ? code : null; }
@@ -50,15 +66,21 @@ test("copy accepts full-width selections in Side by Side but still requires a si
   const document = { getSelection: () => ({
     anchorNode: line, focusNode: line, rangeCount: 1, isCollapsed: false, getRangeAt: () => ({}), removeAllRanges() {},
   }) };
-  const start = Function("$", "untrack", "Element", "document", "splitForFile", `${compiled}; return start;`)(
-    runtime, runtime.untrack, ElementRef, document, splitForFile,
-  );
+  const start = fixture(ElementRef, document);
   let copy!: ReturnType<typeof start>;
-  t.after(runtime.effect_root(() => { copy = start(code, runtime.action, true, true); }));
+  t.after(runtime.effect_root(() => { copy = start(code, true, true); }));
   for (const status of ["added", "deleted", "untracked", "modified"]) {
     copy.replace({ file: { path: "same.txt", status } });
     runtime.flush();
     assert.equal(copy.selection()?.code, status === "modified" ? undefined : code, status);
+  }
+  const diff = { file: { path: "same.txt", status: "added" } };
+  copy.replace(diff);
+  runtime.flush();
+  for (const cut of [{ lines: [3] }, null]) {
+    copy.setCut(cut);
+    runtime.flush();
+    assert.deepEqual(copy.selection()?.root, [diff, cut]);
   }
 });
 
@@ -71,11 +93,9 @@ test("copy selection expires when the same path shows a new diff or its tab is l
   const document = {
     getSelection: () => ({ anchorNode: anchor, removeAllRanges: () => { anchor = null; } }),
   };
-  const start = Function("$", "untrack", "Element", "document", `${compiled}; return start;`)(
-    runtime, runtime.untrack, Code, document,
-  );
+  const start = fixture(Code, document);
   let copy!: ReturnType<typeof start>;
-  const stop = runtime.effect_root(() => { copy = start(code, runtime.action); });
+  const stop = runtime.effect_root(() => { copy = start(code); });
   const select = () => {
     anchor = code;
     copy.select();
@@ -120,11 +140,9 @@ test("a caret pins its lazy block for Shift-click until a click outside", () => 
   const line = new ElementRef();
   const outside = new ElementRef();
   const document = { getSelection: () => ({ anchorNode: line, isCollapsed: true, removeAllRanges() {} }) };
-  const start = Function("$", "untrack", "Element", "document", `${compiled}; return start;`)(
-    runtime, runtime.untrack, ElementRef, document,
-  );
+  const start = fixture(ElementRef, document);
   let copy!: ReturnType<typeof start>;
-  const stop = runtime.effect_root(() => { copy = start(code, runtime.action); });
+  const stop = runtime.effect_root(() => { copy = start(code); });
   try {
     runtime.flush();
     copy.click(line);

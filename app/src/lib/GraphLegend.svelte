@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { popoverEscape } from "./popoverEscape";
   // "How to Read the Graph": what each mark of the graph means, each with an example from the
@@ -79,18 +80,18 @@
 </script>
 
 <span class="anchor">
-  <button class="legend-button" class:on={open} onclick={() => (open = !open)} aria-expanded={open} aria-label="How to read the graph" data-tooltip="How to Read the Graph">
+  <button class={["legend-button", { on: open }]} onclick={() => (open = !open)} aria-expanded={open} aria-label="How to read the graph" data-tooltip="How to Read the Graph">
     <LucideIcon name="circle-help" size={15} />
   </button>
   {#if open}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="catcher" onclick={() => (open = false)}></div>
-    <div class="pop" role="dialog" use:popoverEscape={() => (open = false)} aria-label="How to read the graph">
+    <div class="pop" role="dialog" {@attach fromAction(popoverEscape, () => () => (open = false))} aria-label="How to read the graph">
       <span class="title">How to Read the Graph</span>
       <span class="lead">Examples come from this repository: click one to find it in the graph.</span>
       <ul>
         {#each entries as entry (entry.mark)}
-          {@const c = entry.row?.graph.color ?? (entry.mark === "noBranch" ? NO_BRANCH : 4)}
+          {const c = $derived(entry.row?.graph.color ?? (entry.mark === "noBranch" ? NO_BRANCH : 4))}
           <li>
             <svg class="glyph" viewBox="0 0 44 34" aria-hidden="true">
               {#if entry.mark === "head"}
@@ -105,24 +106,24 @@
                 <path d="M32 0V9C32 17 14 17 14 26" stroke={lane(c)} stroke-width="2" fill="none" />
                 <circle cx="32" cy="8" r="4" fill={lane(c)} />
               {:else if entry.mark === "merge" || entry.mark === "fork" || entry.mark === "mergeFork" || entry.mark === "unpushed" || entry.mark === "cut" || entry.mark === "noBranch"}
-                {@const row = entry.row}
-                {@const merge = row ? isMerge(row) : entry.mark === "merge" || entry.mark === "mergeFork"}
-                {@const fork = row ? isFork(row) : entry.mark === "fork" || entry.mark === "mergeFork"}
-                {@const unpushed = row?.unpushed ?? entry.mark === "unpushed"}
-                {@const hollow = unpushed && !merge}
-                {@const hidden = entry.mark === "cut" ? row?.graph.cuts?.[0] : undefined}
-                {@const color = lane(c)}
-                {@const y = entry.mark === "cut" ? 13 : 17}
-                {@const radius = 4}
-                {@const dash = unpushed ? "2 5" : undefined}
+                {const row = $derived(entry.row)}
+                {const merge = $derived(row ? isMerge(row) : entry.mark === "merge" || entry.mark === "mergeFork")}
+                {const fork = $derived(row ? isFork(row) : entry.mark === "fork" || entry.mark === "mergeFork")}
+                {const unpushed = $derived(row?.unpushed ?? entry.mark === "unpushed")}
+                {const hollow = $derived(unpushed && !merge)}
+                {const hidden = $derived(entry.mark === "cut" ? row?.graph.cuts?.[0] : undefined)}
+                {const color = $derived(lane(c))}
+                {const y = $derived(entry.mark === "cut" ? 13 : 17)}
+                {const radius = $derived(4)}
+                {const dash = $derived(unpushed ? "2 5" : undefined)}
                 <path d={hidden && hidden.from === hidden.to ? "M14 0V13" : "M14 0V34"} stroke={color} stroke-width={c === 0 ? 3 : 2} stroke-dasharray={dash} stroke-linecap="round" />
                 {#if fork}
-                  {@const incomingDash = forkDash(row)}
+                  {const incomingDash = $derived(forkDash(row))}
                   <path d="M32 0C32 10 14 8 14 {y}" stroke={lane(row?.graph.forkColors[0] ?? 0)} stroke-width="2" stroke-dasharray={incomingDash} stroke-linecap={incomingDash ? "round" : undefined} fill="none" />
                 {/if}
                 {#if hidden}
-                  {@const end = hidden.to < hidden.from ? 4 : hidden.to === hidden.from ? 14 : 30}
-                  {@const side = lane(hidden.color)}
+                  {const end = $derived(hidden.to < hidden.from ? 4 : hidden.to === hidden.from ? 14 : 30)}
+                  {const side = $derived(lane(hidden.color))}
                   <path d="M14 13C14 19 {end} 17 {end} 23" stroke={side} stroke-width="2" stroke-dasharray={hidden.dashed ? "2 5" : undefined} stroke-linecap="round" fill="none" />
                   <circle cx={end} cy="27" r="1.3" fill={side} />
                   <circle cx={end} cy="31" r="1.3" fill={side} />
@@ -167,7 +168,7 @@
               <span class="name">{entry.name}</span>
               <span class="text">{entry.text}</span>
               {#if entry.row}
-                {@const row = entry.row}
+                {const row = $derived(entry.row)}
                 <button class="example" onclick={() => onShow(row.id)} data-tooltip="Show in the graph">
                   <span class="summary">{row.summary || row.id.slice(0, 7)}</span>
                   <span class="when">{relativeTime(row.time)}</span>

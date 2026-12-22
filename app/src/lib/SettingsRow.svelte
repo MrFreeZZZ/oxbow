@@ -61,8 +61,7 @@
 {/snippet}
 
 <div
-  class="row"
-  class:has-file={!!row.file}
+  class={["row", { "has-file": !!row.file }]}
   role="group"
   aria-label={text(row.label)}
   oncontextmenu={(event) => {
@@ -82,8 +81,8 @@
     />
   {/if}
   {#if row.file}
-    {@const file = row.file()}
-    <span class="file" class:missing={file.missing} aria-hidden="true">
+    {const file = $derived(row.file())}
+    <span class={["file", { missing: file.missing }]} aria-hidden="true">
       <LucideIcon name={file.missing ? "plus" : "file-text"} size={14} />
     </span>
   {/if}
@@ -96,10 +95,10 @@
       {/each}
     </span>
   {:else}
-    <span class="text" class:unavailable={off}>
-      <span class="name" class:mono={row.mono}>{@render highlighted(text(row.label))}</span>
+    <span class={["text", { unavailable: off }]}>
+      <span class={["name", { mono: row.mono }]}>{@render highlighted(text(row.label))}</span>
       {#if text(row.sub)}
-        <span class="sub {row.subTone?.() ?? ''}" class:excerpt={row.excerpt}>{@render highlighted(text(row.sub), row.excerpt)}</span>
+        <span class={["sub", row.subTone?.() ?? '', { excerpt: row.excerpt }]}>{@render highlighted(text(row.sub), row.excerpt)}</span>
       {/if}
     </span>
   {/if}
@@ -112,16 +111,16 @@
   {/if}
   {#if badge}<span class="chip">{badge}</span>{/if}
   {#if control?.type === "value"}
-    <span class="value" class:off>{text(control.text)}</span>
+    <span class={["value", { off }]}>{text(control.text)}</span>
   {:else if control?.type === "seg"}
-    <span class="segmented" class:off role="radiogroup" aria-label={text(row.label)}>
+    <span class={["segmented", { off }]} role="radiogroup" aria-label={text(row.label)}>
       {#each control.options() as option (option.value)}
         <button role="radio" aria-checked={control.get() === option.value} disabled={off} onclick={() => control.set(option.value)}>{option.label}</button>
       {/each}
     </span>
   {:else if control?.type === "popup"}
-    {@const options = withCurrent(control.options(), control.get())}
-    <span class="popup" class:off>
+    {const options = $derived(withCurrent(control.options(), control.get()))}
+    <span class={["popup", { off }]}>
       <select
         aria-label={text(row.label)}
         disabled={off}
@@ -147,8 +146,8 @@
       <LucideIcon name="chevrons-up-down" size={12} color="var(--text2)" />
     </span>
   {:else if control?.type === "menu"}
-    {@const value = control.value()}
-    <span class="popup menu-popup" class:off>
+    {const value = $derived(control.value())}
+    <span class={["popup menu-popup", { off }]}>
       <button type="button" aria-label={`${text(row.label)}: ${value}`} aria-haspopup={control.dialog ? "dialog" : "menu"} aria-expanded={control.dialog ? undefined : popupOpen} disabled={off}
         onclick={(event) => {
           if (control.dialog) {
@@ -165,7 +164,7 @@
       <LucideIcon name="chevrons-up-down" size={12} color="var(--text2)" />
     </span>
   {:else if control?.type === "switch"}
-    <button class="switch" class:off role="switch" aria-checked={control.get()} aria-label={text(row.label)} disabled={off} onclick={() => control.set(!control.get())}>
+    <button class={["switch", { off }]} role="switch" aria-checked={control.get()} aria-label={text(row.label)} disabled={off} onclick={() => control.set(!control.get())}>
       <span></span>
     </button>
   {:else if control?.type === "edit"}
@@ -185,13 +184,13 @@
       <button class="button small" onclick={() => (editing = null)}>Cancel</button>
       <button class="button small primary" onclick={() => saveEdit()}>Save</button>
     {:else}
-      <span class="value" class:off>{control.shown?.() ?? control.get()}</span>
+      <span class={["value", { off }]}>{control.shown?.() ?? control.get()}</span>
       <button class="button small" disabled={off} onclick={() => (editing = { id: row.id, value: control.get() })}>Edit</button>
     {/if}
   {:else if control?.type === "button"}
-    <button class="button small" class:danger={control.danger} aria-label={control.ariaLabel} aria-expanded={row.swatches ? false : undefined} disabled={off} onclick={control.run}>{text(control.label)}</button>
+    <button class={["button small", { danger: control.danger }]} aria-label={control.ariaLabel} aria-expanded={row.swatches ? false : undefined} disabled={off} onclick={control.run}>{text(control.label)}</button>
   {:else if control?.type === "range"}
-    <span class="range" class:off>
+    <span class={["range", { off }]}>
       <input type="range" aria-label={text(row.label)} aria-valuetext={`${control.get()}${control.suffix ?? ""}`} min={control.min} max={control.max} step={control.step} value={control.get()} style:--range-fill="{100 * (control.get() - control.min) / (control.max - control.min)}%" disabled={off} oninput={(event) => control.set(Number(event.currentTarget.value))} onchange={() => control.commit?.()} onblur={() => control.commit?.()} />
       <span class="range-value">{control.get()}{control.suffix ?? ""}</span>
     </span>

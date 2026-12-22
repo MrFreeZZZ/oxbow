@@ -134,13 +134,13 @@
   }
 </script>
 
-<div class="log" class:compact bind:this={viewport} bind:clientHeight={height} onscroll={onScroll}
+<div class={["log", { compact }]} bind:this={viewport} bind:clientHeight={height} onscroll={onScroll}
   role="listbox" aria-label="Console entries" aria-multiselectable="true" tabindex="0"
   aria-activedescendant={rendered.some(r => r.key === displayKey) ? "entry-" + displayKey : undefined}>
   {#if !entries.length}<div class="empty" role="status">{empty}</div>{/if}
   <div class="stack" style:height={model.height + "px"}>
     {#each rendered as row (row.key)}
-      <div class="row" class:heading={row.kind === "day"} style:top={row.top + "px"} style:height={row.height + "px"}>
+      <div class={["row", { heading: row.kind === "day" }]} style:top={row.top + "px"} style:height={row.height + "px"}>
         {#if row.kind === "day"}
           <button class="day" aria-expanded={!!pattern || !folded.has(row.key)} disabled={!!pattern} onclick={() => toggle(row.key, true)}>
             {row.label}
@@ -148,13 +148,13 @@
             <span>{row.count.toLocaleString("en-US")} {row.count === 1 ? "entry" : "entries"}</span>
           </button>
         {:else}
-          {@const entry = rowEntry(row, model.collapsed, current)}
-          {@const state = status(entry)}
-          {@const result = matches.get(row.key)}
-          {@const hit = hitAt(result, at)}
-          {@const preview = hit ?? result?.fields[0]}
-          {@const group = row.group}
-          <button class="entry" id={"entry-" + row.key} class:picked={selected.has(row.key) || row.key === displayKey}
+          {const entry = $derived(rowEntry(row, model.collapsed, current))}
+          {const state = $derived(status(entry))}
+          {const result = $derived(matches.get(row.key))}
+          {const hit = $derived(hitAt(result, at))}
+          {const preview = $derived(hit ?? result?.fields[0])}
+          {const group = $derived(row.group)}
+          <button class={["entry", { picked: selected.has(row.key) || row.key === displayKey }]} id={"entry-" + row.key}
             data-entry-id={entry.id} data-entry-time={entry.time} data-tooltip={entry.title + " · " + nameOf(entry.repo)}
             role="option" aria-selected={selected.has(row.key) || row.key === displayKey} tabindex="-1"
             onclick={event => { pick(entry, event); focus(); }} oncontextmenu={event => context(event, entry)}>
@@ -168,7 +168,7 @@
                 />
               {/if}
               <span class="title">{entry.title}</span>
-              {#if state && !entry.running}<span class="badge" class:warning={entry.failed}>{state}</span>{/if}
+              {#if state && !entry.running}<span class={["badge", { warning: entry.failed }]}>{state}</span>{/if}
               {#if row.repeats > 1}<span>× {row.repeats}</span>{/if}
               {#if compact && all}<span class="repository">{nameOf(entry.repo)}</span>{/if}
               {#if layout.duration}<span class="elapsed">{duration(entry.running ? Math.max(entry.millis, now - entry.time) : entry.millis)}</span>{/if}

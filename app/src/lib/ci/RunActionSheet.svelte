@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onMount, untrack } from "svelte";
   import { modal } from "../modal";
   import { isImeEscape } from "../shortcuts";
@@ -94,7 +95,7 @@
 
 <svelte:window onkeydowncapture={escape}/>
 <div class="dim">
-  <div class="sheet" bind:this={panel} use:modal role="dialog" aria-modal="true" aria-label={title}>
+  <div class="sheet" bind:this={panel} {@attach fromAction(modal)} role="dialog" aria-modal="true" aria-label={title}>
     <h2 class="flex">
       <Icon name={op==="cancelRun"?"circle-stop":op==="approve"?"lock-open":op==="new"||variables?"square-play":"rotate-cw"} size={22}/>
       {title}{run && !variables && op!=="approve" ? " #"+run.number : ""}
@@ -157,7 +158,7 @@
         <button class="button" {disabled} onclick={()=>send("approve")}>Approve only</button>
         <button class="button primary" {disabled} onclick={()=>send("approveRun")}>Approve &amp; run</button>
       {:else}
-        <button class="button primary" class:danger={op==="cancelRun"} {disabled}
+        <button class={["button primary", { danger: op==="cancelRun" }]} {disabled}
           onclick={()=>send()}>{op==="new"&&lab?"Run pipeline":op==="variables"?"Run job":op==="playStage"?"Run stage":title}</button>
       {/if}
     </div>

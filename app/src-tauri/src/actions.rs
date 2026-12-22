@@ -17,6 +17,12 @@ use crate::repos::tell_others;
 use crate::session::{RepoRequest, Session, at, current, logged, read, workdir_key};
 use crate::turns::{GiveWay, Running};
 
+/// Closing an old sheet must not revoke a newer prompt for this worktree.
+#[tauri::command]
+pub(crate) fn dismiss_secret_approval(id: String) {
+    oxbow_core::perform::dismiss_secret_approval(&id);
+}
+
 /// The git commands an action will run, for the confirmation sheet.
 #[tauri::command]
 pub(crate) async fn plan_action(
@@ -58,28 +64,87 @@ pub(crate) async fn perform_action(
     without_undo: Option<bool>,
     expected_log_tip: Option<String>,
 ) -> Result<String, Box<Failure>> {
+    run_action(
+        app,
+        window,
+        session,
+        action,
+        backup,
+        Intent::Perform {
+            without_undo: without_undo.unwrap_or(false),
+        },
+        expected_log_tip,
+    )
+    .await
+}
+
+/// A separate command so a missing IPC flag can never turn a recheck into a write.
+#[tauri::command]
+pub(crate) async fn recheck_secrets(
+    app: AppHandle,
+    window: RepoRequest,
+    session: State<'_, Session>,
+    action: Action,
+    backup: Option<oxbow_core::plan::BackupBranch>,
+) -> Result<String, Box<Failure>> {
+    let intent = Intent::recheck(&action)?;
+    run_action(app, window, session, action, backup, intent, None).await
+}
+
+fn failed(message: String) -> Box<Failure> {
+    Box::new(Failure {
+        kind: oxbow_core::FailureKind::Other,
+        output: message,
+        incoming: Vec::new(),
+        remote_tip: None,
+        hook: None,
+        ssh: None,
+        secrets: None,
+        secrets_truncated: false,
+        secret_approval: None,
+        retry_fix_expect: None,
+        check: None,
+        tracking: None,
+        console: None,
+        index_lock: None,
+    })
+}
+
+enum Intent {
+    Recheck,
+    Perform { without_undo: bool },
+}
+
+impl Intent {
+    fn recheck(action: &Action) -> Result<Self, Box<Failure>> {
+        action
+            .can_recheck_secrets()
+            .then_some(Self::Recheck)
+            .ok_or_else(|| failed("This action can’t be checked for secrets.".into()))
+    }
+
+    fn writes(&self) -> bool {
+        matches!(self, Self::Perform { .. })
+    }
+}
+
+async fn run_action(
+    app: AppHandle,
+    window: RepoRequest,
+    session: State<'_, Session>,
+    action: Action,
+    backup: Option<oxbow_core::plan::BackupBranch>,
+    intent: Intent,
+    expected_log_tip: Option<String>,
+) -> Result<String, Box<Failure>> {
     // Only the window that asked shows the output: Settings runs actions of its own.
     let from_settings = window.label() == "settings";
     let progress = window.clone();
-    let failed = |message| {
-        Box::new(Failure {
-            kind: oxbow_core::FailureKind::Other,
-            output: message,
-            incoming: Vec::new(),
-            remote_tip: None,
-            hook: None,
-            ssh: None,
-            secrets: None,
-            check: None,
-            tracking: None,
-            console: None,
-            index_lock: None,
-        })
-    };
+    let writing = intent.writes();
     let repo = current(&session, &window).map_err(failed)?;
     // Resolve aliases while the folder still exists, and keep tab-mode changes out of removal.
     let removing = match &action {
-        Action::WorktreeRemove { path, .. } => Some(workdir_key(&repo.workdir().join(path))),
+        Action::WorktreeRemove { path, .. } if writing => Some(workdir_key(&repo.workdir().join(path))),
         _ => None,
     };
     let _topology = removing
@@ -107,7 +172,11 @@ pub(crate) async fn perform_action(
     let turn_window = window.turn_key();
     let joined = tauri::async_runtime::spawn_blocking(move || {
         let _stop = stop;
-        let title = repo.action_title(&action);
+        let title = if matches!(intent, Intent::Recheck) {
+            "Check staged changes for secrets".to_owned()
+        } else {
+            repo.action_title(&action)
+        };
         // A change running in the repository goes first, from this window, Settings or another.
         let common = repo.common_dir();
         let change = Running::new(&turn_window, repo.name(), title.clone());
@@ -123,7 +192,9 @@ pub(crate) async fn perform_action(
             failure.kind = oxbow_core::FailureKind::Cancelled;
             return Err(failure);
         };
-        check_log_tip(&repo, &action, expected_log_tip.as_deref()).map_err(failed)?;
+        if writing {
+            check_log_tip(&repo, &action, expected_log_tip.as_deref()).map_err(failed)?;
+        }
         if let Some(path) = &removing {
             // Git also accepts a worktree name or path suffix. Only remove the folder we reserved.
             let known = repo
@@ -138,6 +209,12 @@ pub(crate) async fn perform_action(
         }
         let kind = console::EntryKind::Action;
         let (mut done, target) = console::scope_with_reference(Some(repo.workdir()), kind, title, || {
+            let Intent::Perform { without_undo } = intent else {
+                return repo
+                    .recheck_secrets(&action, backup.as_ref(), &cancel)
+                    .map(|()| String::new())
+                    .map_err(|err| Box::new(repo.explain_failure(&action, &err)));
+            };
             let mut emit = |event| {
                 progress.progress("action-event", event);
             };
@@ -154,13 +231,7 @@ pub(crate) async fn perform_action(
                 Action::Fetch { remote } => Some((remote.as_deref(), repo.fetch_targets(remote.as_deref()))),
                 _ => None,
             };
-            let result = repo.perform_with_backup(
-                &action,
-                &mut emit,
-                &cancel,
-                without_undo.unwrap_or(false),
-                backup.as_ref(),
-            );
+            let result = repo.perform_with_backup(&action, &mut emit, &cancel, without_undo, backup.as_ref());
             if let Some((remote, targets)) = manual
                 && !cancel.load(Ordering::Relaxed)
                 && let Ok(fresh) = repo.reopen()
@@ -186,12 +257,17 @@ pub(crate) async fn perform_action(
             crate::windows::worktree_removed(&events, &session, path);
         }
         // Done or not, it may have changed what the other windows show.
-        tell_others(&events, &session, &repo, progress.address.as_ref());
+        if writing {
+            tell_others(&events, &session, &repo, progress.address.as_ref());
+        }
         done
     })
     .await;
     // The repository window shows the remotes and branches Settings just changed.
-    if from_settings && let Some(address) = &window.address {
+    if writing
+        && from_settings
+        && let Some(address) = &window.address
+    {
         session.emit_repo(&app, address, "repo-touched", (), true);
     }
     joined.unwrap_or_else(|err| Err(failed(err.to_string())))
@@ -288,6 +364,9 @@ fn fetch_failure_names_the_newly_paused_target_in_activity() {
             hook: None,
             ssh: None,
             secrets: None,
+            secrets_truncated: false,
+            secret_approval: None,
+            retry_fix_expect: None,
             check: None,
             tracking: None,
             console: None,
@@ -334,6 +413,9 @@ pub(crate) async fn fetch_in_background(
         hook: None,
         ssh: None,
         secrets: None,
+        secrets_truncated: false,
+        secret_approval: None,
+        retry_fix_expect: None,
         check: None,
         tracking: None,
         console: None,
@@ -474,9 +556,7 @@ pub(crate) async fn fetch_in_background(
                 .as_ref()
                 .map_or_else(|| repo.fetch_command(remote.as_deref()), |plan| plan.command.clone());
             let command = command.with_progress().quiet_limit(FETCH_QUIET_LIMIT);
-            emit(oxbow_core::ActionEvent::Command {
-                display: command.display(),
-            });
+            emit(oxbow_core::ActionEvent::command(command.display()));
             let started = Instant::now();
             let result = console::main(|| {
                 repo.run_streaming(
@@ -748,4 +828,56 @@ fn guarded_log_writes_reject_a_new_tip_after_confirmation() {
         check_log_tip(&repo, action, None).unwrap();
     }
     check_log_tip(&repo, &stage, Some(&tip)).unwrap();
+}
+
+#[test]
+fn rechecks_never_reserve_a_removal_or_broadcast_a_write() {
+    let remove = Action::WorktreeRemove {
+        path: "other".into(),
+        force: true,
+        stash: false,
+    };
+    assert!(Intent::recheck(&remove).is_err());
+    assert!(Intent::recheck(&Action::ClearOperationLog).is_err());
+    let action: Action =
+        serde_json::from_value(serde_json::json!({"kind":"commit","message":"Review","amend":false})).unwrap();
+    assert!(!Intent::recheck(&action).unwrap().writes());
+    assert!(Intent::Perform { without_undo: false }.writes());
+}
+
+#[test]
+fn dismiss_invalidates_a_read_only_prompt_without_changing_the_index() {
+    let _policy = crate::preferences::POLICY_TEST.lock().unwrap();
+    let dir = oxbow_core::cli::private_temp_folder("oxbow-recheck-").unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .arg("init")
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let repo = oxbow_core::Repo::open(dir.path()).unwrap();
+    std::fs::write(
+        dir.path().join("demo.env"),
+        concat!("DB_PASS", "WORD=syntheticHidden345\n"),
+    )
+    .unwrap();
+    repo.perform(&Action::Stage {
+        paths: vec!["demo.env".into()],
+    })
+    .unwrap();
+    let before = std::fs::read(dir.path().join(".git/index")).unwrap();
+    let mut action: Action =
+        serde_json::from_value(serde_json::json!({"kind":"commit","message":"Review","amend":false})).unwrap();
+    let error = repo.recheck_secrets(&action, None, &Default::default()).unwrap_err();
+    let id = repo.explain_failure(&action, &error).secret_approval.unwrap();
+    dismiss_secret_approval(id.clone());
+    if let Action::Commit { secret_approval, .. } = &mut action {
+        *secret_approval = Some(id);
+    }
+    assert!(matches!(repo.perform(&action), Err(oxbow_core::Error::Changed(_))));
+    assert_eq!(before, std::fs::read(dir.path().join(".git/index")).unwrap());
+    assert_eq!(repo.operation_log().unwrap().len(), 1);
 }

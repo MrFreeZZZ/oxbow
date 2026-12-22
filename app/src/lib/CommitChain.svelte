@@ -45,8 +45,8 @@
     {#if shapes.length}
       <svg class="shape" aria-hidden="true" width={width} height={HEIGHT} viewBox="0 0 {width} {HEIGHT}" preserveAspectRatio="none">
         {#each shapes as shape, i (blocks[i].kind)}
-          {@const current = blocks[i].kind === "current"}
-          {@const worktree = blocks[i].kind === "worktree" || (current && !!row.worktree)}
+          {const current = $derived(blocks[i].kind === "current")}
+          {const worktree = $derived(blocks[i].kind === "worktree" || (current && !!row.worktree))}
           <path
             d={shape.path}
             style:fill={current ? tint(color, "head") : "var(--field)"}
@@ -58,9 +58,7 @@
     {/if}
     {#each blocks as block (block.kind)}
       <div
-        class="content"
-        class:current={block.kind === "current"}
-        class:worktree={block.kind === "worktree"}
+        class={["content", { current: block.kind === "current", worktree: block.kind === "worktree" }]}
         bind:borderBoxSize={null, (size: ResizeObserverSize[]) => (contentWidths[block.kind] = size[0]?.inlineSize ?? 0)}
       >
         <span class="ids">
@@ -75,13 +73,13 @@
             {/if}
           {:else}
             {#each block.ids.slice(0, MAX_IDS) as id (id)}
-              {@const target = lookup(id)}
+              {const target = $derived(lookup(id))}
               <button class="id mono link" disabled={!target} onclick={() => onSelect(id)} data-tooltip={target ? `${shortId(id)} ${target.summary}` : `${id} is not loaded`}
                 >{shortId(id)}</button
               >
             {/each}
             {#if block.ids.length === 1}
-              {@const summary = lookup(block.ids[0])?.summary}
+              {const summary = $derived(lookup(block.ids[0])?.summary)}
               {#if summary}<span class="title" data-tooltip={summary}>{summary}</span>{/if}
             {/if}
             {#if block.ids.length > MAX_IDS}

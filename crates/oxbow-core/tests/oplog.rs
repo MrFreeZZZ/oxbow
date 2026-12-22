@@ -148,7 +148,7 @@ fn operation_changes_are_frozen_and_distinct_from_the_restore_preview() {
         amend: false,
         empty: false,
         no_verify: false,
-        allow_secrets: false,
+        secret_approval: None,
         skip_checks: false,
         sign_off: false,
         changelist: None,
@@ -205,7 +205,7 @@ fn operation_changes_from_an_unborn_head_start_at_the_empty_tree() {
         amend: false,
         empty: false,
         no_verify: false,
-        allow_secrets: false,
+        secret_approval: None,
         skip_checks: false,
         sign_off: false,
         changelist: None,
@@ -237,7 +237,7 @@ fn undo_restores_the_state_before_an_empty_commit() {
             amend: false,
             empty: true,
             no_verify: false,
-            allow_secrets: false,
+            secret_approval: None,
             skip_checks: false,
             sign_off: false,
             changelist: None,
@@ -417,7 +417,7 @@ exec git "$@"
     fx.write(".git/fail", "");
     assert!(matches!(
         repo.perform(&stage("stage-me")),
-        Err(oxbow_core::Error::NoUndo(_))
+        Err(oxbow_core::Error::NoUndo(..))
     ));
     std::fs::remove_file(fx.path().join(".git/fail")).unwrap();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -920,7 +920,7 @@ fn commit_snapshots_reread_untracked_files_changed_by_hooks() {
             amend: false,
             empty: false,
             no_verify: false,
-            allow_secrets: false,
+            secret_approval: None,
             skip_checks: false,
             sign_off: false,
             changelist: None,
@@ -1246,7 +1246,7 @@ fn commit_requires_git_identity_before_saving_undo() {
         amend: false,
         empty: false,
         no_verify: false,
-        allow_secrets: false,
+        secret_approval: None,
         skip_checks: false,
         sign_off: false,
         changelist: None,
@@ -1354,7 +1354,7 @@ fn a_commit_and_a_hard_reset_are_undone_and_redone() {
         amend: false,
         empty: false,
         no_verify: false,
-        allow_secrets: false,
+        secret_approval: None,
         skip_checks: false,
         sign_off: false,
         changelist: None,
@@ -1405,7 +1405,7 @@ fn restore_to_here_goes_back_several_steps() {
             amend: false,
             empty: false,
             no_verify: false,
-            allow_secrets: false,
+            secret_approval: None,
             skip_checks: false,
             sign_off: false,
             changelist: None,
@@ -1751,7 +1751,7 @@ fn nothing_runs_when_the_state_before_cant_be_saved_unless_chosen() {
     };
     let never = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let err = repo.perform_with(&discard, &mut |_| {}, &never).unwrap_err();
-    assert!(matches!(err, oxbow_core::Error::NoUndo(_)));
+    assert!(matches!(err, oxbow_core::Error::NoUndo(..)));
     // Said in plain words, not as the system's «File exists (os error 17)».
     assert!(err.to_string().contains("a file named .git/oxbow"), "{err}");
     assert_eq!(
@@ -2202,10 +2202,18 @@ fn stop_pressed_before_an_action_starts_runs_nothing() {
 #[cfg(unix)]
 #[test]
 fn an_action_stopped_while_it_runs_is_still_written_down_for_undo() {
+    stopped_commit(false);
+    stopped_commit(true);
+}
+
+#[cfg(unix)]
+fn stopped_commit(empty: bool) {
     let mut fx = Fixture::new();
     fx.commit("a.txt", "a\n", "Root");
-    fx.write("a.txt", "edited\n");
-    fx.git(&["add", "a.txt"]);
+    if !empty {
+        fx.write("a.txt", "edited\n");
+        fx.git(&["add", "a.txt"]);
+    }
     // The hook changes a file and then hangs: Stop ends it after it changed the file.
     let hook = fx.path().join(".git/hooks/pre-commit");
     std::fs::write(&hook, "#!/bin/sh\necho made > hook-made.txt\nsleep 20\n").unwrap();
@@ -2223,8 +2231,8 @@ fn an_action_stopped_while_it_runs_is_still_written_down_for_undo() {
             &Action::Commit {
                 message: "Second".into(),
                 amend: false,
-                empty: false,
-                allow_secrets: true,
+                empty,
+                secret_approval: None,
                 skip_checks: true,
                 no_verify: false,
                 sign_off: false,

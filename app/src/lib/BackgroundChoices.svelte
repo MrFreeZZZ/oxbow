@@ -51,19 +51,19 @@
 
 <div class="cards" role="radiogroup" aria-label="Background" tabindex="-1" onkeydown={move}>
   <button class="card" role="radio" aria-checked={source === "none"} tabindex={source === "none" || source === "custom" ? 0 : -1} onclick={() => prefs.set("oxbow.background.source", "none")}>
-    <span class="swatch" class:on={source === "none"}><LucideIcon name="image-off" size={24} /></span>
-    <span class="name" class:strong={source === "none"}>None</span>
+    <span class={["swatch", { on: source === "none" }]}><LucideIcon name="image-off" size={24} /></span>
+    <span class={["name", { strong: source === "none" }]}>None</span>
   </button>
   {#each cards as choice (choice.id)}
-    {@const on = source === choice.id}
+    {const on = $derived(source === choice.id)}
     <button class="card" role="radio" aria-checked={on} tabindex={on ? 0 : -1} data-tooltip={choice.blurb} onclick={() => prefs.set("oxbow.background.source", choice.id)}>
-      <span class="swatch" class:on><img src={choice.image} alt="" /></span>
-      <span class="name" class:strong={on}>{choice.name}</span>
+      <span class={["swatch", { on }]}><img src={choice.image} alt="" /></span>
+      <span class={["name", { strong: on }]}>{choice.name}</span>
     </button>
   {/each}
   <button class="card" aria-pressed={source === "custom"} aria-label={source === "custom" ? `Choose background image, current file: ${file || "None"}` : "Choose background image"} data-tooltip={file || "Choose Image…"} disabled={choosing} onclick={chooseImage}>
-    <span class="swatch" class:on={source === "custom"}><LucideIcon name="image-plus" size={24} /></span>
-    <span class="name" class:strong={source === "custom"}>{choosing ? "Choosing…" : source === "custom" ? filename : "Choose Image…"}</span>
+    <span class={["swatch", { on: source === "custom" }]}><LucideIcon name="image-plus" size={24} /></span>
+    <span class={["name", { strong: source === "custom" }]}>{choosing ? "Choosing…" : source === "custom" ? filename : "Choose Image…"}</span>
   </button>
 </div>
 {#if problem}<p class="problem" role="alert">{problem}</p>{/if}

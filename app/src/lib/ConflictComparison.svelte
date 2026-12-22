@@ -46,7 +46,7 @@
   });
 </script>
 
-<div class="comparison" class:reviewing={focus !== undefined} bind:this={pane}>
+<div class={["comparison", { reviewing: focus !== undefined }]} bind:this={pane}>
   {#if hunks.length}
     <DiffView {lineMarker} {diffs} {comparison} color={0} whole onToggleWhole={() => {}} history={false}
       tools={false} openable={false} alignReplacements lineBudget={Infinity} />

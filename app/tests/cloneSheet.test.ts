@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import type { CloneMatch } from "../src/lib/types.ts";
 
 const sheet = readFileSync(new URL("../src/lib/CloneSheet.svelte", import.meta.url), "utf8");

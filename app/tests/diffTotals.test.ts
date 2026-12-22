@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
 import { contextLines, pieces, rowsOf, splitFindLine, splitForFile, type Known, type Piece } from "../src/lib/diffRows.ts";
@@ -84,8 +84,14 @@ test("open History lists keep metadata alive without keeping their inactive comm
 
 const view = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.url), "utf8");
 
+function fileDerived(name: string) {
+  const match = view.match(new RegExp(String.raw`\{const ${name} = \$derived\((.+)\)\}`));
+  assert.ok(match, `Missing derived file value: ${name}`);
+  return match[1];
+}
+
 test("a mounted file keeps its live controls when its list index changes", () => {
-  const initialize = view.match(/\{@const near = ([^\n]+)\}/)![1];
+  const initialize = fileDerived("near");
   const component = compileModule(ts.transpile(`
     function file() {
       let index = $state(5);
@@ -113,9 +119,9 @@ const effect = view.slice(view.indexOf("  // How long each file drawn is,"), vie
 const key = view.slice(view.indexOf("  const newContextSource"), view.indexOf("  const contextReads"));
 const contextStart = view.indexOf("  $effect.pre(retainContexts)");
 const contextEffects = view.slice(contextStart, view.indexOf("</script>", contextStart));
-const fileContext = view.match(/\{@const fileContext = ([^}]+)\}/)![1];
-const fileCut = view.match(/\{@const cut = ([^}]+)\}/)![1];
-const filePieces = view.match(/\{@const filePieces = ([^}]+)\}/)![1];
+const fileContext = fileDerived("fileContext");
+const fileCut = fileDerived("cut");
+const filePieces = fileDerived("filePieces");
 const copy = view.slice(view.indexOf("  function copyParts"), view.indexOf("  const codeRoots"));
 const blocks = view.slice(view.indexOf("  function blocks"), view.indexOf("  /** Old and new lines next to each other"));
 const findCode = view.slice(view.indexOf("  const partKey"), view.indexOf("  $effect(() => {\n    hits = found;"))

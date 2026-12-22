@@ -6,7 +6,8 @@ import { open as openFile } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
 import { confirm, type Request } from "./confirm.svelte";
 import { menuIcons, type MenuEntry } from "./Menu.svelte";
-import { prefs, type SecretPattern } from "./prefs.svelte";
+import { patternMessage, prefs, type SecretPattern } from "./prefs.svelte";
+import { patternConflict } from "./settingsReset";
 import { addRemoteRequest, optimizeRequest, removeRemoteRequest, setUrlRequest } from "./repoSettings";
 import { config, copy, gitEdit, gitSetting, gitSwitch, load, model, prefRow, truthy, writeGit } from "./settingsModel.svelte";
 import { confirmationGroup, recoveryGroup } from "./settingsSections";
@@ -298,63 +299,100 @@ function checkRows(checks: CommitCheck[], restricted: boolean): Row[] {
 }
 
 /** The sheet that adds a secret pattern of your own. */
-function patternRequest(pattern: string, kind: SecretPattern["kind"]): Request {
-  const list = prefs.get("oxbow.secrets.patterns");
+let patternTimer: ReturnType<typeof setTimeout> | undefined;
+function patternRequest(
+  pattern: string, kind: SecretPattern["kind"],
+  base = prefs.patternSnapshot(), list = prefs.get("oxbow.secrets.patterns"),
+): Request {
   const text = pattern.trim();
-  let invalid: string | null = text ? null : "Type a pattern";
-  if (text && kind === "text") {
-    try {
-      new RegExp(text);
-    } catch {
-      invalid = "This is not a regular expression";
-    }
-  }
-  if (text && list.some((p) => p.kind === kind && p.pattern === text)) invalid = "This pattern is in the list already";
-  return {
+  const next = [...list, { kind, pattern: text }];
+  const run = async () => {
+    await prefs.savePatterns(base, next);
+    return "Pattern added.";
+  };
+  const request: Request = {
     title: "Add a secret pattern",
-    body: ["Oxbow checks staged lines for it before each commit, in every repository, together with the built-in patterns."],
+    body: ["Oxbow checks staged lines for this pattern before each commit in every repository."],
     icon: "key",
     button: "Add Pattern",
     always: true,
-    invalid: text ? invalid : "Type a pattern",
+    invalid: text ? "Checking pattern…" : "Type a pattern",
     fields: [
       {
         label: "Looks for",
         chips: [
-          { label: "Variable name", on: kind === "name", pick: () => patternRequest(pattern, "name") },
-          { label: "Text (regex)", on: kind === "text", pick: () => patternRequest(pattern, "text") },
+          { label: "Variable name", on: kind === "name", pick: () => patternRequest(pattern, "name", base, list) },
+          { label: "Text (regex)", on: kind === "text", pick: () => patternRequest(pattern, "text", base, list) },
         ],
       },
       {
         label: "Pattern",
-        text: { value: pattern, placeholder: kind === "name" ? "CLIENT_ID or PARK_*" : "pk_live_[0-9a-zA-Z]{24}", focus: true, edit: (value) => patternRequest(value, kind) },
-        note: kind === "name" ? `Flags lines that give it a value: NAME = "…", NAME: … or "NAME": "…". * stands for any characters; case does not matter.` : "Flags any added line where this matches, e.g. a key with a known prefix.",
-        error: text && invalid ? invalid : undefined,
+        text: { value: pattern, placeholder: kind === "name" ? "CLIENT_ID or PARK_*" : "acme_[a-z]{8}", focus: true, edit: (value) => patternRequest(value, kind, base, list) },
+        note: kind === "name" ? "Use * to match any characters." : "Use Rust regex syntax. Look-around and backreferences are unsupported.",
       },
     ],
     status: "Adding the pattern…",
+    local: { commands: [], run },
+    recover: failure => patternConflict(failure.output, () => patternRequest(pattern, kind)) ?? ({
+      title: "Couldn’t add the pattern", icon: "key", tone: "warn", close: "Close",
+      body: ["Check the pattern and try again."],
+    }),
+  };
+  // Each edit has its own function identity, even when the user types the same text twice.
+  const current = () => confirm.phase === "ask" && confirm.request?.local?.run === run;
+  clearTimeout(patternTimer);
+  if (text) patternTimer = setTimeout(async () => {
+    if (!current()) return;
+    let invalid: string | null = null;
+    let retry = false;
+    try {
+      if (!Array.isArray(base.patterns) || base.patterns.length !== list.length) {
+        invalid = "Fix the secret patterns in settings.json first.";
+      } else {
+        const problem = await api.validateSecretPatterns(next);
+        if (problem) invalid = problem.index === list.length ? patternMessage(problem, next[problem.index]) : `Fix secret pattern ${problem.index + 1} first.`;
+      }
+    } catch {
+      retry = true;
+      invalid = "Couldn’t check the pattern. Use Add Pattern to try again.";
+    }
+    if (current()) {
+      const fields = request.fields!.map(field => field.text ? { ...field, error: invalid ?? undefined } : field);
+      void confirm.change({ ...request, invalid: retry ? null : invalid, fields });
+    }
+  }, 150);
+  return request;
+}
+
+function removePattern(item: SecretPattern) {
+  const base = prefs.patternSnapshot();
+  const list = prefs.get("oxbow.secrets.patterns");
+  const index = list.findIndex(p => p.kind === item.kind && p.pattern === item.pattern);
+  if (index < 0) return;
+  return confirm.run({
+    title: "Do you really want to remove this pattern?",
+    body: ["Oxbow will no longer check staged lines for it."],
+    icon: "key", button: "Remove", always: true, danger: true, focusCancel: true,
     local: {
       commands: [],
       run: async () => {
-        await prefs.save("oxbow.secrets.patterns", [...list, { kind, pattern: text }]);
-        return `Added ${text}.`;
+        await prefs.savePatterns(base, list.filter((_, i) => i !== index));
+        return "Pattern removed.";
       },
     },
-  };
-}
-
-function removePattern(index: number) {
-  const list = prefs.get("oxbow.secrets.patterns");
-  prefs.set("oxbow.secrets.patterns", list.filter((_, i) => i !== index));
+    recover: failure => patternConflict(failure.output) ?? ({
+      title: "Couldn’t remove the pattern", icon: "key", tone: "warn", close: "Close",
+      body: ["Check the remaining patterns in settings.json and try again."],
+    }),
+  });
 }
 
 /** Turning the secrets check off always asks, even with confirmations off. */
 async function checkSecretsOff() {
   await confirm.run({
-    title: "Turn off the secrets check?",
-    body: [
-      "Commits in every repository go through without Oxbow looking for passwords, tokens and private keys in the staged lines. A secret that reaches a remote has to be revoked: deleting it from history is not enough.",
-    ],
+    title: "Do you really want to turn off the secrets check?",
+    body: ["Commits in all repositories will skip this check."],
+    focusCancel: true,
     icon: "key",
     button: "Turn Off",
     danger: true,
@@ -598,12 +636,14 @@ export const safetySection: Section = {
         kind: "prefGroup", keys: ["oxbow.secrets.patterns"],
         resetWarning: "Your custom secret patterns will be removed.",
       },
-      foot: "Your patterns are checked together with the built-in set: keys of AWS, GitHub, GitLab, Slack, Stripe, Google and OpenAI, private keys, and names like *API_KEY*, *SECRET*, *TOKEN*, *PASSWORD* that get a value.",
+      foot: "Oxbow checks added lines for private keys, service tokens, authorization headers and passwords in settings or connection strings. Your patterns run alongside these checks. Review the diff for anything the check may miss.",
       rows: [
         {
           ...prefRow("oxbow.commit.checkSecrets", "Check for secrets before committing", "switch", {
             sub: () =>
-              prefs.get("oxbow.commit.checkSecrets")
+              prefs.secretPatternsProblem?.reason === "invalidToggle" || prefs.secretPatternsProblem?.reason === "unreadable"
+                ? patternMessage(prefs.secretPatternsProblem)
+                : prefs.get("oxbow.commit.checkSecrets")
                 ? "Stops a commit whose staged lines look like a password, token or private key"
                 : "Off: commits go through without the check",
           }),
@@ -613,15 +653,18 @@ export const safetySection: Section = {
           id: `secret:${i}`,
           label: p.pattern,
           mono: true,
-          sub: p.kind === "name" ? "Variable name: flags a line that gives it a value" : "Text: a regular expression for the secret itself",
+          sub: prefs.secretPatternsProblem?.index === i && !["invalidToggle", "unreadable"].includes(prefs.secretPatternsProblem.reason) ? patternMessage(prefs.secretPatternsProblem, p)
+            : p.kind === "name" ? "Variable name: flags a line that gives it a value" : "Text: a regular expression for the secret itself",
           off: () => !prefs.get("oxbow.commit.checkSecrets"),
-          control: { type: "button", label: "Remove", run: () => removePattern(i) },
+          control: { type: "button", label: "Remove", run: () => removePattern(p) },
         })),
         {
           id: "secret:add",
           label: prefs.get("oxbow.secrets.patterns").length ? "Add a pattern" : "No patterns of your own yet",
-          sub: prefs.get("oxbow.secrets.patterns").length ? undefined : "e.g. CLIENT_ID, or the API keys of a service you use",
-          off: () => !prefs.get("oxbow.commit.checkSecrets"),
+          sub: prefs.get("oxbow.secrets.patterns").length ? undefined
+            : prefs.secretPatternsProblem ? "Check the secrets settings in settings.json."
+            : "e.g. CLIENT_ID, or the API keys of a service you use",
+          off: () => !prefs.get("oxbow.commit.checkSecrets") || !!prefs.secretPatternsProblem,
           control: { type: "button", label: "Add…", run: () => confirm.run(patternRequest("", "name")) },
         },
       ],

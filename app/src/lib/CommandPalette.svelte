@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   // The Command Palette (⇧⌘P, F1) as in VS Code: every command Oxbow has here and now, with its
   // shortcut, the ones used lately first. The field starts with ">"; taking it away turns the
@@ -115,7 +116,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="catcher" onclick={onClose}></div>
 <!-- Closed, it gives the focus back to where it was, as a sheet does. -->
-<div class="pop" use:modal role="dialog" aria-label={commands ? "Command Palette" : placeholder}>
+<div class="pop" {@attach fromAction(modal)} role="dialog" aria-label={commands ? "Command Palette" : placeholder}>
   <div class="field">
     <div class="search-control">
       <LucideIcon name="search" size={13} />
@@ -129,12 +130,12 @@
       <p class="note">{empty(query)}</p>
     {:else}
       {#each shown as row, i (row.item.id)}
-        {@const first = row.item.keys ? combo(row.item.keys) : null}
+        {const first = $derived(row.item.keys ? combo(row.item.keys) : null)}
         {#if commands && !query.trim() && recent.length && (i === 0 || row.recent !== shown[i - 1].recent)}
           <div class="heading">{row.recent ? "Recently used" : "Other commands"}</div>
         {/if}
-        <button class="item" class:on={i === active} data-index={i} role="option" aria-selected={i === active} onmousemove={() => (active = i)} onclick={() => go(row.item)}>
-          <span class="label">{#each pieces(row.item, row.hits) as piece, k (k)}<span class:dim={piece.dim} class:hit={piece.hit}>{piece.text}</span>{/each}{#if row.item.detail}<span class="detail">{row.item.detail}</span>{/if}</span>
+        <button class={["item", { on: i === active }]} data-index={i} role="option" aria-selected={i === active} onmousemove={() => (active = i)} onclick={() => go(row.item)}>
+          <span class="label">{#each pieces(row.item, row.hits) as piece, k (k)}<span class={{ dim: piece.dim, hit: piece.hit }}>{piece.text}</span>{/each}{#if row.item.detail}<span class="detail">{row.item.detail}</span>{/if}</span>
           {#if first}
             <span class="combo" data-tooltip={keys(first)}>
               {#each keys(first).split(" ") as part, k (k)}<kbd>{part}</kbd>{/each}

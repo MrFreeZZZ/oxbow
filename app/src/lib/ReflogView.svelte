@@ -138,7 +138,7 @@
     {/if}
   {/snippet}
   {#snippet details(entry)}
-    {@const changes = log.details === "changes"}
+    {const changes = $derived(log.details === "changes")}
     <div class="detail-panel">
       <div class="tabs">
         <button aria-current={!changes ? "page" : undefined} onclick={() => log.details = "overview"}>Overview</button>
@@ -171,7 +171,7 @@
                   Parent
                 </div>
               {/if}
-              <div class="point" class:warn={entry.lost}>
+              <div class={["point", { warn: entry.lost }]}>
                 <span class="dot"></span>
                 <span class="mono" data-tooltip={entry.id}>{shortId(entry.id)}</span>
                 {entry.lost ? "Lost commit" : "Commit"}

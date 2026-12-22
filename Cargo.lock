@@ -4375,6 +4375,7 @@ name = "oxbow-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "getrandom 0.4.4",
  "gix",
  "libc",
  "notify",
@@ -4384,6 +4385,7 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
+ "sha2",
  "smallvec",
  "tempfile",
  "thiserror 2.0.21",

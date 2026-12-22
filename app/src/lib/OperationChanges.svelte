@@ -63,7 +63,7 @@
 <section aria-label={live ? "Compare with Now" : "Operation changes"}
   aria-busy={live ? comparison.loading : canRead && !recorded && !failure}>
   {#if result}
-    {@const sameHead = result.headThen.commit === result.headNow.commit && result.headThen.branch === result.headNow.branch}
+    {const sameHead = $derived(result.headThen.commit === result.headNow.commit && result.headThen.branch === result.headNow.branch)}
     <div class="summary">
       <strong>Working files</strong>
       <span>{target.after ? "After" : "Before"} {step}{#if !sameHead} · {@render head(result.headThen)}{/if}</span>

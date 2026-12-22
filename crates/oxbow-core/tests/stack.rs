@@ -463,9 +463,19 @@ fn after_a_conflict_continue_goes_back_to_the_branch_it_started_from() {
 
     fx.write("api.rs", "fn sessions_v2() {}\nfn sessions() {}\n");
     fx.git(&["add", "api.rs"]);
-    let commands = repo.plan(&Action::Continue { message: None }).unwrap().commands;
+    let commands = repo
+        .plan(&Action::Continue {
+            secret_approval: None,
+            message: None,
+        })
+        .unwrap()
+        .commands;
     assert_eq!(commands.last().unwrap().display(), "git switch auth/2");
-    repo.perform(&Action::Continue { message: None }).unwrap();
+    repo.perform(&Action::Continue {
+        secret_approval: None,
+        message: None,
+    })
+    .unwrap();
     assert!(repo.operation().unwrap().is_none());
     assert_eq!(fx.git(&["branch", "--show-current"]), "auth/2");
     assert_eq!(subjects(&mut fx, "main..auth/3").len(), 5);
@@ -517,7 +527,11 @@ fn an_edit_stops_the_rebase_on_that_commit() {
     repo.perform(&Action::EditStack { plan }).unwrap();
     assert_eq!(repo.operation().unwrap().unwrap().kind, OperationKind::Rebase);
     assert_eq!(fx.git(&["log", "-1", "--format=%s"]), "Expose sessions endpoint");
-    repo.perform(&Action::Continue { message: None }).unwrap();
+    repo.perform(&Action::Continue {
+        secret_approval: None,
+        message: None,
+    })
+    .unwrap();
     assert!(repo.operation().unwrap().is_none());
     assert_eq!(subjects(&mut fx, "main..auth/3").len(), 5);
     assert_eq!(fx.git(&["branch", "--show-current"]), "auth/2");
@@ -562,7 +576,11 @@ fn folding_into_an_edit_honors_the_combined_message_and_manual_amend() {
             fx.git(&["commit", "--amend", "-m", message]);
         }
 
-        repo.perform(&Action::Continue { message: None }).unwrap();
+        repo.perform(&Action::Continue {
+            secret_approval: None,
+            message: None,
+        })
+        .unwrap();
         assert!(repo.operation().unwrap().is_none());
         assert_eq!(fx.git(&["branch", "--show-current"]), "auth/2");
         assert_eq!(subjects(&mut fx, "main..auth/2").len(), 2);
@@ -591,7 +609,11 @@ fn a_squash_into_an_untouched_edit_keeps_the_message_with_cleanup_strip() {
 
         repo.perform(&Action::EditStack { plan }).unwrap();
         assert_eq!(repo.operation().unwrap().unwrap().commit.unwrap().id, target);
-        repo.perform(&Action::Continue { message: None }).unwrap();
+        repo.perform(&Action::Continue {
+            secret_approval: None,
+            message: None,
+        })
+        .unwrap();
 
         assert!(repo.operation().unwrap().is_none());
         assert_eq!(fx.git(&["log", "-1", "--format=%s"]), "Edit target");
@@ -619,7 +641,10 @@ fn a_squash_conflict_does_not_strip_the_message_amended_during_edit() {
         repo.perform(&Action::EditStack { plan }).unwrap();
         fx.write("file.txt", "amended\n");
         fx.git(&["commit", "--amend", "-a", "-m", manual]);
-        let next = Action::Continue { message: None };
+        let next = Action::Continue {
+            secret_approval: None,
+            message: None,
+        };
         assert!(repo.perform(&next).is_err());
         assert_eq!(repo.operation().unwrap().unwrap().conflicted, 1);
 
@@ -660,7 +685,7 @@ fn staged_changes_go_into_an_older_commit() {
 
     repo.perform(&Action::AddToCommit {
         commit: expose,
-        allow_secrets: false,
+        secret_approval: None,
         skip_checks: false,
     })
     .unwrap();
@@ -685,15 +710,19 @@ fn a_secret_in_the_staged_changes_stops_adding_them_to_an_older_commit() {
     fx.git(&["add", "deploy.env"]);
     let top = fx.git(&["rev-parse", "HEAD"]);
 
-    let add = |allow_secrets| Action::AddToCommit {
+    let add = |secret_approval| Action::AddToCommit {
         commit: expose.clone(),
-        allow_secrets,
+        secret_approval,
         skip_checks: false,
     };
-    let err = repo.perform(&add(false)).unwrap_err();
-    assert!(matches!(err, Error::Secrets(ref found) if found.len() == 1), "{err}");
+    let err = repo.perform(&add(None)).unwrap_err();
+    assert!(
+        matches!(err, Error::Secrets(ref found) if found.findings.len() == 1),
+        "{err}"
+    );
     assert_eq!(fx.git(&["rev-parse", "HEAD"]), top, "nothing was committed");
-    repo.perform(&add(true)).unwrap();
+    repo.perform(&add(repo.explain_failure(&add(None), &err).secret_approval))
+        .unwrap();
     assert_ne!(fx.git(&["rev-parse", "HEAD"]), top);
 }
 

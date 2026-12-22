@@ -30,16 +30,39 @@ const TAKEN: [&str; 4] = ["unstaged", "staged", "untracked", "conflicted"];
 /// A check may write blobs as well as an index. Neither belongs in the repository.
 pub(crate) struct CheckIndex {
     dir: tempfile::TempDir,
-    objects: crate::compare::ScratchObjects,
+    objects: Option<Arc<crate::compare::ScratchObjects>>,
 }
 
 impl CheckIndex {
+    pub(crate) fn new(repo: &Repo, source: Option<&Self>) -> Result<Self> {
+        Ok(Self {
+            dir: crate::cli::private_temp_folder("oxbow-changelist-").map_err(Error::git)?,
+            // A frozen list needs its private blobs even after the original index is gone.
+            objects: match source {
+                Some(index) => index.objects.clone(),
+                None => Some(Arc::new(repo.scratch_objects()?)),
+            },
+        })
+    }
+
+    /// A cached diff against an existing HEAD never writes objects.
+    pub(crate) fn read_only() -> Result<Self> {
+        Ok(Self {
+            dir: crate::cli::private_temp_folder("oxbow-index-").map_err(Error::git)?,
+            objects: None,
+        })
+    }
+
     pub(crate) fn path(&self) -> PathBuf {
         self.dir.path().join("index")
     }
 
     pub(crate) fn command(&self, command: GitCommand) -> GitCommand {
-        self.objects.command(command).env_path("GIT_INDEX_FILE", self.path())
+        let command = command.single_index().env_path("GIT_INDEX_FILE", self.path());
+        match &self.objects {
+            Some(objects) => objects.command(command),
+            None => command,
+        }
     }
 }
 
@@ -774,7 +797,7 @@ impl Repo {
             std::fs::create_dir_all(dir)
                 .map_err(|err| Error::Git(format!("could not commit the changelist: {err}")))?;
         }
-        let own = |cmd: GitCommand| cmd.env_path("GIT_INDEX_FILE", &index);
+        let own = |cmd: GitCommand| cmd.single_index().env_path("GIT_INDEX_FILE", &index);
         let paths = |args: &[&str], paths: &[String]| {
             GitCommand::new(
                 args.iter()
@@ -897,10 +920,7 @@ impl Repo {
     /// Reproduce the list's staging steps for both kinds of check. Keep this index
     /// separate from the user's and from the one used for the actual commit.
     pub(crate) fn changelist_check_index(&self, commands: &[GitCommand]) -> Result<CheckIndex> {
-        let scratch = CheckIndex {
-            dir: crate::cli::private_temp_folder("oxbow-changelist-").map_err(Error::git)?,
-            objects: self.scratch_objects()?,
-        };
+        let scratch = CheckIndex::new(self, None)?;
         for command in commands {
             if command.subcommand() == Some("commit") {
                 break;

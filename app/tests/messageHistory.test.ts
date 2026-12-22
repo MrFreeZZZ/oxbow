@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 
 const empty = { summary: "", description: "" };
 const messages = ["Fix the build", "Add a test\n\nWith a body.\nOn two lines.", "Rename things"];

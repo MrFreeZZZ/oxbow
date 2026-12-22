@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { onMount, tick } from "svelte";
   import BranchName from "./BranchName.svelte";
   import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
@@ -371,11 +372,11 @@
 
 <svelte:window onblur={onClose} onkeydown={tabControls} />
 
-{#snippet mark(text: string)}{#each parts(text, words) as part, i (i)}<span class:hit={part.hit}>{part.text}</span>{/each}{/snippet}
+{#snippet mark(text: string)}{#each parts(text, words) as part, i (i)}<span class={{ hit: part.hit }}>{part.text}</span>{/each}{/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="catcher" onclick={onClose} oncontextmenu={event => { event.preventDefault(); onClose(); }}></div>
-<div class="pop" bind:this={popup} use:popoverEscape={onClose}
+<div class="pop" bind:this={popup} {@attach fromAction(popoverEscape, () => onClose)}
   role="dialog" aria-modal="true" aria-label={field.label}>
   <div class="field">
     <div class="search-control">
@@ -404,14 +405,13 @@
         {#if group.before}<div aria-hidden="true" style:height={group.before + "px"}></div>{/if}
         {#each window.rows as { item, before } (item.value)}
           {#if before}<div aria-hidden="true" style:height={before + "px"}></div>{/if}
-          {@const row = item.row}
-          {@const i = indices.get(item.value) ?? -1}
-          <button role="option" aria-selected={current === item} aria-current={field.value === item.value ? "true" : undefined}
-            class:on={current === item} disabled={item.disabled}
-            id={i >= 0 ? listId + "-" + i : undefined} tabindex="-1" class="item" class:commit={!!row} class:virtual style:height={virtual ? height + "px" : undefined}
+          {const row = $derived(item.row)}
+          {const i = $derived(indices.get(item.value) ?? -1)}
+          <button role="option" aria-selected={current === item} aria-current={field.value === item.value ? "true" : undefined} disabled={item.disabled}
+            id={i >= 0 ? listId + "-" + i : undefined} tabindex="-1" class={["item", { on: current === item, commit: !!row, virtual }]} style:height={virtual ? height + "px" : undefined}
             data-tooltip={row ? row.summary + " · " + row.authorEmail + " · " + new Date(row.time * 1000).toLocaleString() : item.title}
             onmousemove={() => { if (i >= 0) { moving = null; pinned = item; active = item.value; submitSha = false; } }} onmousedown={e => e.preventDefault()} onclick={() => onPick(item.value, row)}>
-            <span class="icon" class:tag={item.icon === "tag"} style:color={item.icon === "git-branch" ? lane(0) : undefined}><LucideIcon name={item.icon} size={16} /></span>
+            <span class={["icon", { tag: item.icon === "tag" }]} style:color={item.icon === "git-branch" ? lane(0) : undefined}><LucideIcon name={item.icon} size={16} /></span>
             <span class="text">
               {#if !query && item.ref && item.ref.kind!=="tag"}
                 <BranchName name={item.title}/>
@@ -434,9 +434,9 @@
         {#if window.after}<div aria-hidden="true" style:height={window.after + "px"}></div>{/if}
         {#if group.after}<div aria-hidden="true" style:height={group.after + "px"}></div>{/if}
         {#if !group.collapsed && (group.more || group.limit > initial && (group.total === null || group.total > initial))}
-          {@const next = nextSidebarLimit(group.limit, group.total ?? Infinity)}
-          {@const selected = group.selectedIndex ?? -1}
-          {@const included = selected >= group.limit && (selected < next || next === group.total)}
+          {const next = $derived(nextSidebarLimit(group.limit, group.total ?? Infinity))}
+          {const selected = $derived(group.selectedIndex ?? -1)}
+          {const included = $derived(selected >= group.limit && (selected < next || next === group.total))}
           <div class="more-actions">
             {#if group.more}
               <button class="more" onclick={e=>changeLimit(e,group,next)}>

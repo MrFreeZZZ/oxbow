@@ -7,6 +7,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+sha2 = "0.11.3"
+getrandom = "0.4.4"
 gix = { workspace = true }
 serde = { workspace = true }
 smallvec = "1.16.7"

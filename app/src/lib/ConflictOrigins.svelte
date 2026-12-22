@@ -70,7 +70,7 @@
     <div class="history">
       <div class="list">
         {#each entries.entries as [item], i}
-          <button class:chosen={selected === i} aria-pressed={selected === i} onclick={() => selected = i}>
+          <button class={{ chosen: selected === i }} aria-pressed={selected === i} onclick={() => selected = i}>
             <Icon name="git-commit-horizontal" size={16} />
             <div>
               <strong>{item.summary}</strong>
@@ -95,18 +95,18 @@
 {:else}
   <div class="blame" bind:this={annotation}>
     {#each lines as line, i}
-      {@const n = from + i + 1}
-      {@const inside = n >= range.start && n <= range.end}
-      {@const item = blame.commits[line.commit]}
-      {@const show = !i || line.commit !== lines[i - 1].commit || n === range.start || n === range.end + 1}
-      {@const description = item.summary + " · " + item.authorName + " · " + commitTimeTooltip(item.time)}
+      {const n = $derived(from + i + 1)}
+      {const inside = $derived(n >= range.start && n <= range.end)}
+      {const item = $derived(blame.commits[line.commit])}
+      {const show = $derived(!i || line.commit !== lines[i - 1].commit || n === range.start || n === range.end + 1)}
+      {const description = $derived(item.summary + " · " + item.authorName + " · " + commitTimeTooltip(item.time))}
       {#snippet credit()}
         {#if show}
           <span class="mono">{shortId(item.id)}</span><span class="author">{item.authorName}</span>
           <span>{shortTime(item.time)}</span>
         {/if}
       {/snippet}
-      <div class="entry" class:inside>
+      <div class={["entry", { inside }]}>
         {#if inside}
           <button tabindex={show ? 0 : -1} class="credit" data-tooltip={description} aria-label="Show history of this conflict" onclick={() => { selected = 0; history(); }}>
             {@render credit()}

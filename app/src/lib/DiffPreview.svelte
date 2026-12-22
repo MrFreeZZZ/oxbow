@@ -79,14 +79,14 @@
 </script>
 
 {#snippet sourcePieces(parts: Piece[])}
-  {#each parts as piece, i (i)}{@const color = syntaxClass(piece)}{#if color}<span class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
+  {#each parts as piece, i (i)}{const color = $derived(syntaxClass(piece))}{#if color}<span class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
 {/snippet}
 
 {#snippet source(line: Line)}
   <span class="src diff-ink diff-source">{#each wordRuns(pieces(line)) as run, i (i)}{#if run.word}<span class="diff-fragment">{@render sourcePieces(run.parts)}</span>{:else}{@render sourcePieces(run.parts)}{/if}{/each}</span>
 {/snippet}
 
-<div class="preview" class:diff-indicators={prefs.get("oxbow.diff.renderIndicators")}>
+<div class={["preview", { "diff-indicators": prefs.get("oxbow.diff.renderIndicators") }]}>
   {#if prefs.get("oxbow.diff.layout") === "split"}
     {#each previewRows as row, i (i)}
       {#if row.fold}
@@ -95,7 +95,7 @@
         <div class="pair">
           {#each [row.left, row.right] as line, s (s)}
             {#if line}
-              <div class="line half {line.kind} {diffInkRow(tone(line))}" class:first={line.kind !== "ctx"} class:last={line.kind !== "ctx"}>
+              <div class={["line half", line.kind, diffInkRow(tone(line)), { first: line.kind !== "ctx", last: line.kind !== "ctx" }]}>
                 <span class="n code-line-number">{(s === 0 ? line.old : line.new) ?? ""}</span>
                 {@render source(line)}
               </div>
@@ -108,7 +108,10 @@
     {/each}
   {:else}
   {#each preview as line, i (i)}
-    <div class="line {line.kind} {line.kind === "fold" ? "" : diffInkRow(tone(line))}" class:first={line.kind !== preview[i - 1]?.kind} class:last={line.kind !== preview[i + 1]?.kind}>
+    <div class={["line", line.kind, line.kind === "fold" ? "" : diffInkRow(tone(line)), {
+      first: line.kind !== preview[i - 1]?.kind,
+      last: line.kind !== preview[i + 1]?.kind,
+    }]}>
       {#if line.kind === "fold"}
         <span class="fold">{line.before}</span>
       {:else}

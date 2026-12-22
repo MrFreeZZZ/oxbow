@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import Spinner from "./Spinner.svelte";
   import { onDestroy, tick } from "svelte";
   import { api } from "./api";
@@ -457,8 +458,8 @@
 </script>
 
 {#snippet chip(theme: PickerTheme)}
-  {@const loaded = themeStore.active}
-  {@const palette = loaded?.theme.id === theme.id ? loaded.theme.palette : themeSample(theme)}
+  {const loaded = $derived(themeStore.active)}
+  {const palette = $derived(loaded?.theme.id === theme.id ? loaded.theme.palette : themeSample(theme))}
   <span class="swatch" aria-hidden="true" style:background={palette.bg}>
     <i style:background={palette.kw}></i><i style:background={palette.fn}></i><i style:background={palette.str}></i>
   </span>
@@ -466,7 +467,7 @@
 
 {#if session}
   <button class="catcher" aria-label="Dismiss theme picker" tabindex="-1" onmousedown={e => e.preventDefault()} onclick={closePicker}></button>
-  <div bind:this={dialog} class="picker" class:asking inert={asking} class:package={details} use:modal role="dialog" tabindex="-1" aria-modal="true"
+  <div bind:this={dialog} class={["picker", { asking, package: details }]} inert={asking} {@attach fromAction(modal)} role="dialog" tabindex="-1" aria-modal="true"
     aria-label={title} onkeydowncapture={keyboard}
     onmousedown={event => { if (event.target !== input) event.preventDefault(); }}>
     <div class="top">
@@ -503,9 +504,9 @@
         </div>
       {/if}
       {#if actions.length}
-        <div class="actions" class:imports={page === "import"}>
+        <div class={["actions", { imports: page === "import" }]}>
           {#each actions as action (action.id)}
-            <button class="item" tabindex={page === "import" ? 0 : -1} id={"pick-" + action.id} class:active={active === action.id}
+            <button class={["item", { active: active === action.id }]} tabindex={page === "import" ? 0 : -1} id={"pick-" + action.id}
               onmousemove={e => { if (active !== action.id && (e.movementX || e.movementY)) highlight(undefined, action); }}
               onfocus={() => { if (page === "import" && active !== action.id) highlight(undefined, action); }}
               onclick={() => navigate(action)}>
@@ -526,11 +527,11 @@
       {#if page !== "import"}
         <div class="options" id="theme-options" role="listbox" aria-label={title} bind:this={list}>
           {#each results as theme, i (theme.id)}
-            {@const info = packageInfo(theme)}
+            {const info = $derived(packageInfo(theme))}
             {#if page === "list" && (!i || themeGroup(results[i - 1]) !== themeGroup(theme))}
               <div class="group">{themeGroup(theme)}</div>
             {/if}
-            <div class="lineup" class:active={theme === picked}>
+            <div class={["lineup", { active: theme === picked }]}>
               <button class="item" id={"pick-" + theme.id} role="option" aria-selected={theme === picked} aria-current={saved.id === theme.id} tabindex="-1"
                 data-tooltip={[theme.name, info.name, info.publisher, info.source, theme.version].filter(Boolean).join(" · ")}
                 onmousemove={e => { if (theme !== picked && (e.movementX || e.movementY)) highlight(theme); }}

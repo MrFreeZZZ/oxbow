@@ -1,3 +1,4 @@
+import { approved, reviewedAction } from "./secretRecovery.ts";
 // Every change to the repository goes through `run`: it shows the confirmation sheet with the
 // git commands first (the design's rule, so people learn the commands), then runs the action in
 // the same sheet with git's live output. A failure turns the sheet into the way out of it.
@@ -97,7 +98,10 @@ export interface Request {
   preview?: Preview;
   /** Asks even with confirmations off, e.g. turning the secrets check off. */
   always?: boolean;
+  /** A one-time override of a commit safeguard. Keep it left of the safe actions. */
+  exception?: boolean;
   focusCancel?: boolean;
+  withoutUndo?: boolean;
   /** A `local` request that force pushes, e.g. the push of a restack: it asks as a force push does. */
   forcePush?: boolean;
   /** Stopping on conflicts is expected: the sheet closes so they can be resolved. */
@@ -207,7 +211,7 @@ export interface Recovery {
   /** Runs right away: the sheet already shows its commands. With `next`, that runs after it
    *  in the same sheet, e.g. the fetch again once the SSH key is loaded. */
   /** `withoutUndo`: runs even when the state before can't be saved for Undo. */
-  button?: { label: string; action: Action; status: string; done?: string; danger?: boolean; next?: Step; recover?: (failure: Failure) => Recovery | null; withoutUndo?: boolean };
+  button?: { label: string; action: Action; status: string; done?: string; danger?: boolean; exception?: boolean; next?: Step; recover?: (failure: Failure) => Recovery | null; blocked?: string; withoutUndo?: boolean; checkOnly?: boolean };
   /** A button that does something besides git, e.g. Copy Public Key, then closes the sheet
    *  with its message. */
   act?: { label: string; run: () => Promise<string | void> };
@@ -216,7 +220,7 @@ export interface Recovery {
   /** The lines the secrets check stopped a commit on, listed above the commands. */
   secrets?: SecretFinding[];
   /** Opens another confirmation, e.g. Force Push…, or a new plan once the repository changed. */
-  alt?: { label: string; danger?: boolean; request: () => Request | Promise<Request> };
+  alt?: { label: string; directLabel?: string; danger?: boolean; exception?: boolean; request: () => Request | Promise<Request> };
   note?: string;
   /** Label of the button that closes the sheet. */
   close?: string;
@@ -322,6 +326,8 @@ export interface RunPart {
 export class ConfirmState {
   request = $state<Request | null>(null);
   planning = $state(false);
+  recovering = $state(false);
+  #disposed = false;
   commands = $state<GitCommand[]>([]);
   /** What Undo can't bring back once the action ran, from the plan. */
   notKept = $state<NotKept[]>([]);
@@ -344,7 +350,7 @@ export class ConfirmState {
   /** Commands the recovery button will run. */
   recoveryCommands = $state<GitCommand[]>([]);
   /** The message in the corner, with its kind: `id` changes with every new one, so it shows afresh. */
-  toast = $state<{ text: string; tone: Tone; id: number } | null>(null);
+  toast = $state<{ text: string; tone: Tone; id: number; action?: { label: string; run: () => void } } | null>(null);
   /** The last action that ran and succeeded, e.g. the fetch after Add Key to Agent. */
   ran: Action | null = null;
   /** The Undo of the toast, when the action that showed it can be taken back. */
@@ -356,7 +362,8 @@ export class ConfirmState {
   /** The commands git ran for the action, and the steps after it, so far. */
   #ranCommands: string[] = [];
   /** The action running, for its way on when it couldn't start without Undo. */
-  #running: { action: Action; status: string; done?: string } | null = null;
+  #pendingApproval: string | null = null;
+  #running: { action: Action; status: string; done?: string; withoutUndo: boolean } | null = null;
   /** What the sheet said before the action waited for another window, said again once it starts. */
   #beforeWaiting: string | null = null;
   /** Why the step that ran isn't in the Operation Log; null when it is. */
@@ -385,13 +392,18 @@ export class ConfirmState {
     return this.phase === "running" && this.request !== null;
   }
 
+  get alternativeLabel(): string | undefined {
+    const alt = this.recovery?.alt;
+    return alt?.directLabel && !prefs.get("oxbow.confirm.enabled") ? alt.directLabel : alt?.label;
+  }
+
   get canGo(): boolean {
     return !!this.request && this.phase === "ask" && !this.planning && !this.request.invalid;
   }
 
   /** Ask, then run. Resolves to true once the action ran, false if it was cancelled or failed. */
   async run(request: Request, onActionStart?: () => void): Promise<boolean> {
-    if (this.request || this.#resolve) return false;
+    if (this.#disposed || this.request || this.#resolve) return false;
     this.#onActionStart = onActionStart ?? null;
     const done = new Promise<boolean>((resolve) => (this.#resolve = resolve));
     await this.#askOrRun(request);
@@ -402,7 +414,11 @@ export class ConfirmState {
    *  shows up while it runs. */
   async #askOrRun(request: Request) {
     this.#recover = null;
-    if (shouldAsk(request) || (await this.#losesWork(request))) await this.#ask(request);
+    const mine = this.#planned;
+    const ask = shouldAsk(request) || (await this.#losesWork(request));
+    if (mine !== this.#planned || this.#disposed) return;
+    this.recovering = false;
+    if (ask) await this.#ask(request);
     else if (request.local) {
       this.quiet = true;
       this.request = request;
@@ -467,25 +483,53 @@ export class ConfirmState {
 
   /** Run the recovery's button, e.g. Pull and Push after a rejected push. */
   recover() {
-    if (this.phase !== "failed") return;
+    if (this.phase !== "failed" || this.recovering) return;
     const button = this.recovery?.button;
-    if (!button) return;
+    if (!button || button.blocked) return;
     // A way out that runs another kind of action (Copy and Push after a force push) says how
     // its own failures go on; the rest go on with the request's.
     if (button.recover) this.#recover = button.recover;
+    if (button.checkOnly) return this.#checkAgain(button.action, button.status);
     this.#execute(button.action, button.status, button.done, button.next, false, button.withoutUndo);
+  }
+
+  async #checkAgain(action: Action, status: string) {
+    this.#resetPlanning();
+    this.#setApproval(null);
+    this.#running = { action, status, withoutUndo: false };
+    this.status = status;
+    this.#beforeWaiting = null;
+    this.phase = "running";
+    this.failure = null;
+    this.recovery = null;
+    this.lines = [];
+    this.progress = null;
+    this.parts = [];
+    try {
+      await this.api.recheckSecrets(action);
+      this.#finish(false);
+      this.#showToast("No secrets found. Review the changes before committing.", null, "done");
+    } catch (error) {
+      const failure = toFailure(error);
+      if (failure.kind === "cancelled") this.#finish(false);
+      else await this.#fail(failure);
+    }
   }
 
   /** The recovery's other kind of button, e.g. Copy Public Key. */
   async act() {
     const act = this.recovery?.act;
-    if (!act) return;
+    if (!act || this.recovering) return;
+    this.recovering = true;
     try {
       const said = await act.run();
+      if (act !== this.recovery?.act) return;
       this.#finish(false);
       if (said) this.#showToast(said, null, "done");
     } catch (err) {
-      this.#showToast(String(err), null, "error");
+      if (act === this.recovery?.act) this.#showToast(String(err), null, "error");
+    } finally {
+      if (act === this.recovery?.act) this.recovering = false;
     }
   }
 
@@ -502,11 +546,20 @@ export class ConfirmState {
   /** Open the recovery's other choice, e.g. Force Push…, as a new confirmation. */
   async alternative() {
     const alt = this.recovery?.alt;
-    if (!alt) return;
+    if (!alt || this.recovering) return;
+    this.recovering = true;
     try {
-      await this.#askOrRun(await alt.request());
+      const request = await alt.request();
+      if (alt !== this.recovery?.alt) return;
+      if (this.#running?.withoutUndo && this.failure?.kind === "secrets" && this.failure.secretApproval) {
+        request.withoutUndo = true;
+        request.note = (request.note ?? "") + " Undo is unavailable for this step.";
+      }
+      await this.#askOrRun(request);
     } catch (err) {
-      this.#showToast(String(err), null, "error");
+      if (alt === this.recovery?.alt) this.#showToast(String(err), null, "error");
+    } finally {
+      if (alt === this.recovery?.alt) this.recovering = false;
     }
   }
 
@@ -528,6 +581,13 @@ export class ConfirmState {
 
   async #ask(request: Request, mine = this.#resetPlanning(true)) {
     this.#recover = null;
+    this.recovering = false;
+    if (this.phase !== "ask") {
+      this.phase = "ask";
+      this.commands = [];
+      this.steps = [];
+      this.notKept = [];
+    }
     this.quiet = false;
     this.request = request;
     this.lines = [];
@@ -580,7 +640,8 @@ export class ConfirmState {
       this.#notLogged = null;
     }
     this.parts = [];
-    this.#running = { action, status, done };
+    withoutUndo ||= !!this.request?.withoutUndo && action === this.request.action;
+    this.#running = { action, status, done, withoutUndo };
     this.phase = "running";
     this.ran = null;
     this.status = status;
@@ -598,7 +659,8 @@ export class ConfirmState {
       this.#onActionStart = null;
       onActionStart?.();
       const output = await this.api.performAction(action, withoutUndo);
-      this.ran = action;
+      const completed = "secretApproval" in action || action.kind === "fix" && "secretApproval" in action.fix ? reviewedAction(action) : action;
+      this.ran = completed;
       if (next) return this.#execute(next.action, next.status, next.done, undefined, true);
       const request = this.request;
       // A way out offered after a failure has its own words; the request's are for its action.
@@ -606,8 +668,9 @@ export class ConfirmState {
       if (own && request.said) done = request.said(output);
       const title = done ?? (own ? (request.past ?? request.title.replace(/\?$/, "")) : status);
       const notLogged = this.#notLogged;
+      const commands = this.#ranCommands;
       this.#finish(true);
-      this.onRan?.({ title: firstSentence(title), icon: request?.icon ?? "box", action, commands: this.#ranCommands });
+      this.onRan?.({ title: firstSentence(title), icon: request?.icon ?? "box", action: completed, commands });
       after?.(output);
       // Two facts, said apart: the action is done; Undo can't take it back. Not a failure, so
       // nothing offers to run it again.
@@ -631,9 +694,10 @@ export class ConfirmState {
         return;
       }
       if (failure.kind === "cancelled") {
+        const total = this.parts.length;
         const done = this.parts.filter((p) => p.state === "done").length;
         this.#finish(false);
-        this.#showToast(done ? `Stopped after ${done} of ${this.parts.length}. Nothing else was run.` : "Stopped. Nothing else was run.");
+        this.#showToast(done ? `Stopped after ${done} of ${total}. Nothing else was run.` : "Stopped. Nothing else was run.");
         return;
       }
       this.#fail(failure);
@@ -652,7 +716,7 @@ export class ConfirmState {
       this.#showToast(said, request.undo ?? null, "done");
     } catch (err) {
       // A step Oxbow did itself says what went wrong in words, under what ran before it.
-      if (this.lines.length) this.lines.push({ kind: "err", text: String(err) });
+      if (this.lines.length) this.lines = [...this.lines, { kind: "err", text: String(err) }];
       this.#fail({ kind: "other", output: String(err), incoming: [], remoteTip: null, hook: null });
     }
   }
@@ -660,8 +724,11 @@ export class ConfirmState {
   async #fail(failure: Failure) {
     const mine = this.#resetPlanning();
     this.failure = failure;
+    this.#setApproval(failure.secretApproval ?? null);
+    if (this.#disposed) return this.#finish(false);
     // Why Undo isn't ready, in one line, is in the sheet's words already: not again under them.
-    const said = failure.kind === "commitIdentity"
+    const retryScan = failure.kind === "secretExpired" || failure.kind === "secretScan";
+    const said = retryScan || failure.kind === "commitIdentity"
       || (failure.kind === "noUndo" && this.#running?.action.kind !== "useRemoteTag" && !failure.output.trim().includes("\n"));
     if (failure.output && !said && this.lines.every((line) => line.kind === "cmd" || line.kind === "hint")) {
       const lines = [...this.lines];
@@ -669,9 +736,23 @@ export class ConfirmState {
       this.lines = lines;
     }
     // It ran part way and stopped: what it changed isn't in the Operation Log either.
-    if (this.#notLogged !== null) this.lines.push({ kind: "hint", text: `Oxbow couldn’t write this step to the Operation Log, so Undo can’t take back what it changed: ${errorLine(this.#notLogged)}` });
+    if (this.#notLogged !== null) this.lines = [...this.lines, { kind: "hint", text: `Oxbow couldn’t write this step to the Operation Log, so Undo can’t take back what it changed: ${errorLine(this.#notLogged)}` }];
     const running = this.#running;
-    if (failure.kind === "commitIdentity") {
+    const original = running?.action ?? this.request?.action;
+    if (retryScan && original) {
+      // A squash has already applied the merge. Only its continuation can be checked again.
+      const action: Action = original.kind === "merge" && original.method === "squash"
+        ? { kind: "continue", message: null } : reviewedAction(original);
+      if (action.kind === "fix" && action.fix.kind === "addToLast" && failure.retryFixExpect) {
+        action.expect = failure.retryFixExpect;
+      }
+      this.recovery = {
+        title: failure.kind === "secretExpired" ? "Confirmation expired" : "Secrets check incomplete",
+        body: [failure.output], icon: "key", tone: "warn", close: "Close",
+        note: action.kind === "commit" && action.changelist ? "Your message is kept." : "Your staged files and message are kept.",
+        button: { label: "Check Again", action, status: "Checking for secrets…", checkOnly: true },
+      };
+    } else if (failure.kind === "commitIdentity") {
       this.recovery = {
         title: "Set your Git identity",
         body: ["Git needs a name and email to commit in this repository. Open Git Settings to update them."],
@@ -710,7 +791,7 @@ export class ConfirmState {
       this.onRan?.({ title: this.recovery.title, icon: this.request?.icon ?? "box", action: running.action, commands: this.#ranCommands, failed: `${failed.join(", ")} failed` });
     }
     const button = this.recovery?.button;
-    if (button) {
+    if (button && !button.blocked && !button.checkOnly) {
       const plan = await this.api.planAction(button.action).catch(() => ({ commands: [] }));
       if (mine === this.#planned) this.recoveryCommands = plan.commands;
     }
@@ -726,7 +807,7 @@ export class ConfirmState {
     if (event.kind === "waiting") {
       this.#beforeWaiting ??= this.status;
       this.status = waitingWords(event);
-      this.lines.push({ kind: "hint", text: "Two changes to one repository at once could get in each other’s way, so this starts once that one is done. Stop gives up waiting." });
+      this.lines = [...this.lines, { kind: "hint", text: "Two changes to one repository at once could get in each other’s way, so this starts once that one is done. Stop gives up waiting." }];
       return;
     }
     if (this.#beforeWaiting !== null) {
@@ -734,7 +815,7 @@ export class ConfirmState {
       this.#beforeWaiting = null;
     }
     if (event.kind === "command") {
-      this.lines.push({ kind: "cmd", text: event.display });
+      this.lines = [...this.lines, { kind: "cmd", text: event.display }];
       this.#ranCommands.push(event.display);
       this.progress = null;
       return;
@@ -753,7 +834,9 @@ export class ConfirmState {
     }
     const percent = /(\d{1,3})%/.exec(event.text);
     if (percent) this.progress = Math.min(100, Number(percent[1]));
-    addLine(this.lines, { kind: lineKind(event.text, event.stderr), text: event.text, progress: event.progress }, cutLine);
+    const lines = [...this.lines];
+    addLine(lines, { kind: lineKind(event.text, event.stderr), text: event.text, progress: event.progress }, cutLine);
+    this.lines = lines;
   }
 
   /** Undo of the step the Operation Log just recorded for `action`, when there is one. */
@@ -764,8 +847,8 @@ export class ConfirmState {
   }
 
   /** A short message in the top right corner, e.g. after copying a name. */
-  say(text: string, tone: Tone = "info") {
-    this.#showToast(text, null, tone);
+  say(text: string, tone: Tone = "info", action?: { label: string; run: () => void }) {
+    this.#showToast(text, null, tone, action);
   }
 
   /** Something that didn't work, e.g. the editor couldn't be opened: it stays until closed. */
@@ -805,13 +888,14 @@ export class ConfirmState {
     else void this.run(undo());
   }
 
-  #showToast(text: string, undo: (() => Request) | null = null, tone: Tone = "info") {
+  #showToast(text: string, undo: (() => Request) | null = null, tone: Tone = "info", action?: { label: string; run: () => void }) {
+    if (this.#disposed) return;
     clearTimeout(this.#toastTimer);
-    this.toast = { text, tone, id: ++this.#toastCount };
+    this.toast = { text, tone, id: ++this.#toastCount, action };
     this.toastUndo = undo;
     // An error waits to be read and closed; an Undo or a warning stays a little longer, so there
     // is time to reach it.
-    this.#toastLeft = tone === "error" ? 0 : undo || tone === "warn" ? 8000 : 5000;
+    this.#toastLeft = action || tone === "error" ? 0 : undo || tone === "warn" ? 8000 : 5000;
     this.#toastSince = Date.now();
     if (this.#toastLeft) this.#toastTimer = setTimeout(() => this.dismiss(), this.#toastLeft);
   }
@@ -827,10 +911,33 @@ export class ConfirmState {
     return ++this.#planned;
   }
 
+  #setApproval(next: string | null) {
+    const old = this.#pendingApproval;
+    this.#pendingApproval = next;
+    if (old && old !== next) void this.api.dismissSecretApproval(old).catch(() => {});
+  }
+
+  dispose() {
+    this.#disposed = true;
+    clearTimeout(this.#toastTimer);
+    this.#finish(false);
+  }
+
   #finish(done: boolean) {
     this.#resetPlanning();
     this.#recover = null;
     this.#onActionStart = null;
+    this.#running = null;
+    this.#setApproval(null);
+    this.recovering = false;
+    this.commands = [];
+    this.recoveryCommands = [];
+    this.lines = [];
+    this.notKept = [];
+    this.steps = [];
+    this.parts = [];
+    this.progress = null;
+    this.#ranCommands = [];
     this.quiet = false;
     this.request = null;
     this.recovery = null;
@@ -856,7 +963,7 @@ function noUndoRecovery(running: { action: Action; status: string; done?: string
     ],
     icon: "undo",
     tone: "warn",
-    button: { label: "Continue Without Undo", action: running.action, status: running.status, done: running.done, danger: isRisky(running.action), withoutUndo: true },
+    button: { label: "Continue Without Undo", action: failure.secretApproval ? approved(running.action, failure) ?? running.action : running.action, status: running.status, done: running.done, danger: isRisky(running.action), withoutUndo: true },
     note: "Nothing has changed. Cancel leaves it as it is.",
     close: "Cancel",
   };

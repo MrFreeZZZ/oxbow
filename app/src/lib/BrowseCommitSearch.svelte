@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { tick, untrack, type Snippet } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
@@ -177,8 +178,8 @@
 </script>
 
 {#snippet result(hit: Match)}
-  {@const selected = picked?.path === hit.path && picked.line === hit.line}
-  {@const parts = previewParts(hit.preview)}
+  {const selected = $derived(picked?.path === hit.path && picked.line === hit.line)}
+  {const parts = $derived(previewParts(hit.preview))}
   <FileListRow fileKey={hit.key} target={hit} {selected} class="result" strong
     data-result-path={hit.path} data-result-line={hit.line} data-tooltip={`${hit.path} · Line ${hit.line}`}
     onclick={event => { event.currentTarget.focus({ preventScroll: true }); onPick(hit, query, matchCase); }}
@@ -218,14 +219,14 @@
                 query = "";
               }
             }} />
-          <button class="case" class:on={matchCase} aria-label="Match case" aria-pressed={matchCase}
+          <button class={["case", { on: matchCase }]} aria-label="Match case" aria-pressed={matchCase}
             data-tooltip={matchCase ? "Matching letter case" : "Ignoring letter case"} onclick={() => (matchCase = !matchCase)}>Aa</button>
           {#if query}<button type="button" class="clear" onclick={() => { query = ""; input?.focus(); }} aria-label="Clear the search"><LucideIcon name="x" size={13} /></button>{/if}
         </div>
       </div>
     {/snippet}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegates navigation from row buttons) -->
-    <div class="list" bind:this={list} use:viewport.attach use:registerHistoryFiles={viewport.view}
+    <div class="list" bind:this={list} {@attach viewport.mount} {@attach fromAction(registerHistoryFiles, () => viewport.view)}
       role="group" aria-label="Matches in {shortId(rev)}" aria-busy={busy}
       onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
       {#if tree}

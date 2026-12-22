@@ -536,9 +536,9 @@ pub async fn github_publish(
         let html_url = if create == Some(false) {
             format!("https://github.com/{}/{}", publish.owner, publish.name)
         } else {
-            emit(ActionEvent::Command {
-                display: client.create_repository_request(&publish).display(),
-            });
+            emit(ActionEvent::command(
+                client.create_repository_request(&publish).display(),
+            ));
             let made = client.create_repository(&publish).map_err(|err| err.to_string())?;
             say(format!(
                 "Created {} ({})",
@@ -549,9 +549,7 @@ pub async fn github_publish(
         };
         let dir = PathBuf::from(&path);
         for command in publish.commands() {
-            emit(ActionEvent::Command {
-                display: command.display(),
-            });
+            emit(ActionEvent::command(command.display()));
             oxbow_core::cli::run_streaming_in(&dir, &command, &mut |line| emit(ActionEvent::Line(line)), &cancel)
                 .map_err(|err| match err {
                     oxbow_core::Error::Command { output, .. } => output,

@@ -10,7 +10,7 @@
 
 <div class="title" data-tauri-drag-region>
   <span class="name">{title.name}</span>
-  <span class="sub" class:amber={title.amber}
+  <span class={["sub", { amber: title.amber }]}
     >{#if title.steps}{#each steps as step (step.at)}<button class="crumb" onclick={() => onStep(step.at)} data-tooltip="Back to {step.label}">{step.label}</button><span class="crumb-sep" aria-hidden="true"><LucideIcon name="chevron-right" size={12} /></span>{/each}{/if}{title.sub}</span
   >
 </div>

@@ -133,9 +133,9 @@ test("Pearl surfaces stay unified across tabs and selected files", () => {
     assert.ok(diffList.includes(`var(${token})`));
   }
   const stashList = read("../src/lib/StashList.svelte");
-  assert.ok(stashList.includes("class:expanded-capsule={open}"));
+  assert.ok(stashList.includes('class={{ "expanded-capsule": open,'));
   assert.ok(read("../src/lib/StashFiles.svelte").includes('<FileList variant="stash"'));
-  assert.ok(read("../src/lib/FileList.svelte").includes('class="file-list history-inline-files"'));
+  assert.ok(read("../src/lib/FileList.svelte").includes('class={["file-list history-inline-files",'));
   assert.doesNotMatch(diffList, /\.history-file-guide/);
 
   const inlineSection = diffList.slice(diffList.indexOf(".history-inline-files {"));
@@ -146,14 +146,14 @@ test("Pearl surfaces stay unified across tabs and selected files", () => {
 
   const historyList = read("../src/lib/HistoryList.svelte");
   assert.match(historyList, /return GRAPH_FIRST_LANE_X - PAD_LEFT \+ LANE \* lanes \+ 13;/);
-  assert.match(historyList, /class="day-divider"/);
+  assert.ok(historyList.includes('class={["day-divider", { pinned: scrollTop > start }]}'));
   assert.match(historyList, /class="time-col meta-time"/);
   assert.ok(historyList.includes("compact || row.worktree?.unknown ? undefined : row.worktree?.files ?? fileCounts.get(row.id)"));
   const action = historyList.match(/<button [^>]*class="open-changes bar-button"[\s\S]*?<\/button>/)?.[0] ?? "";
   assert.match(historyList, /<LucideIcon name="file" symbolId=\{fileIcon\}/);
   assert.match(action, /class="file-count"[\s\S]*?\{count\}[\s\S]*?<use href=\{"#" \+ fileIcon\}/);
   assert.match(action, /class="diff-symbol"/);
-  assert.match(historyList, /class:auto-tag=\{isAutoTag\(label\.name\)\}/);
+  assert.ok(historyList.includes('"auto-tag": isAutoTag(label.name)'));
   assert.match(historyList, /function isMilestone\(/);
   assert.match(historyList, /\{#if d\.maskR > 0\}/);
 });

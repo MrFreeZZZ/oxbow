@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import FileLineCounts from "./FileLineCounts.svelte";
   import { onMount, tick, untrack } from "svelte";
@@ -151,7 +152,7 @@
 }} />
 
 {#snippet leaf(file: SummaryFile, label: string)}
-  {@const pick = () => selected = { label, path: file.path }}
+  {const pick = $derived(() => selected = { label, path: file.path })}
   <FileListRow fileKey={historyFileKey(label, file.path)} target={file} data-path={file.path}
     selected={selected?.label === label && selected.path === file.path}
     onclick={event => { event.currentTarget.focus({ preventScroll: true }); pick(); }}
@@ -161,13 +162,13 @@
       {#if file.counts}
         <FileLineCounts add={file.counts.additions} del={file.counts.deletions} trimZero={fileListDefaults.trimZero} />
       {/if}
-      {@const badge = changeBadge[file.status]}
+      {const badge = $derived(changeBadge[file.status])}
       <span class="diff-list-badge {badge.tone}" data-tooltip={badge.title}>{badge.text}</span>
     {/snippet}
   </FileListRow>
 {/snippet}
 
-<div class="summary-window" class:mac>
+<div class={["summary-window", { mac }]}>
   <header data-tauri-drag-region>
     <div class="title" data-tauri-drag-region>Commit Summary</div>
     {#if summary}
@@ -184,7 +185,7 @@
   </header>
   <span class="sr-only" role="status">{status}</span>
   {#if status.startsWith("Could not")}<p class="notice" aria-hidden="true">{status}</p>{/if}
-  <div role="main" class="thin-scroll selectable" bind:this={content} use:viewport.attach use:registerHistoryFiles={viewport.view}>
+  <div role="main" class="thin-scroll selectable" bind:this={content} {@attach viewport.mount} {@attach fromAction(registerHistoryFiles, () => viewport.view)}>
     {#if loadError}<p class="notice" role="alert">{loadError}</p>{/if}
     {#if summary && context}
       <div class="settings-panel repository">
@@ -222,7 +223,7 @@
       </article>
       {#key JSON.stringify([context.path, summary.id])}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated file navigation) -->
-        <div class="files expanded-capsule active" role="group" aria-label="Files" bind:clientWidth={listWidth} use:registerHistoryFiles={viewport.view}
+        <div class="files expanded-capsule active" role="group" aria-label="Files" bind:clientWidth={listWidth} {@attach fromAction(registerHistoryFiles, () => viewport.view)}
           style:--file-deletion-width={deletionWidth} onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
           <FileList bind:this={list} variant="summary" {total} partial={summary.binaryIncomplete ? "Binary counts may be incomplete." : undefined}
             source={groups.flatMap(group => group.files)} noMatches={!blocks.length} {filter} onFilter={filterFiles} onFilterCleared={restore}

@@ -68,15 +68,15 @@
 </script>
 
 {#if open}
-  {@const look = open.look}
+  {const look = $derived(open.look)}
   <div class="pop" role="dialog" aria-label="What it means" bind:this={box} bind:clientHeight={height} style:left="{place.left}px" style:top="{place.top}px">
     {#if look.kind === "word"}
-      <span class="head"><span class="mono token" class:sub={look.word.kind === "sub"}>{look.word.text.replace(/=.*$/, "")}</span></span>
+      <span class="head"><span class={["mono token", { sub: look.word.kind === "sub" }]}>{look.word.text.replace(/=.*$/, "")}</span></span>
       <span class="title">{look.meaning.title}</span>
       <span class="text">{look.meaning.text}</span>
       {#if look.manual}<span class="manual">More in <span class="mono">{look.manual}</span></span>{/if}
     {:else}
-      {@const row = look.row}
+      {const row = $derived(look.row)}
       <span class="head">
         {#if look.kind === "ref"}
           {#if look.ref === "tag"}

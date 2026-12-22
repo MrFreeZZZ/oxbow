@@ -840,12 +840,12 @@ pub fn clear_in(file: &Path) -> std::io::Result<()> {
 pub(crate) struct Output {
     max: usize,
     head: Vec<Line>,
-    tail: VecDeque<(String, bool)>,
+    tail: VecDeque<Line>,
     skipped: usize,
     /// Only counted, see [`without_output`].
     unkept: bool,
     /// Between the first and the last line of a private key.
-    in_key: bool,
+    in_key: [bool; 2],
 }
 
 impl Output {
@@ -856,7 +856,7 @@ impl Output {
             tail: VecDeque::new(),
             skipped: 0,
             unkept,
-            in_key: false,
+            in_key: [false; 2],
         }
     }
 
@@ -866,31 +866,22 @@ impl Output {
             self.skipped += 1;
             return;
         }
-        // The lines of a private key hold no word a mask finds: they go as a whole.
-        let key_body;
-        let text = if self.in_key {
-            if text.contains("-----END") {
-                self.in_key = false;
-                text
-            } else {
-                let marker = text.chars().next().filter(|c| matches!(c, '+' | '-' | ' '));
-                key_body = format!("{}{MASK}", marker.map(String::from).unwrap_or_default());
-                &key_body
-            }
-        } else {
-            if text.contains("-----BEGIN") && text.contains("PRIVATE KEY") {
-                self.in_key = true;
-            }
-            text
-        };
+        let line = diagnostic_line(text, stderr, &mut self.in_key[usize::from(stderr)]);
+        self.push_diagnostic(line);
+    }
+
+    pub(crate) fn push_diagnostic(&mut self, line: Line) {
+        if self.unkept {
+            self.skipped += 1;
+            return;
+        }
         if self.head.len() < self.max {
-            let line = line(text, stderr);
             if !line.text.trim().is_empty() {
                 self.head.push(line);
             }
             return;
         }
-        self.tail.push_back((text.to_owned(), stderr));
+        self.tail.push_back(line);
         if self.tail.len() > self.max {
             self.tail.pop_front();
             self.skipped += 1;
@@ -900,8 +891,12 @@ impl Output {
     /// Add all the lines of `text`, printed at once. Of a long one (a diff of thousands of lines)
     /// only the lines that can be kept are looked at one by one; the ones between are counted.
     pub(crate) fn push_all(&mut self, text: &str, stderr: bool) {
+        if self.unkept {
+            self.skipped += lines_in(text);
+            return;
+        }
         let mut rest = text;
-        while !rest.is_empty() && !self.unkept && self.head.len() < self.max {
+        while !rest.is_empty() && self.head.len() < self.max {
             let end = rest.find(['\n', '\0']).map_or(rest.len(), |at| at + 1);
             for line in pieces(&rest[..end]) {
                 self.push(line, stderr);
@@ -926,7 +921,8 @@ impl Output {
             // They push out all the tail had, as they would have one by one.
             self.skipped += self.tail.len() + counted;
             self.tail.clear();
-            self.in_key = ends_in_key(between, self.in_key);
+            let state = &mut self.in_key[usize::from(stderr)];
+            *state = ends_in_key(between, *state);
         }
         for line in pieces(tail) {
             self.push(line, stderr);
@@ -946,12 +942,7 @@ impl Output {
             return (lines, 0);
         }
         let mut lines = self.head;
-        lines.extend(
-            self.tail
-                .into_iter()
-                .map(|(text, stderr)| line(&text, stderr))
-                .filter(|line| !line.text.trim().is_empty()),
-        );
+        lines.extend(self.tail.into_iter().filter(|line| !line.text.trim().is_empty()));
         (lines, self.skipped)
     }
 }
@@ -959,21 +950,35 @@ impl Output {
 /// Whether the lines of `text` end between the first and the last line of a private key, given
 /// that they start there if `in_key`; as [`Output::push`] would find, looking only at the lines
 /// with a `-----` in them.
-fn ends_in_key(text: &str, mut in_key: bool) -> bool {
-    let mut rest = text;
-    while let Some(at) = rest.find("-----") {
-        let from = rest[..at].rfind(['\n', '\0']).map_or(0, |i| i + 1);
-        let end = rest[at..].find(['\n', '\0']).map_or(rest.len(), |i| at + i);
-        let line = &rest[from..end];
-        if in_key {
-            in_key = !line.contains("-----END");
-        } else {
-            in_key = line.contains("-----BEGIN") && line.contains("PRIVATE KEY");
-        }
-        rest = &rest[end..];
+pub(crate) fn ends_in_key(text: &str, mut in_key: bool) -> bool {
+    for line in text.split(['\n', '\0']) {
+        in_key = key_state(line, in_key);
     }
     in_key
 }
+
+pub(crate) fn key_state(line: &str, open: bool) -> bool {
+    let stripped;
+    let line = if line.len() <= crate::secrets::LINE_LIMIT && line.contains('\x1b') {
+        stripped = plain(line);
+        &stripped
+    } else {
+        line
+    };
+    key_marker(line).unwrap_or(open)
+}
+
+// State after the last delimiter, or None if the line contains none.
+fn key_marker(line: &str) -> Option<bool> {
+    if !line.contains("-----") {
+        return None;
+    }
+    KEY_MARKER.captures_iter(line).last().map(|cap| &cap[1] == "BEGIN")
+}
+
+static KEY_MARKER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"-----(BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----").expect("key delimiters")
+});
 
 /// How many lines [`pieces`] finds in `text`, quicker: split at one character, a search for it
 /// goes through the text at once.
@@ -1004,19 +1009,32 @@ static ESCAPE: LazyLock<Regex> =
 
 /// `text` without the terminal's escape codes, e.g. the `ESC[K` git prints to clear a line.
 fn plain(text: &str) -> std::borrow::Cow<'_, str> {
-    ESCAPE.replace_all(text, "")
+    if text.contains('\x1b') {
+        ESCAPE.replace_all(text, "")
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
 }
 
-/// A line printed by a running command, as the log keeps it.
-pub(crate) fn line(text: &str, stderr: bool) -> Line {
-    // A log that cuts keeps at most an eighth of its bytes of a line (see [`keep`]): past twice
-    // that, a line is cut here, before masking all of it would only take time.
-    let mut end = text.len().min(2 * MAIN_OUTPUT.1 / 8);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut kept = mask(&plain(&text[..end]));
-    if end < text.len() {
+/// Redact before storing, streaming or shortening a diagnostic.
+pub(crate) fn diagnostic_line(text: &str, stderr: bool, in_key: &mut bool) -> Line {
+    let was_open = *in_key;
+    let oversized = text.len() > crate::secrets::LINE_LIMIT;
+    let clean = if oversized {
+        std::borrow::Cow::Borrowed(text)
+    } else {
+        plain(text)
+    };
+    let marker = key_marker(&clean);
+    *in_key = marker.unwrap_or(was_open);
+    let mut kept = if oversized || was_open || marker.is_some() {
+        MASK.to_owned()
+    } else {
+        masked(&clean)
+    };
+    let max = 2 * MAIN_OUTPUT.1 / 8;
+    if kept.len() > max {
+        kept.truncate(kept.floor_char_boundary(max));
         kept.push('…');
     }
     Line { text: kept, stderr }
@@ -1058,12 +1076,12 @@ fn keep(mut lines: Vec<Line>, (max_lines, max_bytes): (usize, usize), skipped: u
     lines
 }
 
-const MASK: &str = "••••••";
+pub(crate) const MASK: &str = "••••••";
 
 static URL_USER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@'\x22]+)@").expect("valid regex"));
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,})")
+    Regex::new(r"\b(?:ghs_[0-9]+_[A-Za-z0-9_.-]+|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,})")
         .expect("valid regex")
 });
 static SECRET_VALUE: LazyLock<Regex> = LazyLock::new(|| {
@@ -1078,38 +1096,79 @@ static SECRET_VALUE: LazyLock<Regex> = LazyLock::new(|| {
 /// commit, the user's own patterns too. A user name alone stays, as in `git@github.com` or
 /// `ssh://git@host`, except in an http address, where it is often a token.
 pub fn mask(text: &str) -> String {
-    let mut text = mask_known(text);
-    // All of them at once, overlapping ones as one, from the end so the spans stay right.
-    let mut spans = crate::secrets::secret_spans(&text);
-    spans.sort_unstable();
-    let mut merged: Vec<(usize, usize)> = Vec::new();
-    for (start, end) in spans {
-        match merged.last_mut() {
-            Some(last) if start <= last.1 => last.1 = last.1.max(end),
-            _ => merged.push((start, end)),
-        }
+    if text.len() > crate::secrets::LINE_LIMIT {
+        return MASK.to_owned();
     }
-    for &(start, end) in merged.iter().rev() {
-        text.replace_range(start..end, MASK);
+    let clean = plain(text);
+    if key_marker(&clean).is_some() {
+        return MASK.to_owned();
     }
-    text
+    masked(&clean)
 }
 
-fn mask_known(text: &str) -> String {
-    let text = URL_USER.replace_all(text, |caps: &regex::Captures| {
-        let scheme = &caps[1];
-        let user = &caps[2];
-        let http = scheme.to_ascii_lowercase().starts_with("http");
-        if http || user.contains(':') {
-            format!("{scheme}{MASK}@")
-        } else {
-            caps[0].to_owned()
+/// Keep diagnostic line breaks and carry private-key state between lines.
+pub(crate) fn diagnostic_output(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_key = false;
+    for part in text.split_inclusive(['\n', '\r', '\0']) {
+        let line = part.strip_suffix(['\n', '\r', '\0']).unwrap_or(part);
+        if !line.is_empty() {
+            out.push_str(&diagnostic_line(line, false, &mut in_key).text);
         }
-    });
-    let text = TOKEN.replace_all(&text, MASK);
-    SECRET_VALUE
-        .replace_all(&text, |caps: &regex::Captures| format!("{}{MASK}", &caps[1]))
-        .into_owned()
+        out.push_str(&part[line.len()..]);
+    }
+    out
+}
+
+fn masked(text: &str) -> String {
+    let Some(mut spans) = crate::secrets::secret_spans(text) else {
+        return MASK.to_owned();
+    };
+    let mut add = |span| {
+        if spans.len() >= crate::secrets::SPAN_LIMIT {
+            return false;
+        }
+        spans.push(span);
+        true
+    };
+    if text.contains("://") && text.contains('@') {
+        for caps in URL_USER.captures_iter(text) {
+            let user = caps.get(2).unwrap();
+            if (caps[1].to_ascii_lowercase().starts_with("http") || user.as_str().contains(':'))
+                && !add((user.start(), user.end()))
+            {
+                return MASK.to_owned();
+            }
+        }
+    }
+    if (text.contains("gh") || text.contains("github_pat_") || text.contains("glpat-") || text.contains("xox"))
+        && !TOKEN.find_iter(text).all(|m| add((m.start(), m.end())))
+    {
+        return MASK.to_owned();
+    }
+    if text.contains([':', '='])
+        && !SECRET_VALUE
+            .captures_iter(text)
+            .all(|c| add((c.get(1).unwrap().end(), c.get(0).unwrap().end())))
+    {
+        return MASK.to_owned();
+    }
+    if spans.is_empty() {
+        return text.to_owned();
+    }
+    // Merge on the original text so one replacement never breaks a second rule.
+    spans.sort_unstable();
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for (start, end) in spans {
+        if start >= from {
+            out.push_str(&text[from..start]);
+            out.push_str(MASK);
+        }
+        from = from.max(end);
+    }
+    out.push_str(&text[from..]);
+    out
 }
 
 /// `n` with its thousands apart, as in "1 240".
@@ -1152,7 +1211,13 @@ mod tests {
         assert_eq!(mask("git@github.com:acme/api.git"), "git@github.com:acme/api.git");
         assert_eq!(mask("ssh://git@host/r.git"), "ssh://git@host/r.git");
         assert_eq!(mask("ssh://git:secret@host/r.git"), "ssh://••••••@host/r.git");
-        assert_eq!(mask("token ghp_0123456789abcdefABCDEF here"), "token •••••• here");
+        let github = concat!("ghp_", "0123456789abcdefABCDEF");
+        assert_eq!(
+            mask(&format!("release token {github} here")),
+            "release token •••••• here"
+        );
+        // Without a path this can be a .properties assignment with spaces in the value.
+        assert_eq!(mask(&format!("token {github} here")), MASK);
         assert_eq!(
             mask("-c http.extraHeader='Authorization: Bearer abc.def'"),
             "-c http.extraHeader='Authorization: Bearer ••••••'"

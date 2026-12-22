@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import ts from "typescript";
+import * as ts from "./transpile.ts";
 
 const read = (file: string) => fs.readFileSync(new URL(file, import.meta.url), "utf8");
 const list = read("../src/lib/HistoryList.svelte");
@@ -39,7 +39,7 @@ for (const mode of ["confirmed", "unknown", "failure", "closed", "other-menu", "
 // Native button keyboard activation goes through the same guarded onclick as mouse clicks.
 const component = read("../src/lib/Menu.svelte");
 const submenu = component.slice(component.indexOf('{#each subEntry.entries'));
-assert.match(submenu, /class:off=\{entry.off\} aria-disabled=\{entry.off\}/);
+assert.match(submenu, /class=\{\{[^}]*off: entry\.off \}\} aria-disabled=\{entry\.off\}/);
 const handler = submenu.match(/onclick=\{\(\) => ([^}]+)\}/)![1];
 for (const off of [true, false]) {
   let closed = 0;

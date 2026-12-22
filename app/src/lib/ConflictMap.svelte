@@ -47,7 +47,7 @@
   onmousemove={(e) => hover = nearest(e)} onmouseleave={() => hover = -1} onkeydown={key}
   onclick={(e) => jump(marks[e.detail ? nearest(e) : Math.max(0, active)])}>
   {#each marks as mark, i}
-    <span style:top={positions[i] + "%"} style:--mark={markColor(mark)} class:here={active === i} class:hover={hover === i}></span>
+    <span style:top={positions[i] + "%"} style:--mark={markColor(mark)} class={{ here: active === i, hover: hover === i }}></span>
   {/each}
 </button>
 

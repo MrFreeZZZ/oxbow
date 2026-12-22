@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fromAction } from "svelte/attachments";
   import { tick, untrack, type Snippet } from "svelte";
   import { stopped } from "./api";
   import { diffScroll } from "./diffScroll";
@@ -258,7 +259,7 @@
   </div>
 </header>
 
-<div class="status" class:warn={status === "blocked" || status === "conflicts"} class:clean={status === "clean"} aria-live="polite">
+<div class={["status", { warn: status === "blocked" || status === "conflicts", clean: status === "clean" }]} aria-live="polite">
   {#if status === "clean"}
     <LucideIcon name="circle-check" size={14} />Applies cleanly to {here}
   {:else if status === "checking"}
@@ -271,7 +272,7 @@
     {#if status === "blocked"}Commit or stash changes to {problems.length} {problems.length === 1 ? "file" : "files"} on {here} first
     {:else}{problems.length} {problems.length === 1 ? "conflict" : "conflicts"} if applied to {here}{/if}
     {#if problems.length === 1}
-      {@const file = resolvePath(problems[0])}
+      {const file = $derived(resolvePath(problems[0]))}
       {#if file}<button class="button mini text" onclick={() => onConflict(row.key, file)}>Show file</button>
       {:else}<span>{problems[0]}</span>{/if}
     {:else}
@@ -307,7 +308,7 @@
   {/if}
   <DiffTools {whole} onToggleWhole={() => (whole = !whole)} />
 </div>
-<div class="scroll diff-paint-contained" role="region" aria-label="Stash diff" tabindex="-1" bind:this={scroller} use:diffScroll={row.color} style:--lane={lane(row.color)}>
+<div class="scroll diff-paint-contained" role="region" aria-label="Stash diff" tabindex="-1" bind:this={scroller} {@attach fromAction(diffScroll, () => row.color)} style:--lane={lane(row.color)}>
   {#if error || row.error}
     <p role="alert">{error ?? row.error}
       {#if error}<button class="button mini" onclick={retryDiff}>Retry</button>{/if}
