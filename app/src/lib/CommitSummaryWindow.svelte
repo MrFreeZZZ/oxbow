@@ -185,7 +185,7 @@
   </header>
   <span class="sr-only" role="status">{status}</span>
   {#if status.startsWith("Could not")}<p class="notice" aria-hidden="true">{status}</p>{/if}
-  <div role="main" class="thin-scroll selectable" bind:this={content} {@attach fromAction(viewport.attach, () => true)} {@attach fromAction(registerHistoryFiles, () => viewport.view)}>
+  <div role="main" class="thin-scroll selectable" bind:this={content} {@attach viewport.mount} {@attach fromAction(registerHistoryFiles, () => viewport.view)}>
     {#if loadError}<p class="notice" role="alert">{loadError}</p>{/if}
     {#if summary && context}
       <div class="settings-panel repository">

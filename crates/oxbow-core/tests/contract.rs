@@ -122,7 +122,25 @@ fn shapes() -> BTreeMap<&'static str, Vec<String>> {
         json(oxbow_core::NotKept::ConflictState),
         serde_json::json!({ "kind": "conflictState" })
     );
+    let expect = repo.fix_state().unwrap().expect;
+    fx.write("demo.env", concat!("DB_PASS", "WORD=syntheticHidden345\n"));
+    fx.git(&["add", "demo.env"]);
+    let action: Action =
+        serde_json::from_value(serde_json::json!({"kind":"commit", "message":"Example", "amend":false})).unwrap();
+    let error = repo.perform(&action).unwrap_err();
+    let failure = json(repo.explain_failure(&action, &error));
+    fx.write(".git/SQUASH_MSG", "Example\n");
+    let operation = repo.operation().unwrap().unwrap();
+    let pattern = oxbow_core::secrets::PatternProblem {
+        index: 0,
+        reason: oxbow_core::secrets::PatternIssue::Invalid,
+    };
     BTreeMap::from([
+        ("Failure", fields(&failure)),
+        ("SecretFinding", fields(at(&failure, "/secrets/0"))),
+        ("FixExpect", fields(&json(expect))),
+        ("Operation", fields(&json(operation))),
+        ("SecretPatternProblem", fields(&json(pattern))),
         ("ConflictFile", fields(&conflict)),
         ("Trees", fields(at(&operations, "/0/before"))),
         ("UserCommand", fields(&command)),

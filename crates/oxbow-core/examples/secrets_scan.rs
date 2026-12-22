@@ -166,9 +166,9 @@ fn main() -> Result<()> {
         return run("rss", size * 1024, &row, None);
     }
 
-    let code = "let item = values.get(index).unwrap();";
-    let json = r#"{"key":"example","empty":false,"nested":{"number":42}}"#;
-    assert_eq!((code.len(), json.len()), (38, 54));
+    let code = "let my_item = self.file.read(index - 1);";
+    let json = r#"{"my_key":"my-example","empty":false,"nested":{"a.b.c":42}}"#;
+    assert_eq!((code.len(), json.len()), (40, 59));
     for n in [100, 1_000, 10_000, 50_000] {
         run(&format!("code-{n}"), n, code, None)?;
         run(&format!("json-{n}"), n, json, None)?;

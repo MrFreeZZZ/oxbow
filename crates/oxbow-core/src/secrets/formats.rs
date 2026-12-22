@@ -1,8 +1,9 @@
 //! Public formats in decreasing specificity. The first capture, when present,
 //! delimits the credential inside its field, cookie or service URL.
 
+use super::assignments::Syntax;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use regex::Regex;
+use regex::{Regex, RegexSet};
 use std::sync::LazyLock;
 
 pub(super) struct Format {
@@ -25,7 +26,7 @@ static FORMATS: LazyLock<Vec<Format>> = LazyLock::new(|| {
     add(
         "pem",
         "Private key",
-        r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----",
+        r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----",
     );
     add("aws", "AWS access key", r"(?:AKIA|ASIA)[0-9A-Z]{16}");
     add(
@@ -41,13 +42,13 @@ static FORMATS: LazyLock<Vec<Format>> = LazyLock::new(|| {
     add(
         "gitlab-pat",
         "GitLab token",
-        r"glpat-(?:[A-Za-z0-9_-]{27,300}\.[a-z0-9]{9}|[A-Za-z0-9_-]{20,})",
+        r"glpat-(?:[A-Za-z0-9_-]{27,}\.[a-z0-9]{9}|[A-Za-z0-9_-]{20,})",
     );
     add("gitlab-deploy", "GitLab deploy token", r"gldt-[A-Za-z0-9_-]{20}");
     add(
         "gitlab-runner",
         "GitLab runner token",
-        r"glrt-(?:t[0-9]_[A-Za-z0-9_-]{27,300}\.[a-z0-9]{9}|[A-Za-z0-9_-]{20})",
+        r"glrt-(?:t[0-9]_[A-Za-z0-9_-]{27,}\.[a-z0-9]{9}|[A-Za-z0-9_-]{20})",
     );
     add(
         "gitlab",
@@ -69,7 +70,7 @@ static FORMATS: LazyLock<Vec<Format>> = LazyLock::new(|| {
         r"hooks\.slack\.com/services/T[A-Za-z0-9]+/B[A-Za-z0-9]+/[A-Za-z0-9]+",
     );
     add("stripe", "Stripe key", r"[sr]k_(?:live|test)_[0-9A-Za-z]{16,}");
-    add("webhook", "Webhook signing secret", r"whsec_[A-Za-z0-9+/]{32,88}={0,2}");
+    add("webhook", "Webhook signing secret", r"whsec_[A-Za-z0-9+/]{32,}={0,2}");
     add("anthropic", "Anthropic API key", r"sk-ant-[A-Za-z0-9_-]{32,}");
     add("openai", "OpenAI API key", r"sk-(?:proj|svcacct)-[A-Za-z0-9_-]{32,}");
     add("generic-sk", "API key", r"sk-[A-Za-z0-9_-]{32,}");
@@ -79,15 +80,15 @@ static FORMATS: LazyLock<Vec<Format>> = LazyLock::new(|| {
     add(
         "discord-url",
         "Discord webhook",
-        r"(?i:https?://discord(?:app)?\.com)/api/(?:v[0-9]+/)?webhooks/[0-9]{17,20}/([A-Za-z0-9_-]{32,128})",
+        r"(?i:https?://discord(?:app)?\.com)/api/(?:v[0-9]+/)?webhooks/[0-9]{17,20}/([A-Za-z0-9_-]{32,})",
     );
     add(
         "telegram-url",
         "Telegram bot token",
         r"(?i:https?://api\.telegram\.org)/bot([0-9]{6,12}:[A-Za-z0-9_-]{35})",
     );
-    let gl = r"gl(?:dt|rt|rtr|cbt|ptt|oas|jsrt|agent|wt|soat|ft|imt|ffct|hcat)-[A-Za-z0-9_-]{16,300}";
-    let docker = r"dckr_pat_[A-Za-z0-9_-]{20,64}";
+    let gl = r"gl(?:dt|rt|rtr|cbt|ptt|oas|jsrt|agent|wt|soat|ft|imt|ffct|hcat)-[A-Za-z0-9_-]{16,}";
+    let docker = r"dckr_pat_[A-Za-z0-9_-]{20,}";
     add(
         "gitlab-url",
         "GitLab token",
@@ -103,7 +104,7 @@ static FORMATS: LazyLock<Vec<Format>> = LazyLock::new(|| {
     add(
         "groq-url",
         "Groq API key",
-        r#"(?i:https?://api\.groq\.com(?:/[^ \t"']*)?[\s"']+[^\r\n]{0,160}?authorization:\s*bearer\s+)(gsk_[A-Za-z0-9]{32,64})"#,
+        r#"(?i:https?://api\.groq\.com(?:/[^ \t"']*)?[\s"']+[^\r\n]{0,160}?authorization:\s*bearer\s+)(gsk_[A-Za-z0-9]{32,})"#,
     );
     for (id, kind, name, body) in [
         (
@@ -116,7 +117,7 @@ static FORMATS: LazyLock<Vec<Format>> = LazyLock::new(|| {
             "stripe-field",
             "Stripe webhook secret",
             "STRIPE_WEBHOOK_SECRET|endpointSecret",
-            r"whsec_[A-Za-z0-9]{16,128}",
+            r"whsec_[A-Za-z0-9]{16,}",
         ),
         (
             "telegram-field",
@@ -136,7 +137,7 @@ static FORMATS: LazyLock<Vec<Format>> = LazyLock::new(|| {
             "SENDGRID_API_KEY",
             r"SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}",
         ),
-        ("groq-field", "Groq API key", "GROQ_API_KEY", r"gsk_[A-Za-z0-9]{32,64}"),
+        ("groq-field", "Groq API key", "GROQ_API_KEY", r"gsk_[A-Za-z0-9]{32,}"),
         (
             "gemini-field",
             "Gemini API key",
@@ -183,6 +184,25 @@ fn continues(kind: &str, value: &str, b: u8) -> bool {
 }
 
 fn valid(kind: &str, value: &str, tail: &str) -> bool {
+    // Don't expand a long optional suffix into hundreds of NFA states.
+    let too_long = match kind {
+        "GitLab token" | "GitLab runner token" => {
+            if let Some((head, _)) = value.split_once('.') {
+                head.len() > if kind == "GitLab runner token" { 308 } else { 306 }
+            } else {
+                !value.starts_with("glpat-") && value.split_once('-').is_some_and(|(_, body)| body.len() > 300)
+            }
+        }
+        "Discord webhook" => value.len() > 128,
+        "Stripe webhook secret" => value.len() > 6 + 128,
+        "Webhook signing secret" => value.len() > 6 + 88,
+        "Docker Hub token" => value.len() > 9 + 64,
+        "Groq API key" => value.len() > 4 + 64,
+        _ => false,
+    };
+    if too_long {
+        return false;
+    }
     if tail.as_bytes().first().is_some_and(|&b| continues(kind, value, b)) {
         return false;
     }
@@ -215,35 +235,15 @@ fn valid(kind: &str, value: &str, tail: &str) -> bool {
         .is_some_and(|&b| part(b)))
 }
 
-// A required literal of each provider rule, including field names and URL paths.
-// User patterns, protocols and assignments always run independently.
-fn possible(line: &str) -> bool {
-    #[cfg(test)]
-    match FILTER.get() {
-        0 => return true,
-        1 => return SET.is_match(line),
-        _ => {}
-    }
-    [
-        "-",
-        "_",
-        "AKIA",
-        "ASIA",
-        "AIza",
-        "hooks.slack.com",
-        "/webhooks/",
-        "/bot",
-        "AQ.",
-        "SG.",
-    ]
-    .iter()
-    .any(|needle| line.contains(needle))
-}
+// A combined search eliminates absent providers in one pass. Leave Unicode
+// word boundaries to the precise patterns: they can force an expensive NFA
+// fallback for every provider on lines containing non-ASCII text.
+static SET: LazyLock<RegexSet> = LazyLock::new(|| {
+    RegexSet::new(FORMATS.iter().map(|rule| rule.pattern.as_str().replace(r"\b", ""))).expect("provider prefilter")
+});
+
 #[cfg(test)]
 thread_local! {static FILTER:std::cell::Cell<u8>=const{std::cell::Cell::new(2)};}
-#[cfg(test)]
-static SET: LazyLock<regex::RegexSet> =
-    LazyLock::new(|| regex::RegexSet::new(FORMATS.iter().map(|r| r.pattern.as_str())).expect("provider prefilter"));
 
 // All matches of a rule have the same continuation alphabet. Reuse the
 // previous boundary when many malformed tokens share one long suffix.
@@ -275,34 +275,42 @@ fn mask_end(
 
 pub(super) fn visit(
     line: &str,
-    path: Option<&str>,
+    format: Syntax,
     masking: bool,
     hit: &mut impl FnMut(&Format, (usize, usize)) -> bool,
 ) -> bool {
-    if !possible(line) {
+    #[cfg(test)]
+    let mode = FILTER.get();
+    #[cfg(not(test))]
+    let mode = 2;
+    // is_match needs no allocation on clean lines. Only enumerate providers
+    // when at least one matched. Tests compare against an unfiltered pass.
+    if mode != 0 && !SET.is_match(line) {
         return true;
     }
-    for rule in FORMATS.iter() {
-        if crate::cli::check_stop().is_err() {
+    let candidates = (mode == 2).then(|| SET.matches(line));
+    for (i, rule) in FORMATS.iter().enumerate() {
+        if candidates.as_ref().is_some_and(|matches| !matches.matched(i)) {
+            continue;
+        }
+        if line.len() >= 16 * 1024 && crate::cli::check_stop().is_err() {
             return false;
         }
         let mut covered = 0;
-        for caps in rule.pattern.captures_iter(line) {
-            let full = caps.get(0).expect("match");
-            let value = caps.get(1).unwrap_or(full);
+        let mut accept = |full: regex::Match<'_>, value: regex::Match<'_>| {
             let before = &line[..full.start()];
             let after = &line[value.end()..];
             let separated = !before.as_bytes().last().is_some_and(|&b| part(b))
                 && !(rule.kind == "Slack webhook" && before.ends_with('.'));
             if !masking && rule.kind != "Private key" {
                 if !separated || !valid(rule.kind, value.as_str(), after) {
-                    continue;
+                    return true;
                 }
                 if rule.kind == "xAI API key"
                     && !line[..value.start()].ends_with(['\'', '"'])
-                    && super::assignments::provider_reference(path, value.as_str())
+                    && super::assignments::provider_reference(format, value.as_str())
                 {
-                    continue;
+                    return true;
                 }
             }
             let end = if masking && rule.kind != "Private key" {
@@ -317,9 +325,17 @@ pub(super) fn visit(
             } else {
                 value.end()
             };
-            if !hit(rule, (value.start(), end)) {
-                return false;
-            }
+            hit(rule, (value.start(), end))
+        };
+        let done = if rule.pattern.captures_len() == 1 {
+            rule.pattern.find_iter(line).all(|m| accept(m, m))
+        } else {
+            rule.pattern
+                .captures_iter(line)
+                .all(|caps| accept(caps.get(0).expect("match"), caps.get(1).expect("credential")))
+        };
+        if !done {
+            return false;
         }
     }
     true
@@ -363,6 +379,56 @@ mod tests {
     }
 
     #[test]
+    fn pem_labels_can_contain_digits() {
+        for label in ["SSH2 ENCRYPTED", "PKCS8"] {
+            let line = format!("-----BEGIN {label} PRIVATE KEY-----");
+            assert_eq!(check_with(&line, &[]).unwrap().0, "Private key");
+        }
+    }
+
+    #[test]
+    fn gitlab_and_discord_credential_length_limits() {
+        for (id, field, prefix, suffix, tail, max) in [
+            ("gitlab-pat", "", "glpat-", ".abcdef123", "", 300),
+            ("gitlab-pat", "", "glpat-", "", "", 300),
+            ("gitlab-runner", "", "glrt-t2_", ".abcdef123", "", 300),
+            ("gitlab-field", concat!("GITLAB_TOKEN", "="), "glhcat-", "", "", 300),
+            ("gitlab-url", "https://u:", "glhcat-", "", "@gitlab.com", 300),
+            (
+                "discord-url",
+                "https://discord.com/api/webhooks/12345678901234567/",
+                "",
+                "",
+                "",
+                128,
+            ),
+        ] {
+            for n in [max, max + 1] {
+                let token = format!("{prefix}{}{suffix}", "a".repeat(n));
+                let line = format!("{field}{token}{tail}");
+                let mut spans = Vec::new();
+                assert!(super::visit(
+                    &line,
+                    super::Syntax::Unknown,
+                    false,
+                    &mut |rule, (start, end)| {
+                        if rule.id == id {
+                            spans.push(&line[start..end]);
+                        }
+                        true
+                    }
+                ));
+                // Older standalone GitLab PATs without a checksum have no upper bound.
+                if n == max || id == "gitlab-pat" && suffix.is_empty() {
+                    assert_eq!(spans, [token.as_str()], "{id} {n}");
+                } else {
+                    assert!(spans.is_empty(), "{id} {n}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn prefilter_matches_full_scan() {
         use crate::secrets::{PatternKind, SecretPattern, compile, scan};
         let lines: Vec<String> = samples()
@@ -391,16 +457,27 @@ mod tests {
                 })
                 .collect();
             let own: Vec<_> = custom.iter().enumerate().filter_map(compile).collect();
+            let compiled = crate::secrets::OwnRules::from(own);
             for line in &lines {
                 let read = |mode| {
                     FILTER.set(mode);
                     let mut spans = Vec::new();
-                    let mut left = crate::secrets::SPAN_LIMIT;
-                    let done = crate::secrets::visit(line, None, &own, Some(&mut left), |_, span| {
-                        spans.push(span);
-                        true
-                    });
-                    (scan(line, &own, true), check_with(line, &own), done, spans)
+                    let done = crate::secrets::visit(
+                        line,
+                        super::Syntax::Unknown,
+                        &compiled,
+                        crate::secrets::ScanMode::Mask,
+                        |_, span| {
+                            spans.push(span);
+                            true
+                        },
+                    );
+                    (
+                        scan(line, &compiled),
+                        crate::secrets::first_hit(line, super::Syntax::Unknown, &compiled),
+                        done,
+                        spans,
+                    )
                 };
                 let expected = read(0);
                 assert_eq!(expected, read(1));
@@ -415,13 +492,13 @@ mod tests {
     fn measure_prefilters() {
         use std::{hint::black_box, time::Instant};
         for (case, row, n) in [
-            ("code", "let item = values.get(index).unwrap();", 50000),
+            ("code", "let my_item = self.file.read(index - 1);", 50000),
             (
                 "json",
-                r#"{"key":"example","empty":false,"nested":{"number":42}}"#,
+                r#"{"my_key":"my-example","empty":false,"nested":{"a.b.c":42}}"#,
                 50000,
             ),
-            ("small", "let item = values.get(index).unwrap();", 100),
+            ("small", "let my_item = self.file.read(index - 1);", 100),
         ] {
             for pair in 0..24 {
                 for mode in if pair % 2 == 0 { [0, 1, 2] } else { [2, 1, 0] } {

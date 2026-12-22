@@ -283,7 +283,7 @@ test("diff file header bars wire right-click and right-aligned ⋯ menu triggers
   assert.match(diffView, /\{#if onFileMenu\}[\s\S]*?aria-haspopup="menu"[\s\S]*?aria-expanded=\{menuOpen\}/);
 
   const changesDiff = read("ChangesDiff.svelte");
-  assert.match(changesDiff, /onFileMenu=\{onFileMenu \? \(e, d\) => onFileMenu\(e, d, side\) : undefined\}[\s\S]*?\{menuPath\}/);
+  assert.match(changesDiff, /onFileMenu=\{onFileMenu && side \? \(e, d\) => onFileMenu\(e, d, side\) : undefined\}[\s\S]*?\{menuPath\}/);
 
   const changesPanel = read("ChangesPanel.svelte");
   assert.match(changesPanel, /onFileMenu=\{\(e, d, s\) => openDiffFileMenu\(e, d, s, key, group\)\}/);

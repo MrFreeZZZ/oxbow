@@ -395,9 +395,9 @@ class Prefs {
     try {
       await this.#saves.after([key], async () => {
         const value = patterns.length ? patterns : null;
-        const revision = await api.setSetting(key, value, expected);
-        // A command reply can arrive before the full snapshot with its rule revision.
-        if (revision > this.#loadedAt) await this.reload();
+        const saved = await api.setSetting(key, value, expected);
+        this.#takeSecretStatus(saved);
+        this.#take(saved.revision, { [key]: value });
         if (this.failure?.key === key) this.failure = null;
       });
     } finally {
@@ -620,7 +620,9 @@ class Prefs {
             if (!(await after) || !newest()) return "";
             this.#putUnsaved(slot, stored);
           }
-          this.#take(await api.setSetting(key, stored), { [key]: stored });
+          const saved = await api.setSetting(key, stored);
+          this.#takeSecretStatus(saved);
+          this.#take(saved.revision, { [key]: stored });
           return null;
         } catch (err) {
           return newest() ? String(err) : "";
@@ -837,7 +839,7 @@ export function followLook(graph = false) {
   ];
 
   for (const render of apply) render();
-  if (graph) applyBranch(branchInput);
+  if (graph) untrack(() => applyBranch(branchInput));
   $effect.root(() => {
     $effect(select);
     for (const render of apply) $effect(render);
@@ -885,11 +887,20 @@ export interface PatternSnapshot {
   patterns: unknown;
 }
 
-export function patternMessage(problem: SecretPatternProblem): string {
+export function patternMessage(problem: SecretPatternProblem, item?: unknown): string {
   switch (problem.reason) {
     case "duplicate": return "This pattern is already in the list.";
     case "empty": return "Type a pattern";
-    case "invalid": return "Unsupported regular expression. Check the syntax and remove any look-around.";
+    case "invalid": {
+      if (problem.index >= 256) return "Keep at most 256 secret patterns.";
+      const rule = item as Partial<SecretPattern> | undefined;
+      if (typeof rule?.pattern === "string") {
+        if (new TextEncoder().encode(rule.pattern).length > 2048) return "Use at most 2,048 UTF-8 bytes per pattern.";
+        if (rule.kind === "name") return "Use at most 64 wildcards in a variable name.";
+      }
+      return "Unsupported regular expression. Check its size and syntax and remove any look-around.";
+    }
+    case "invalidToggle": return "Set oxbow.commit.checkSecrets to true or false in settings.json.";
     case "unreadable": return "Check the secrets settings in settings.json.";
   }
 }

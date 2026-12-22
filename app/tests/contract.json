@@ -70,6 +70,17 @@
     "oldLine",
     "text"
   ],
+  "Failure": [
+    "hook",
+    "incoming",
+    "kind",
+    "output",
+    "remoteTip",
+    "secretApproval",
+    "secrets",
+    "secretsTruncated",
+    "ssh"
+  ],
   "FileChange": [
     "additions",
     "binary",
@@ -117,6 +128,13 @@
     "line",
     "message",
     "to"
+  ],
+  "FixExpect": [
+    "branch",
+    "files",
+    "head",
+    "remotes",
+    "upstream"
   ],
   "HeadInfo": [
     "branch",
@@ -208,6 +226,19 @@
     "stash",
     "time",
     "title"
+  ],
+  "Operation": [
+    "branch",
+    "commit",
+    "conflicted",
+    "incoming",
+    "incomingCount",
+    "kind",
+    "message",
+    "oursLabel",
+    "step",
+    "theirsLabel",
+    "yours"
   ],
   "Person": [
     "email",
@@ -305,6 +336,17 @@
   "ReviewTips": [
     "base",
     "head"
+  ],
+  "SecretFinding": [
+    "canUnstage",
+    "kind",
+    "line",
+    "masked",
+    "path"
+  ],
+  "SecretPatternProblem": [
+    "index",
+    "reason"
   ],
   "StashInfo": [
     "base",

@@ -680,6 +680,15 @@ pub enum ActionEvent {
     PartProgress { name: String, done: u64, total: u64 },
 }
 
+impl ActionEvent {
+    /// A command as shown while it runs, with any secrets hidden.
+    pub fn command(display: String) -> Self {
+        Self::Command {
+            display: crate::console::mask(&display),
+        }
+    }
+}
+
 /// Where one of an action's [`ActionEvent::Parts`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -710,4 +719,19 @@ pub enum PullMode {
     Rebase,
     Merge,
     FastForward,
+}
+
+impl Action {
+    pub fn can_recheck_secrets(&self) -> bool {
+        matches!(
+            self,
+            Action::Commit { empty: false, .. }
+                | Action::AddToCommit { .. }
+                | Action::Continue { .. }
+                | Action::Fix {
+                    fix: crate::fix::Fix::AddToLast { .. },
+                    ..
+                }
+        )
+    }
 }

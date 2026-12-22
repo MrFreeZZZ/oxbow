@@ -47,7 +47,7 @@ export function secretRecovery(failure: Failure, action: Action, retry: Retry): 
   const next = approved(action, failure);
   const title = continuing ? "Possible secrets in the resolved changes"
     : list ? "Possible secrets in the changelist"
-    : truncated || adding ? "Possible secrets in staged changes"
+    : truncated || adding || !findings.length ? "Possible secrets in staged changes"
     : findings.length === 1 ? `Possible ${findings[0].kind} in ${paths[0]}`
     : `Possible secrets in ${paths.length === 1 ? paths[0] : paths.length + " files"}`;
   const detail = continuing ? "The resolved changes are still staged. These lines may come from the incoming branch."

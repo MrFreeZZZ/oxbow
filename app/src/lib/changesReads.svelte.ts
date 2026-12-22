@@ -79,6 +79,7 @@ export class ChangesReads {
   #count: { load: number; running: boolean } | null = null;
   #asked: Ask | null = null;
   #secretRulesRevision = 0;
+  #beforeRules: Ask | null = null;
   #stoppingDiff: Promise<void> | null = null;
   #loadingMore = false;
   #listed: (next: WorkingTree) => void;
@@ -213,27 +214,41 @@ export class ChangesReads {
     this.tree = { ...tree, staged: apply("staged"), unstaged: apply("unstaged"), counted: true };
   }
 
+  /** Drop old highlights even in hidden tabs. All sections share one Stop. */
+  invalidateRules(revision: number, panels: ChangesReads[] = [this]) {
+    const lanes: string[] = [];
+    const stopping: ChangesReads[] = [];
+    for (const panel of panels) {
+      if (panel.#secretRulesRevision === revision) continue;
+      panel.#secretRulesRevision = revision;
+      const previous = panel.#asked;
+      if (previous) panel.#beforeRules = previous;
+      panel.#start(null);
+      panel.diffs = [];
+      panel.diffsOf = null;
+      if (previous && !panel.#stoppingDiff) {
+        lanes.push(panel.sectionOf?.lane ?? LANES[previous.side]);
+        stopping.push(panel);
+      }
+    }
+    if (!lanes.length) return;
+    const stop = this.api.stopReads(lanes).catch(() => {}).finally(() => {
+      for (const panel of stopping) panel.#stoppingDiff = null;
+    });
+    for (const panel of stopping) panel.#stoppingDiff = stop;
+  }
+
   /** Read the diffs of `target` for the diff column; `matches` filters every file of a side. Runs
    *  in an effect: it reads again when what it reads changes. */
   show(target: Shown | null, wholeFile: boolean, settings: string, grouped: Grouped, matches?: (file: FileChange) => boolean, secretRulesRevision = 0) {
-    let previous: Ask | null = null;
-    if (this.#secretRulesRevision !== secretRulesRevision) {
-      this.#secretRulesRevision = secretRulesRevision;
-      previous = this.#asked;
-      // Old highlights cannot remain visible while a new page or file list loads.
-      this.#start(null);
-      this.diffs = [];
-      this.diffsOf = null;
-      if (previous && !this.#stoppingDiff) {
-        const lane = this.sectionOf?.lane ?? LANES[previous.side];
-        this.#stoppingDiff = this.api.stopReads([lane]).catch(() => {}).finally(() => { this.#stoppingDiff = null; });
-      }
-    }
+    this.invalidateRules(secretRulesRevision);
     const source = this.sectionOf?.source ?? this;
     const round = source.loads;
     const early = source.#pendingFiles;
     // The main file view shows the whole diff. Sections need the current changelist grouping.
     if (early && target && (this.sectionOf || target.kind !== "file")) return;
+    const previous = this.#beforeRules;
+    this.#beforeRules = null;
     const t = early?.tree ?? source.tree;
     const g = grouped;
     if (!t || !target) {

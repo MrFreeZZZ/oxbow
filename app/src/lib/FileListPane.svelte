@@ -132,7 +132,7 @@
       </div>
       {@render summary?.()}
     {/snippet}
-    <div class="list" {@attach fromAction(viewport.attach, () => true)}>
+    <div class="list" {@attach viewport.mount}>
       {#each blocks as { group, tree, rows } (group.label)}
         {#if groups.length > 1}
           <div class="diff-list-row diff-list-group">{group.label} {group.files.length}</div>

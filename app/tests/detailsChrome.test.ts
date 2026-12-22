@@ -74,12 +74,12 @@ async function resizeFixture() {
     filename: "detailsChrome.svelte.js", generate: "client",
   }).js.code.replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
   const listeners = new Map<string, (event: { payload: unknown }) => void>();
-  const writes: { key: string; value: unknown; result: ReturnType<typeof Promise.withResolvers<number>> }[] = [];
+  const writes: { key: string; value: unknown; result: ReturnType<typeof Promise.withResolvers<{ revision: number }>> }[] = [];
   const settings = { detailsWidth: DETAILS_WIDTH_KEY, sidebarWidth: SIDEBAR_WIDTH_KEY, detailsHidden: DETAILS_HIDDEN_KEY, changesExpanded: CHANGES_EXPANDED_KEY };
   const api = {
     getSetting: async (key: string) => key === DETAILS_WIDTH_KEY ? 420 : key === SIDEBAR_WIDTH_KEY ? 310 : null,
     setSetting: (key: string, value: unknown) => {
-      const result = Promise.withResolvers<number>();
+      const result = Promise.withResolvers<{ revision: number }>();
       writes.push({ key, value, result });
       return result.promise;
     },
@@ -145,7 +145,7 @@ test("the docked sidebar preserves the displayed proportions and saves both widt
   assert.equal(panel.writes.length, 0);
   panel.release();
   assert.deepEqual(panel.writes.map(({ key, value }) => [key, value]), [[SIDEBAR_WIDTH_KEY, 250], [DETAILS_WIDTH_KEY, 444]]);
-  for (const [i, write] of panel.writes.entries()) write.result.resolve(i + 1);
+  for (const [i, write] of panel.writes.entries()) write.result.resolve({ revision: i + 1 });
   await Promise.resolve();
   panel.step(16, 1360);
   assert.equal(panel.chrome.panelWidth, 438);
@@ -163,7 +163,7 @@ test("the sidebar restores the split after either pane reaches its minimum", asy
     panel.dragSidebar(-90, 1180);
     assert.equal(panel.chrome.panelWidth, start);
     panel.release();
-    for (const write of panel.writes.splice(0)) write.result.resolve(start + 1);
+    for (const write of panel.writes.splice(0)) write.result.resolve({ revision: start + 1 });
     await Promise.resolve();
   }
 });
@@ -188,7 +188,7 @@ test("an overlay sidebar drag saves on release while the details panel keeps rec
   panel.release();
   assert.equal(panel.writes[0].key, SIDEBAR_WIDTH_KEY);
   assert.equal(panel.writes[0].value, 346);
-  panel.writes[0].result.resolve(3);
+  panel.writes[0].result.resolve({ revision: 3 });
   await Promise.resolve();
   panel.snapshot(540, 2, 230);
   assert.equal(panel.chrome.sidebarWidth, 346);
@@ -207,7 +207,7 @@ test("a settings snapshot during dragging keeps the details width that release s
   panel.release();
   assert.equal(panel.writes[0].key, DETAILS_WIDTH_KEY);
   assert.equal(panel.writes[0].value, 480);
-  panel.writes[0].result.resolve(2);
+  panel.writes[0].result.resolve({ revision: 2 });
   await Promise.resolve();
   panel.snapshot(520, 3);
   assert.equal(panel.chrome.panelWidth, 520, "snapshots still apply after the drag ends");
@@ -250,7 +250,7 @@ test("a failed second drag can restore the first write acknowledged without a se
   panel.drag(10);
   panel.release();
 
-  panel.writes[0].result.resolve(1);
+  panel.writes[0].result.resolve({ revision: 1 });
   await Promise.resolve();
   assert.equal(panel.chrome.panelWidth, 510);
   panel.writes[1].result.reject(new Error("Second write failed"));

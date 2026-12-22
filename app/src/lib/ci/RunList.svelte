@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { fromAction } from "svelte/attachments";
   import { availableActions, stageActions } from "./actions";
   import { onMount, tick } from "svelte";
   import type { CiState } from "./state.svelte";
@@ -21,15 +20,25 @@
   export function focusSelected() {
     list?.querySelector<HTMLButtonElement>(".run-hit[aria-current=true]")?.focus();
   }
+  const watched = new WeakMap<Element, { run: RunSummary; stop?: () => void }>();
+  let observer: IntersectionObserver | undefined;
   function watch(node: HTMLElement, run: RunSummary) {
     if (!lab) return;
-    let stop: (() => void) | undefined;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) stop ??= ci.watchStages(run);
-      else { stop?.(); stop = undefined; }
+    observer ??= new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const row = watched.get(entry.target);
+        if (!row) continue;
+        if (entry.isIntersecting) row.stop ??= ci.watchStages(row.run);
+        else { row.stop?.(); row.stop = undefined; }
+      }
     });
+    watched.set(node, { run });
     observer.observe(node);
-    return { destroy: () => { observer.disconnect(); stop?.(); } };
+    return () => {
+      observer?.unobserve(node);
+      watched.get(node)?.stop?.();
+      watched.delete(node);
+    };
   }
   let menuRequest = 0;
   async function stageMenu(anchor: HTMLElement, run: RunSummary, original: Stage) {
@@ -86,7 +95,7 @@
       {const selected = $derived(run.key.id === ci.selected?.key.id)}
       {const duration = $derived(ciDuration(run, now))}
       {const groups = $derived(lab ? stages(ci.stagesFor(run)?.jobs ?? []) : [])}
-      <div class={["run", { picked: !compact && selected }]} {@attach fromAction(watch, () => run)}>
+      <div class={["run", { picked: !compact && selected }]} {@attach node => watch(node, run)}>
         <button class="run-hit" aria-label={run.title + " · " + statusPresentation(run.status).ariaLabel} aria-current={selected ? "true" : "false"}
           data-tooltip={run.title + " · " + duration} onclick={() => ci.selectRun(run.key)} onkeydown={e => navigate(e,i)}></button>
         <span class="summary">
@@ -104,7 +113,7 @@
             <RunRef {run}/>
             {#if lab}
               <span class="mini-stages">
-                {#each groups as group, index}
+                {#each groups as group, index (group.name)}
                   {#if index}<span class="mini-conn"></span>{/if}
                   <button class="mini-stage-btn" aria-haspopup="menu" aria-label={group.name + " stage"} data-tooltip={group.name + " · " + group.passed + "/" + group.jobs.length}
                     onclick={e => stageMenu(e.currentTarget,run,group)}>

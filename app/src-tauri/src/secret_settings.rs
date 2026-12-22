@@ -1,5 +1,5 @@
 //! Translate settings into a single core policy without leaking a pattern through errors.
-use oxbow_core::secrets::{self, PatternIssue, PatternKind, PatternProblem, SecretPattern};
+use oxbow_core::secrets::{self, PatternIssue, PatternKind, PatternProblem, PreparedPolicy, SecretPattern};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -14,7 +14,7 @@ const UNREADABLE: PatternProblem = PatternProblem {
 
 /// Keep list positions even if one entry cannot be deserialized. The compiler skips
 /// empty entries, so valid rules after the broken one can still mask their matches.
-pub(super) fn decode(value: &Value) -> (Vec<SecretPattern>, Option<PatternProblem>) {
+fn decode(value: &Value) -> (Vec<SecretPattern>, Option<PatternProblem>) {
     let invalid = |index| PatternProblem {
         index,
         reason: PatternIssue::Invalid,
@@ -22,44 +22,89 @@ pub(super) fn decode(value: &Value) -> (Vec<SecretPattern>, Option<PatternProble
     let Some(list) = value.as_array() else {
         return (Vec::new(), Some(invalid(0)));
     };
-    let mut malformed = None;
+    let mut malformed = (list.len() > secrets::MAX_SECRET_PATTERNS).then(|| invalid(secrets::MAX_SECRET_PATTERNS));
     let patterns = list
         .iter()
+        .take(secrets::MAX_SECRET_PATTERNS)
         .enumerate()
         .map(|(index, item)| {
             // Serde also accepts positional structs and externally tagged
             // unit variants. The settings editor requires an object and a string kind.
             if item.get("kind").is_some_and(Value::is_string)
+                && item
+                    .get("pattern")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.len() <= secrets::MAX_SECRET_PATTERN_BYTES)
                 && let Ok(pattern) = SecretPattern::deserialize(item)
             {
                 return pattern;
             }
-            malformed.get_or_insert(invalid(index));
+            if malformed.is_none_or(|issue| issue.index > index) {
+                malformed = Some(invalid(index));
+            }
             SecretPattern {
                 kind: PatternKind::Text,
                 pattern: String::new(),
             }
         })
         .collect::<Vec<_>>();
-    let problem = secrets::validate_secret_patterns(&patterns)
-        .err()
-        .map(|error| malformed.filter(|bad| bad.index == error.index).unwrap_or(error));
-    (patterns, problem)
+    (patterns, malformed)
 }
 
-pub(crate) fn validate_secret_settings(values: &Settings) -> CommandResult<()> {
-    if values.get(ENABLED).is_some_and(|value| !value.is_boolean()) {
-        return Err("The secret check must be on or off.".into());
+pub(super) fn validate_preview(text: &str) -> CommandResult<Option<PatternProblem>> {
+    let value = serde_json::from_str(text).map_err(|_| "Couldn’t read secret patterns.")?;
+    let (patterns, malformed) = decode(&value);
+    Ok(PreparedPolicy::new(true, &patterns, malformed).problem())
+}
+
+/// Carry the exact policy validated before the disk write through publication.
+pub(crate) struct PreparedSettings {
+    pub(crate) values: Settings,
+    pub(super) policy: PreparedPolicy,
+}
+
+impl PreparedSettings {
+    pub(super) fn new(values: Settings) -> Self {
+        let (patterns, mut problem) = values.get(PATTERNS).map(decode).unwrap_or_default();
+        let enabled = values.get(ENABLED);
+        if problem.is_none() && enabled.is_some_and(|value| !value.is_boolean()) {
+            problem = Some(PatternProblem {
+                index: 0,
+                reason: PatternIssue::InvalidToggle,
+            });
+        }
+        let policy = PreparedPolicy::new(enabled.and_then(Value::as_bool).unwrap_or(true), &patterns, problem);
+        Self { values, policy }
     }
-    if let Some(problem) = values.get(PATTERNS).and_then(|value| decode(value).1) {
-        let reason = match problem.reason {
-            PatternIssue::Empty => "is empty",
-            PatternIssue::Duplicate => "is a duplicate",
-            PatternIssue::Invalid | PatternIssue::Unreadable => "is invalid",
-        };
-        return Err(format!("Secret pattern {} {reason}.", problem.index + 1));
+
+    pub(super) fn unreadable() -> Self {
+        Self {
+            values: Settings::new(),
+            policy: PreparedPolicy::new(true, &[], Some(UNREADABLE)),
+        }
     }
-    Ok(())
+
+    pub(super) fn checked(values: Settings) -> CommandResult<Self> {
+        let prepared = Self::new(values);
+        if let Some(problem) = prepared.policy.problem() {
+            let reason = match problem.reason {
+                PatternIssue::InvalidToggle => return Err("The secret check must be on or off.".into()),
+                PatternIssue::Empty => "is empty",
+                PatternIssue::Duplicate => "is a duplicate",
+                PatternIssue::Invalid | PatternIssue::Unreadable => "is invalid",
+            };
+            return Err(format!("Secret pattern {} {reason}.", problem.index + 1));
+        }
+        Ok(prepared)
+    }
+
+    pub(crate) fn for_theme(values: Settings, before: &Settings) -> CommandResult<Self> {
+        if &values == before {
+            Ok(Self::new(values))
+        } else {
+            Self::checked(values)
+        }
+    }
 }
 
 #[derive(Default, Clone, Copy, Serialize)]
@@ -79,31 +124,30 @@ pub(super) struct SecretSettings {
 
 impl SecretSettings {
     /// Called only after a read or a successful write, serialized by settings_writes.
-    pub(super) fn update(&mut self, values: &Settings, unreadable: bool) -> bool {
-        if self.unreadable == unreadable
-            && (unreadable
-                || (self.patterns.as_ref() == values.get(PATTERNS) && self.enabled.as_ref() == values.get(ENABLED)))
-        {
+    pub(super) fn update(
+        &mut self,
+        prepared: &PreparedSettings,
+        unreadable: bool,
+        includes: impl Fn(&str) -> bool,
+    ) -> bool {
+        let patterns = prepared.values.get(PATTERNS);
+        let enabled = prepared.values.get(ENABLED);
+        let patterns_changed = self.patterns.as_ref() != patterns;
+        let enabled_changed = self.enabled.as_ref() != enabled;
+        let readability_changed = self.unreadable != unreadable;
+        if !readability_changed && (unreadable || (!patterns_changed && !enabled_changed)) {
             return false;
         }
         self.unreadable = unreadable;
-        let (patterns, mut problem) = if unreadable {
-            (Vec::new(), Some(UNREADABLE))
-        } else {
-            self.patterns = values.get(PATTERNS).cloned();
-            self.enabled = values.get(ENABLED).cloned();
-            self.patterns.as_ref().map(decode).unwrap_or_default()
-        };
-        if self.enabled.as_ref().is_some_and(|value| !value.is_boolean()) {
-            problem = Some(UNREADABLE);
+        if !unreadable {
+            self.patterns = patterns.cloned();
+            self.enabled = enabled.cloned();
         }
-        let enabled = unreadable || self.enabled.as_ref().and_then(Value::as_bool).unwrap_or(true);
-        secrets::set_secret_policy(enabled, &patterns, problem);
         self.status = SecretStatus {
-            secret_rules_revision: secrets::secret_rules_revision(),
-            secret_patterns_problem: problem,
+            secret_rules_revision: prepared.policy.publish(),
+            secret_patterns_problem: prepared.policy.problem(),
         };
-        true
+        readability_changed || (patterns_changed && !includes(PATTERNS)) || (enabled_changed && !includes(ENABLED))
     }
 
     #[cfg(test)]
@@ -147,13 +191,135 @@ mod secret_policy_tests {
     }
 
     #[test]
+    fn switch_errors_do_not_blame_the_first_rule_and_switch_changes_expire_edits() {
+        let _lock = POLICY_TEST.lock().unwrap();
+        let session = Session::default();
+        let enabled = "oxbow.commit.checkSecrets";
+        let mut values = settings::Settings::from_iter([(PATTERNS.into(), json!([text("mask-me")]))]);
+        let prepared = PreparedSettings::new(values.clone());
+        let (_, _, replace, _) = record_settings_changes(&session, &prepared, |key| key == PATTERNS);
+        assert!(!replace);
+        let expected = session.settings.lock().unwrap().secrets.expected();
+        values.insert(enabled.into(), json!(false));
+        let (_, _, replace, status) =
+            record_settings_changes(&session, &PreparedSettings::new(values.clone()), |key| key == enabled);
+        assert!(!replace);
+        assert!(ExpectedPatterns::check(Some(&expected), values.get(PATTERNS)).is_err());
+        let reply = serde_json::to_value(SettingSaved {
+            revision: 2,
+            secrets: status,
+        })
+        .unwrap();
+        assert_eq!(reply["secretRulesRevision"], status.secret_rules_revision);
+        assert!(reply["secretPatternsProblem"].is_null());
+        for malformed in [json!("false"), json!(0)] {
+            values.insert(enabled.into(), malformed);
+            assert_eq!(
+                PreparedSettings::checked(values.clone()).err().unwrap(),
+                "The secret check must be on or off."
+            );
+            let snapshot = settings_snapshot(&session, Ok(values.clone())).0;
+            assert_eq!(
+                serde_json::to_value(snapshot).unwrap()["secretPatternsProblem"]["reason"],
+                "invalidToggle"
+            );
+            assert_ne!(oxbow_core::console::mask("mask-me"), "mask-me");
+        }
+        for broken in [json!([text("[")]), json!([{"kind": "unknown"}])] {
+            values.insert(PATTERNS.into(), broken);
+            let snapshot = settings_snapshot(&session, Ok(values.clone())).0;
+            assert_eq!(
+                serde_json::to_value(snapshot).unwrap()["secretPatternsProblem"]["reason"],
+                "invalid"
+            );
+            assert_ne!(oxbow_core::console::mask("mask-me"), "mask-me");
+        }
+        values.insert(enabled.into(), json!(true));
+        values.insert(PATTERNS.into(), json!("not a list"));
+        let (_, _, replace, _) =
+            record_settings_changes(&session, &PreparedSettings::new(values.clone()), |key| key == PATTERNS);
+        assert!(replace);
+        assert!(PreparedSettings::checked(values).is_err());
+        settings_snapshot(&session, Ok(settings::Settings::new()));
+    }
+
+    #[test]
+    fn closing_settings_cancels_the_queued_draft_and_waits_to_clear_the_preview() {
+        let _lock = POLICY_TEST.lock().unwrap();
+        tauri::async_runtime::block_on(async {
+            let compiling = PREVIEW.lock().await;
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            let mut queued = std::pin::pin!(validate_secret_patterns("[]".into()));
+            assert!(queued.as_mut().poll(&mut context).is_pending());
+            let mut closing = std::pin::pin!(settings_closed());
+            assert!(closing.as_mut().poll(&mut context).is_pending());
+            assert!(
+                matches!(queued.as_mut().poll(&mut context), std::task::Poll::Ready(Err(message)) if message.contains("superseded"))
+            );
+            secret_settings::validate_preview(&json!([text("pending-draft")]).to_string()).unwrap();
+            drop(compiling);
+            assert!(closing.await, "closing Settings must release the cached draft");
+            assert!(!oxbow_core::secrets::clear_secret_preview());
+        });
+    }
+
+    #[test]
+    fn only_the_last_queued_preview_compiles() {
+        let _lock = POLICY_TEST.lock().unwrap();
+        tauri::async_runtime::block_on(async {
+            let compiling = PREVIEW.lock().await;
+            let mut first = std::pin::pin!(validate_secret_patterns("[".into()));
+            let mut last = std::pin::pin!(validate_secret_patterns("[]".into()));
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(first.as_mut().poll(&mut context).is_pending());
+            assert!(last.as_mut().poll(&mut context).is_pending());
+            assert!(first.await.unwrap_err().contains("superseded"));
+            drop(compiling);
+            assert!(last.await.unwrap().is_none());
+        });
+    }
+
+    #[test]
+    fn validation_bounds_input_and_rejects_broken_backups_before_replacement() {
+        use oxbow_core::secrets::{MAX_SECRET_PATTERN_BYTES, MAX_SECRET_PATTERNS};
+        let _lock = POLICY_TEST.lock().unwrap();
+        let oversized = "x".repeat(settings::MAX_SETTINGS + 1);
+        assert!(validated_settings_text(&oversized).err().unwrap().contains("8 MiB"));
+        assert!(
+            tauri::async_runtime::block_on(validate_secret_patterns(oversized))
+                .unwrap_err()
+                .contains("8 MiB")
+        );
+        let too_many = (0..=MAX_SECRET_PATTERNS)
+            .map(|i| text(&i.to_string()))
+            .collect::<Vec<_>>();
+        let patterns = Value::Array(too_many);
+        let validate = |value: &Value| {
+            tauri::async_runtime::block_on(validate_secret_patterns(value.to_string()))
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(validate(&patterns).index, MAX_SECRET_PATTERNS);
+        let oversized = json!([text("first"), text(&"x".repeat(MAX_SECRET_PATTERN_BYTES + 1))]);
+        assert_eq!(validate(&oversized).index, 1);
+        let dir = oxbow_core::cli::private_temp_folder("oxbow-secret-backup-").unwrap();
+        let backup = dir.path().join("settings.backup.json");
+        for invalid in [patterns, oversized, json!([text("[")]), json!(false)] {
+            let values = settings::Settings::from_iter([(PATTERNS.into(), invalid)]);
+            settings::write(&backup, &values).unwrap();
+            assert!(read_settings_backup(&backup).is_err());
+            assert_eq!(settings::read(&backup).unwrap(), values);
+        }
+    }
+
+    #[test]
     fn positional_patterns_are_not_json_objects() {
         let _lock = POLICY_TEST.lock().unwrap();
         let session = Session::default();
         for item in [json!(["text", "abc"]), json!({"kind":{"text":null},"pattern":"abc"})] {
             let patterns = json!([item]);
             let values = settings::Settings::from_iter([(PATTERNS.into(), patterns.clone())]);
-            let issue = tauri::async_runtime::block_on(validate_secret_patterns(patterns)).unwrap();
+            let issue = tauri::async_runtime::block_on(validate_secret_patterns(patterns.to_string())).unwrap();
             assert_eq!(issue.unwrap().reason, oxbow_core::secrets::PatternIssue::Invalid);
             assert!(validated_settings_text(&serde_json::to_string(&values).unwrap()).is_err());
             let snapshot = settings_snapshot(&session, Ok(values)).0;
@@ -203,9 +369,13 @@ mod secret_policy_tests {
         let invalid = json!([text("first"), text("unused(?=value)"), text("last")]);
         let valid = json!([text("first")]);
         tauri::async_runtime::block_on(async {
-            assert!(validate_secret_patterns(valid.clone()).await.unwrap().is_none());
+            assert!(validate_secret_patterns(valid.to_string()).await.unwrap().is_none());
             assert_eq!(
-                validate_secret_patterns(invalid.clone()).await.unwrap().unwrap().index,
+                validate_secret_patterns(invalid.to_string())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .index,
                 1
             );
         });
@@ -219,7 +389,7 @@ mod secret_policy_tests {
         // The text submitted after preview may differ. The write must validate the exact new list.
         let preview = json!([text("new-mask")]);
         assert!(
-            tauri::async_runtime::block_on(validate_secret_patterns(preview.clone()))
+            tauri::async_runtime::block_on(validate_secret_patterns(preview.to_string()))
                 .unwrap()
                 .is_none()
         );
@@ -231,7 +401,7 @@ mod secret_policy_tests {
         assert_eq!(session.settings.lock().unwrap().revision, current.revision);
         let next = submit(preview).unwrap();
         std::fs::create_dir(dir.path().join("settings.json.new")).unwrap();
-        assert!(stage_change(&file, &next.values, next.base.as_deref()).is_err());
+        assert!(stage_change(&file, &next.prepared.values, next.base.as_deref()).is_err());
         std::fs::remove_dir(dir.path().join("settings.json.new")).unwrap();
         assert_eq!(settings::read(&file).unwrap(), original);
         assert_eq!(oxbow_core::secrets::secret_rules_revision(), revision);
@@ -249,9 +419,9 @@ mod secret_policy_tests {
         assert!(reset_group_file(&file, &keys).is_err());
         assert_eq!(settings::read(&file).unwrap(), broken);
         let reset = prepare_setting_change(&file, PATTERNS, |_| Ok(Value::Null)).unwrap();
-        assert!(reset.values.is_empty());
+        assert!(reset.prepared.values.is_empty());
         assert_eq!(oxbow_core::secrets::secret_rules_revision(), revision);
-        settings_snapshot(&session, Ok(reset.values));
+        settings_snapshot(&session, Ok(reset.prepared.values));
     }
 
     #[test]
@@ -263,7 +433,7 @@ mod secret_policy_tests {
             settings::write(&file, &external)?;
             Ok(json!(false))
         });
-        assert!(result.is_err());
+        assert_eq!(result.err().unwrap(), "Settings changed on disk. Try again.");
         assert_eq!(settings::read(&file).unwrap(), external);
     }
 
@@ -278,10 +448,10 @@ mod secret_policy_tests {
             let expected = || session.settings.lock().unwrap().secrets.expected();
             let save = |base: ExpectedPatterns, value| -> CommandResult<()> {
                 let change = prepare_setting_change(&file, PATTERNS, setting_edit(true, value, Some(base)))?;
-                stage_change(&file, &change.values, change.base.as_deref())?
+                stage_change(&file, &change.prepared.values, change.base.as_deref())?
                     .commit()
                     .map_err(settings::write_problem)?;
-                record_settings_changes(&session, &change.values, |key| key == PATTERNS);
+                record_settings_changes(&session, &change.prepared, |key| key == PATTERNS);
                 Ok(())
             };
             // The core policy is shared across windows and test sessions.
@@ -298,7 +468,8 @@ mod secret_policy_tests {
             first.insert("other".into(), json!(true));
             settings::write(&file, &first).unwrap();
             let revision = oxbow_core::secrets::secret_rules_revision();
-            let (_, _, replaced, status) = record_settings_changes(&session, &first, |key| key == "other");
+            let (_, _, replaced, status) =
+                record_settings_changes(&session, &PreparedSettings::new(first.clone()), |key| key == "other");
             assert!(!replaced);
             assert_eq!(status.secret_rules_revision, revision);
             save(original, json!([text(one), text(two)])).unwrap();

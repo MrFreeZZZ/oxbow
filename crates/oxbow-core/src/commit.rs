@@ -1321,9 +1321,9 @@ pub(crate) fn starts_binary(repo: &gix::Repository, id: ObjectId, size: u64) -> 
     if sample.is_empty() {
         return Ok(false);
     }
-    let display = format!("git cat-file blob {id}");
+    let command = crate::GitCommand::new(["cat-file", "blob", &id.to_string()]);
     let dir = repo.workdir().unwrap_or(repo.git_dir());
-    let log = crate::console::started(dir, &display);
+    let log = crate::console::started(dir, &command.display());
     let mut child = match crate::config::git()
         .arg("--git-dir")
         .arg(repo.git_dir())
@@ -1350,11 +1350,7 @@ pub(crate) fn starts_binary(repo: &gix::Repository, id: ObjectId, size: u64) -> 
         let message = format!("could not read the first {} bytes: {err}", sample.len());
         output.push(&message, true);
         log.done_lines(code.filter(|&code| code != 0).or(Some(1)), output);
-        return Err(Error::Command {
-            command: display,
-            code,
-            output: message,
-        });
+        return Err(command.failure(code, &[], message.as_bytes()));
     }
     // Only its first bytes are read, and they are file content, not something to show.
     let binary = is_binary(sample);

@@ -306,16 +306,7 @@ impl Repo {
         let command = GitCommand::new(args(true, &flags, rev));
         let out = self.spawn_cancellable_within(&command, MAX_BLAME_BYTES, cancel)?;
         if !out.success && !out.cut {
-            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-            return Err(Error::Command {
-                command: command.display(),
-                code: out.code,
-                output: if stderr.trim().is_empty() {
-                    String::from_utf8_lossy(&out.stdout).into_owned()
-                } else {
-                    stderr
-                },
-            });
+            return Err(command.failure(out.code, &out.stdout, &out.stderr));
         }
         Ok((out, GitCommand::new(args(false, &shown, &rev[..7])).display()))
     }

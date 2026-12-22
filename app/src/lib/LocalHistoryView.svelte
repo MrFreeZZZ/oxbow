@@ -171,7 +171,7 @@
           </div>
         {/snippet}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated row keys) -->
-        <div class="list" role="group" aria-label="Versions by day" bind:this={list} {@attach fromAction(viewport.attach, () => true)}
+        <div class="list" role="group" aria-label="Versions by day" bind:this={list} {@attach viewport.mount}
           {@attach fromAction(registerHistoryFiles, () => viewport.view)} onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
           {#if error}
             <p class="hint error" role="alert">{error}</p>

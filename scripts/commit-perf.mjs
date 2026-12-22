@@ -384,6 +384,7 @@ function pairedMetric(pairs, metric) {
 function pairIssue(left, right) {
   if (!left && !right) return 'missing A+B';
   if (!left || !right) return left ? 'missing B' : 'missing A';
+  if (left.length > 1 && right.length > 1) return 'duplicate A+B';
   if (left.length !== 1 || right.length !== 1) return left.length !== 1 ? 'duplicate A' : 'duplicate B';
   const A = left[0], B = right[0];
   if ([A, B].some(r => !r.patch_hash || !Number.isSafeInteger(r.patch_bytes) || r.patch_bytes <= 0)) return 'invalid patch';

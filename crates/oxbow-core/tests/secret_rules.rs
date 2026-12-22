@@ -524,3 +524,55 @@ fn new_rule_after_a_clean_scan_stops_the_write() {
     assert!(matches!(result, Err(Error::Changed(_))), "{result:?}");
     assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
 }
+
+#[test]
+fn first_amend_rechecks_the_selection_and_remote_refs_before_commit() {
+    use oxbow_core::{Action, ActionEvent, Error, Fix};
+    let _guard = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    for (enabled, check) in [
+        (true, "git update-ref refs/remotes/origin/main HEAD"),
+        (false, "echo unrelated > other && git add other"),
+        (true, ""),
+        (false, ""),
+    ] {
+        let mut fx = Fixture::new();
+        let head = fx.commit("base", "base", "First");
+        fx.write("demo", "safe\n");
+        if !check.is_empty() {
+            fx.git(&["config", "oxbow.check", check]);
+        }
+        let repo = Repo::open(fx.path()).unwrap();
+        let action = Action::Fix {
+            expect: repo.fix_state().unwrap().expect,
+            fix: Fix::AddToLast {
+                paths: vec!["demo".into()],
+                secret_approval: None,
+                skip_checks: false,
+            },
+        };
+        set_secrets_check(enabled, &[]);
+        let result = repo.perform_with(
+            &action,
+            &mut |event| {
+                if check.is_empty()
+                    && let ActionEvent::Command { display } = event
+                    && display.contains(" commit ")
+                {
+                    if enabled {
+                        fx.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+                    } else {
+                        fx.write("other", "unrelated");
+                    }
+                }
+            },
+            &Default::default(),
+        );
+        set_secrets_check(true, &[]);
+        assert!(
+            matches!(result, Err(Error::Changed(_))),
+            "{enabled} {check}: {result:?}"
+        );
+        assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(fx.git(&["show", ":demo"]), "safe");
+    }
+}

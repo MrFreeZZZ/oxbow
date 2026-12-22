@@ -38,7 +38,6 @@ const previewHunks = new WeakMap<Element, Hunk>();
 /** Leave preview text in the source hunk until the scroll rail asks for it. */
 export function previewHunk(node: HTMLElement, hunk: Hunk) {
   previewHunks.set(node, hunk);
-  return { update(next: Hunk) { previewHunks.set(node, next); } };
 }
 
 export const DIFF_TOP_THRESHOLD = 132;

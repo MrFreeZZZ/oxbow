@@ -2,8 +2,10 @@ import { API, ModuleKind, ScriptTarget, type TranspileOptions } from "typescript
 
 export { ModuleKind, ScriptTarget };
 
+let api: API | undefined;
+
 /** Compile the actual source fragments that tests run with their own dependencies. */
 export function transpile(source: string, compilerOptions?: TranspileOptions["compilerOptions"]) {
-  using api = new API();
+  api ??= new API();
   return api.transpileModule(source, { compilerOptions }).outputText;
 }

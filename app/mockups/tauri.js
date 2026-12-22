@@ -15,7 +15,7 @@ export const commands = {
   set_setting({ key, value }) {
     if (value === null) delete values[key];
     else values[key] = value;
-    return ++revision;
+    return { revision: ++revision, secretRulesRevision: revision, secretPatternsProblem: null };
   },
   source_totals: ({ sources: list }) => list.map(source => sources.get(source.id)?.length ?? null),
   source_lines({ source, start, count }) {

@@ -299,6 +299,7 @@ function checkRows(checks: CommitCheck[], restricted: boolean): Row[] {
 }
 
 /** The sheet that adds a secret pattern of your own. */
+let patternTimer: ReturnType<typeof setTimeout> | undefined;
 function patternRequest(
   pattern: string, kind: SecretPattern["kind"],
   base = prefs.patternSnapshot(), list = prefs.get("oxbow.secrets.patterns"),
@@ -332,26 +333,32 @@ function patternRequest(
     ],
     status: "Adding the pattern…",
     local: { commands: [], run },
-    recover: failure => patternConflict(failure.output, () => patternRequest(pattern, kind)),
+    recover: failure => patternConflict(failure.output, () => patternRequest(pattern, kind)) ?? ({
+      title: "Couldn’t add the pattern", icon: "key", tone: "warn", close: "Close",
+      body: ["Check the pattern and try again."],
+    }),
   };
   // Each edit has its own function identity, even when the user types the same text twice.
   const current = () => confirm.phase === "ask" && confirm.request?.local?.run === run;
-  if (text) setTimeout(async () => {
+  clearTimeout(patternTimer);
+  if (text) patternTimer = setTimeout(async () => {
     if (!current()) return;
     let invalid: string | null = null;
+    let retry = false;
     try {
       if (!Array.isArray(base.patterns) || base.patterns.length !== list.length) {
         invalid = "Fix the secret patterns in settings.json first.";
       } else {
         const problem = await api.validateSecretPatterns(next);
-        if (problem) invalid = problem.index === list.length ? patternMessage(problem) : `Fix secret pattern ${problem.index + 1} first.`;
+        if (problem) invalid = problem.index === list.length ? patternMessage(problem, next[problem.index]) : `Fix secret pattern ${problem.index + 1} first.`;
       }
     } catch {
-      invalid = "Couldn’t check the pattern. Try again.";
+      retry = true;
+      invalid = "Couldn’t check the pattern. Use Add Pattern to try again.";
     }
     if (current()) {
       const fields = request.fields!.map(field => field.text ? { ...field, error: invalid ?? undefined } : field);
-      void confirm.change({ ...request, invalid, fields });
+      void confirm.change({ ...request, invalid: retry ? null : invalid, fields });
     }
   }, 150);
   return request;
@@ -373,7 +380,10 @@ function removePattern(item: SecretPattern) {
         return "Pattern removed.";
       },
     },
-    recover: failure => patternConflict(failure.output),
+    recover: failure => patternConflict(failure.output) ?? ({
+      title: "Couldn’t remove the pattern", icon: "key", tone: "warn", close: "Close",
+      body: ["Check the remaining patterns in settings.json and try again."],
+    }),
   });
 }
 
@@ -631,7 +641,9 @@ export const safetySection: Section = {
         {
           ...prefRow("oxbow.commit.checkSecrets", "Check for secrets before committing", "switch", {
             sub: () =>
-              prefs.get("oxbow.commit.checkSecrets")
+              prefs.secretPatternsProblem?.reason === "invalidToggle" || prefs.secretPatternsProblem?.reason === "unreadable"
+                ? patternMessage(prefs.secretPatternsProblem)
+                : prefs.get("oxbow.commit.checkSecrets")
                 ? "Stops a commit whose staged lines look like a password, token or private key"
                 : "Off: commits go through without the check",
           }),
@@ -641,7 +653,7 @@ export const safetySection: Section = {
           id: `secret:${i}`,
           label: p.pattern,
           mono: true,
-          sub: prefs.secretPatternsProblem?.index === i ? patternMessage(prefs.secretPatternsProblem)
+          sub: prefs.secretPatternsProblem?.index === i && !["invalidToggle", "unreadable"].includes(prefs.secretPatternsProblem.reason) ? patternMessage(prefs.secretPatternsProblem, p)
             : p.kind === "name" ? "Variable name: flags a line that gives it a value" : "Text: a regular expression for the secret itself",
           off: () => !prefs.get("oxbow.commit.checkSecrets"),
           control: { type: "button", label: "Remove", run: () => removePattern(p) },
@@ -650,7 +662,7 @@ export const safetySection: Section = {
           id: "secret:add",
           label: prefs.get("oxbow.secrets.patterns").length ? "Add a pattern" : "No patterns of your own yet",
           sub: prefs.get("oxbow.secrets.patterns").length ? undefined
-            : prefs.secretPatternsProblem ? `Check secret pattern ${prefs.secretPatternsProblem.index + 1} in settings.json.`
+            : prefs.secretPatternsProblem ? "Check the secrets settings in settings.json."
             : "e.g. CLIENT_ID, or the API keys of a service you use",
           off: () => !prefs.get("oxbow.commit.checkSecrets") || !!prefs.secretPatternsProblem,
           control: { type: "button", label: "Add…", run: () => confirm.run(patternRequest("", "name")) },

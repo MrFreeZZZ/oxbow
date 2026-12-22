@@ -7,11 +7,11 @@ import { pathToFileURL } from "node:url";
 import { packWorkbench, pickWorkbenchColors } from "../app/src/lib/workbenchTheme.ts";
 
 const output = new URL("../app/src/lib/workbenchColors.json", import.meta.url);
-let ts;
+let ts, api;
 
 export function readWorkbenchSource(file) {
   ts ??= createRequire(new URL("../app/package.json", import.meta.url))("typescript/sync");
-  using api = new ts.API();
+  api ??= new ts.API();
   return readTheme(file, new Set(), api);
 }
 

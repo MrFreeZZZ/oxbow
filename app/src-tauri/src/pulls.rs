@@ -232,7 +232,7 @@ pub async fn gitlab_run(
         let stopped = || cancel.load(Ordering::Relaxed);
         client.run(&project, &calls, &stopped, &mut |step| {
             let event = match step {
-                Step::Request(display) => ActionEvent::Command { display },
+                Step::Request(display) => ActionEvent::command(display),
                 Step::Done(said) => ActionEvent::Line(OutputLine {
                     text: said.unwrap_or_else(|| "Done.".to_owned()),
                     stderr: false,
@@ -500,9 +500,9 @@ pub async fn github_run(
                 call.in_review(id);
             }
             let call = &call;
-            emit(ActionEvent::Command {
-                display: client.call_request(&github, call, created).display(),
-            });
+            emit(ActionEvent::command(
+                client.call_request(&github, call, created).display(),
+            ));
             let body = match client.perform(&github, call, created) {
                 Ok(body) => body,
                 Err(err) => {

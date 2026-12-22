@@ -3,7 +3,6 @@ import fs from "node:fs";
 import { test } from "node:test";
 import { divAttributes } from "./markup.ts";
 import * as ts from "./transpile.ts";
-import { fromAction } from "svelte/attachments";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
 import { splitForFile } from "../src/lib/diffRows.ts";
@@ -11,7 +10,7 @@ import { splitForFile } from "../src/lib/diffRows.ts";
 const view = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.url), "utf8");
 const bindings = divAttributes(view, "selectable").filter(attr => {
   if (attr.type !== "AttachTag" || attr.expression.type !== "CallExpression") return false;
-  const [action] = attr.expression.arguments;
+  const action = attr.expression.callee;
   return action?.type === "Identifier" && action.name === "copyRoot";
 });
 assert.equal(bindings.length, 1, "Expected one copyRoot attachment on the selectable code");
@@ -52,8 +51,8 @@ const compiled = compileModule(ts.transpile(source, { target: ts.ScriptTarget.ES
 }).js.code.replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
 
 function fixture(Element: unknown, document: unknown) {
-  return Function("$", "untrack", "attach", "fromAction", "Element", "document", "splitForFile", `${compiled}; return start;`)(
-    runtime, runtime.untrack, runtime.attach, fromAction, Element, document, splitForFile,
+  return Function("$", "untrack", "attach", "Element", "document", "splitForFile", `${compiled}; return start;`)(
+    runtime, runtime.untrack, runtime.attach, Element, document, splitForFile,
   );
 }
 

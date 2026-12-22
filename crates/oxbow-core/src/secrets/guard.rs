@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use gix::index::entry::{Flags, Mode, Stage};
+use gix::index::entry::{Flags, Mode};
+
+use sha2::{Digest, Sha256};
 
 use super::{changed, scan_error, secret_rules_revision};
 use crate::changelists::CheckIndex;
@@ -28,12 +30,9 @@ enum Source {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Entry {
-    path: Box<[u8]>,
-    id: gix::ObjectId,
-    mode: Mode,
-    stage: Stage,
-    flags: Flags,
+struct Staged {
+    selected: [u8; 32],
+    outside: [u8; 32],
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -46,62 +45,43 @@ pub(crate) struct SecretState {
     pub(crate) head: Option<String>,
     pub(crate) revision: u64,
     source: Source,
-    entries: Vec<Entry>,
+    entries: [u8; 32],
     // --only uses working files. Also protect every real staged entry on retry.
-    real: Option<Vec<Entry>>,
+    real: Option<Staged>,
 }
 
 impl SecretState {
     pub(crate) fn index_fingerprint(&self) -> String {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut digest = DefaultHasher::new();
-        for entry in self.real.as_ref().unwrap_or(&self.entries) {
-            (
-                &entry.path,
-                entry.id,
-                entry.mode.bits(),
-                entry.stage,
-                entry.flags.bits(),
-            )
-                .hash(&mut digest);
+        let mut digest = Sha256::new();
+        if let Some(real) = &self.real {
+            digest.update(real.selected);
+            digest.update(real.outside);
+        } else {
+            digest.update(self.entries);
         }
-        format!("{:016x}", digest.finish())
-    }
-
-    fn only_paths(&self) -> &[String] {
-        match &self.source {
-            Source::Only(paths) => paths,
-            _ => &[],
+        use std::fmt::Write as _;
+        let mut hex = String::with_capacity(64);
+        for byte in digest.finalize() {
+            write!(hex, "{byte:02x}").unwrap();
         }
+        hex
     }
 
     /// Only the pre-Undo snapshot may legitimately precede Fix's own staging.
     pub(crate) fn verify_staged_selection(&self) -> Result<()> {
-        if let Some(real) = &self.real {
-            let paths: HashSet<_> = self.only_paths().iter().map(|p| p.as_bytes()).collect();
-            if !real.iter().filter(|e| paths.contains(&*e.path)).eq(&self.entries) {
-                return Err(changed());
-            }
+        if self.real.as_ref().is_some_and(|real| real.selected != self.entries) {
+            return Err(changed());
         }
         Ok(())
     }
 
     /// The first Fix retry without Undo may stage only the selected paths.
     pub(crate) fn same_selected_files(&self, other: &Self) -> bool {
-        let Source::Only(paths) = &self.source else {
-            return false;
-        };
-        let selected: HashSet<_> = paths.iter().map(|p| p.as_bytes()).collect();
-        let outside = |entry: &&Entry| !selected.contains(&*entry.path);
-        self.same_head_and_target(other)
+        matches!((&self.real, &other.real), (Some(a), Some(b)) if a.outside == b.outside)
+            && self.same_head_and_target(other)
             && self.entries == other.entries
-            && self
-                .real
-                .iter()
-                .flatten()
-                .filter(outside)
-                .eq(other.real.iter().flatten().filter(outside))
     }
+
     pub(crate) fn same_head_and_target(&self, other: &Self) -> bool {
         self.worktree == other.worktree
             && self.git_dir == other.git_dir
@@ -119,25 +99,42 @@ pub(crate) struct FrozenInput {
     pub(crate) base: String,
 }
 
-fn entries(index: &gix::index::File, selected: Option<&HashSet<&[u8]>>) -> Result<Vec<Entry>> {
-    let mut entries = Vec::with_capacity(selected.map_or(index.entries().len(), HashSet::len));
-    for e in index.entries() {
+// Separate selected and other paths so a NoUndo retry can stage exactly the
+// reviewed selection. Bind every field that changes what Git would commit.
+fn entries(index: &gix::index::File, selected: Option<&HashSet<&[u8]>>, keep_outside: bool) -> Result<Staged> {
+    let (mut included, mut outside) = (Sha256::new(), Sha256::new());
+    for (i, e) in index.entries().iter().enumerate() {
+        if i.is_multiple_of(4096) {
+            check_stop()?;
+        }
         if e.mode == Mode::DIR {
             return Err(scan_error("sparse directory entries cannot be checked"));
         }
         let path: &[u8] = e.path(index);
-        if selected.is_some_and(|paths| !paths.contains(path)) {
-            continue;
-        }
-        entries.push(Entry {
-            path: path.to_vec().into_boxed_slice(),
-            id: e.id,
-            mode: e.mode,
-            stage: e.stage(),
-            flags: e.flags & (Flags::INTENT_TO_ADD | Flags::ASSUME_VALID | Flags::SKIP_WORKTREE),
-        });
+        let hash = if selected.is_some_and(|paths| !paths.contains(path)) {
+            if !keep_outside {
+                continue;
+            }
+            &mut outside
+        } else {
+            &mut included
+        };
+        let flags = e.flags & (Flags::INTENT_TO_ADD | Flags::ASSUME_VALID | Flags::SKIP_WORKTREE);
+        hash.update((path.len() as u64).to_le_bytes());
+        hash.update(path);
+        hash.update([e.id.as_slice().len() as u8, e.stage() as u8]);
+        hash.update(e.id.as_slice());
+        hash.update(e.mode.bits().to_le_bytes());
+        hash.update(flags.bits().to_le_bytes());
     }
-    Ok(entries)
+    Ok(Staged {
+        selected: included.finalize().into(),
+        outside: outside.finalize().into(),
+    })
+}
+
+fn git_line(bytes: &[u8]) -> Option<&[u8]> {
+    bytes.strip_suffix(b"\r\n").or_else(|| bytes.strip_suffix(b"\n"))
 }
 
 fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -150,14 +147,13 @@ fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
 impl Repo {
     pub(crate) fn freeze_secret_input(&self, target: &SecretTarget) -> Result<FrozenInput> {
         guarded(|| {
-            let index = CheckIndex::new(
-                self,
-                match target {
-                    SecretTarget::Changelist(list) => Some(list),
-                    _ => None,
-                },
-            )?;
-            let state = self.secret_snapshot(target, Some(&index), None)?;
+            let head = self.secret_head()?;
+            let index = match target {
+                SecretTarget::Changelist(list) => CheckIndex::new(self, Some(list))?,
+                SecretTarget::Index if head.1.is_some() => CheckIndex::read_only()?,
+                _ => CheckIndex::new(self, None)?,
+            };
+            let state = self.secret_snapshot(target, Some(&index), head)?;
             let base = match &state.head {
                 Some(id) => id.clone(),
                 None => {
@@ -169,17 +165,14 @@ impl Repo {
                     tree.trim().to_owned()
                 }
             };
-            // Re-read the same live file while checking the private copy. Resolve the
-            // path through Git again on every independent capture and before writing.
-            if state != self.secret_snapshot(target, None, state.live_index.as_deref())? {
-                return Err(changed());
-            }
+            // A single parsed index supplies both the digest and the private copy.
+            // Verify live files independently immediately before the write.
             Ok(FrozenInput { state, index, base })
         })
     }
 
     pub(crate) fn capture_secret_state(&self, target: &SecretTarget) -> Result<SecretState> {
-        guarded(|| self.secret_snapshot(target, None, None))
+        guarded(|| self.secret_snapshot(target, None, self.secret_head()?))
     }
 
     // Resolve again before the write. gix's gitoxide.core.indexFile override
@@ -187,11 +180,14 @@ impl Repo {
     fn secret_index_path(&self) -> Result<PathBuf> {
         let command = GitCommand::new(["rev-parse", "--git-path", "index"]).require_eof();
         let output = self.spawn(&command, None)?;
-        let path = output
-            .stdout
-            .strip_suffix(b"\n")
-            .filter(|p| output.status.success() && !p.is_empty() && !p.contains(&0))
-            .ok_or_else(|| scan_error("could not locate the Git index"))?;
+        // On Unix a trailing CR can belong to the actual index filename.
+        let path = if cfg!(windows) {
+            git_line(&output.stdout)
+        } else {
+            output.stdout.strip_suffix(b"\n")
+        }
+        .filter(|p| output.status.success() && !p.is_empty() && !p.contains(&0))
+        .ok_or_else(|| scan_error("could not locate the Git index"))?;
         #[cfg(unix)]
         let path = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path);
         #[cfg(not(unix))]
@@ -203,20 +199,14 @@ impl Repo {
         &self,
         target: &SecretTarget,
         frozen: Option<&CheckIndex>,
-        captured_path: Option<&Path>,
+        (reference, head): (Option<Vec<u8>>, Option<String>),
     ) -> Result<SecretState> {
         check_stop()?;
         let revision = secret_rules_revision();
-        let (reference, head) = self.secret_head()?;
+
         let local = self.local();
         let (source, path) = match target {
-            SecretTarget::Index => (
-                Source::Index,
-                match captured_path {
-                    Some(path) => path.to_owned(),
-                    None => self.secret_index_path()?,
-                },
-            ),
+            SecretTarget::Index => (Source::Index, self.secret_index_path()?),
             SecretTarget::Changelist(list) => (Source::List, list.path()),
             SecretTarget::ActualList(path) => (Source::List, path.to_path_buf()),
             SecretTarget::Only(paths) => (Source::Only(paths.to_vec()), self.secret_index_path()?),
@@ -227,7 +217,7 @@ impl Repo {
             gix::index::File::at_or_default(&path, local.object_hash(), false, Default::default())
         }
         .map_err(Error::git)?;
-        let checked = entries(&index, None)?;
+
         let (entries, real) = if let SecretTarget::Only(paths) = target {
             let scratch;
             let out = match frozen {
@@ -238,16 +228,16 @@ impl Repo {
                 }
             };
             let base = head.as_deref().ok_or_else(|| scan_error("no commit to amend"))?;
+            let selected = paths.iter().map(|p| p.as_bytes()).collect();
+            let checked = entries(&index, Some(&selected), true)?;
             (
-                self.only_entries(out, &mut index, &checked, base, paths)?,
+                self.only_entries(out, &mut index, &selected, base, paths)?,
                 Some(checked),
             )
         } else {
+            let checked = entries(&index, None, false)?.selected;
             if let Some(out) = frozen {
                 Self::copy_index(&index, out)?;
-                if checked != self.secret_entries(out, None)? {
-                    return Err(scan_error("the private index does not match the staged files"));
-                }
             }
             (checked, None)
         };
@@ -288,35 +278,39 @@ impl Repo {
         &self,
         out: &CheckIndex,
         index: &mut gix::index::File,
-        checked: &[Entry],
+        selected: &HashSet<&[u8]>,
         base: &str,
         paths: &[String],
-    ) -> Result<Vec<Entry>> {
+    ) -> Result<[u8; 32]> {
         if paths.is_empty() || paths.iter().any(|p| p.is_empty() || p.contains('\0')) {
             return Err(scan_error("no files selected to amend"));
         }
         // Git commit --only updates the live index and then an index from HEAD.
         // Either can supply missing .gitattributes, depending on the stat cache.
         // Both must produce exactly the same blobs, modes and deletions.
-        let selected: HashSet<_> = paths.iter().map(|p| p.as_bytes()).collect();
-        for (entry, meta) in index.entries_mut().iter_mut().zip(checked) {
-            if selected.contains(&*meta.path) {
-                if meta.flags.intersects(Flags::ASSUME_VALID | Flags::SKIP_WORKTREE) {
+        let mut reset = Vec::with_capacity(paths.len());
+        for (i, entry) in index.entries().iter().enumerate() {
+            let path: &[u8] = entry.path(index);
+            if selected.contains(path) {
+                if entry.flags.intersects(Flags::ASSUME_VALID | Flags::SKIP_WORKTREE) {
                     return Err(changed());
                 }
-                // Force Git to reevaluate filters and modes even on a stat cache hit.
-                entry.stat = Default::default();
+                reset.push(i);
             }
+        }
+        // Force Git to reevaluate filters and modes even on a stat cache hit.
+        for i in reset {
+            index.entries_mut()[i].stat = Default::default();
         }
         let live = CheckIndex::new(self, None)?;
         Self::copy_index(index, &live)?;
         self.run(&out.command(GitCommand::new(["read-tree", base])))?;
         let mut input = paths.join("\0");
         input.push('\0');
-        let update = |scratch: &CheckIndex| -> Result<Vec<Entry>> {
+        let update = |scratch: &CheckIndex| -> Result<[u8; 32]> {
             let cmd = GitCommand::new(["update-index", "--add", "--remove", "-z", "--stdin"]);
             self.run_with_input(&scratch.command(cmd), Some(input.as_bytes()))?;
-            self.secret_entries(scratch, Some(&selected))
+            self.secret_entries(scratch, Some(selected))
         };
         let result = update(&live)?;
         if result != update(out)? {
@@ -327,10 +321,10 @@ impl Repo {
         Ok(result)
     }
 
-    fn secret_entries(&self, index: &CheckIndex, selected: Option<&HashSet<&[u8]>>) -> Result<Vec<Entry>> {
+    fn secret_entries(&self, index: &CheckIndex, selected: Option<&HashSet<&[u8]>>) -> Result<[u8; 32]> {
         let file = gix::index::File::at(index.path(), self.local().object_hash(), false, Default::default())
             .map_err(Error::git)?;
-        entries(&file, selected)
+        Ok(entries(&file, selected, false)?.selected)
     }
 
     fn secret_head(&self) -> Result<(Option<Vec<u8>>, Option<String>)> {
@@ -343,22 +337,46 @@ impl Repo {
             ));
         }
         // Reftable repositories use a placeholder HEAD on disk.
-        let read = |args: &[&str]| -> Result<Option<Vec<u8>>> {
-            let out = self.spawn(&GitCommand::new(args.iter().copied()).require_eof(), None)?;
-            match out.status.code() {
-                Some(0) if out.stdout.ends_with(b"\n") => Ok(Some(out.stdout[..out.stdout.len() - 1].to_vec())),
-                Some(1) if out.stdout.is_empty() => Ok(None),
-                _ => Err(scan_error("could not read HEAD")),
-            }
+        let out = self.spawn(
+            &GitCommand::new(["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]).require_eof(),
+            None,
+        )?;
+        let (reference, head) = if out.status.success() {
+            // Git reference names are bytes. Only the object ID must be ASCII.
+            let nl = out
+                .stdout
+                .iter()
+                .position(|&b| b == b'\n')
+                .ok_or_else(|| scan_error("invalid HEAD"))?;
+            let (id, name) = out.stdout.split_at(nl + 1);
+            let id = git_line(id)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .filter(|id| is_oid(id))
+                .ok_or_else(|| scan_error("invalid HEAD"))?;
+            let name = git_line(name)
+                .filter(|r| !r.contains(&b'\n') && (*r == b"HEAD" || r.starts_with(b"refs/")))
+                .ok_or_else(|| scan_error("invalid HEAD"))?;
+            ((name != b"HEAD").then(|| name.to_vec()), Some(id.to_owned()))
+        } else {
+            // An unborn branch has a name but no object to resolve.
+            let name = self.spawn(
+                &GitCommand::new(["symbolic-ref", "--quiet", "HEAD"]).require_eof(),
+                None,
+            )?;
+            let id = self.spawn(
+                &GitCommand::new(["rev-parse", "--verify", "--quiet", "HEAD"]).require_eof(),
+                None,
+            )?;
+            let reference = git_line(&name.stdout)
+                .filter(|r| {
+                    name.status.success()
+                        && r.starts_with(b"refs/")
+                        && id.status.code() == Some(1)
+                        && id.stdout.is_empty()
+                })
+                .ok_or_else(|| scan_error("could not read HEAD"))?;
+            (Some(reference.to_vec()), None)
         };
-        let reference = read(&["symbolic-ref", "--quiet", "HEAD"])?;
-        let head = read(&["rev-parse", "--verify", "--quiet", "HEAD"])?
-            .map(String::from_utf8)
-            .transpose()
-            .map_err(Error::git)?;
-        if head.as_deref().is_some_and(|id| !is_oid(id)) || (head.is_none() && reference.is_none()) {
-            return Err(scan_error("invalid HEAD"));
-        }
         Ok((reference, head))
     }
 }
@@ -395,6 +413,67 @@ mod tests {
         git(&repo, &["add", "a"]);
         git(&repo, &["commit", "-qm", "base"]);
         (dir, repo)
+    }
+
+    #[test]
+    fn git_output_keeps_path_spaces_but_drops_windows_line_endings() {
+        assert_eq!(git_line(b"path \r\n"), Some(&b"path "[..]));
+        assert_eq!(git_line(b"refs/heads/main\n"), Some(&b"refs/heads/main"[..]));
+        assert_eq!(git_line(b"truncated"), None);
+    }
+
+    #[test]
+    fn a_sparse_directory_is_never_silently_excluded() {
+        let (dir, repo) = initial();
+        fs::create_dir(dir.path().join("outside")).unwrap();
+        fs::write(dir.path().join("outside/file"), SAMPLE).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "outside"]);
+        git(&repo, &["sparse-checkout", "set", "--cone", "--sparse-index", "inside"]);
+        assert!(git(&repo, &["ls-files", "--sparse"]).contains("outside/"));
+        assert!(matches!(repo.staged_secrets(), Err(Error::SecretScan { .. })));
+    }
+
+    #[test]
+    fn checks_sha256_and_reftable_with_unborn_attached_and_detached_head() {
+        for option in ["--object-format=sha256", "--ref-format=reftable"] {
+            let dir = tempfile::tempdir().unwrap();
+            if crate::cli::run_in(dir.path(), &GitCommand::new(["init", "-q", "-b", "main", option]), None).is_err() {
+                continue; // Older Git.
+            }
+            if option == "--object-format=sha256" {
+                assert!(matches!(Repo::open(dir.path()), Err(Error::Sha256 { .. })));
+                continue;
+            }
+            let repo = Repo::open(dir.path()).unwrap();
+            git(&repo, &["config", "user.name", "Test"]);
+            git(&repo, &["config", "user.email", "test@example.org"]);
+            git(&repo, &["config", "commit.gpgSign", "false"]);
+            fs::write(dir.path().join("demo.env"), SAMPLE).unwrap();
+            git(&repo, &["add", "."]);
+            assert_eq!(repo.staged_secrets().unwrap().len(), 1);
+            git(&repo, &["commit", "-qm", "base"]);
+            fs::write(dir.path().join("next.env"), SAMPLE).unwrap();
+            git(&repo, &["add", "."]);
+            assert_eq!(repo.staged_secrets().unwrap().len(), 1);
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                let status = std::process::Command::new("git")
+                    .current_dir(dir.path())
+                    .args(["branch", "-m"])
+                    .arg(std::ffi::OsStr::from_bytes(b"topic-\xff"))
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+                assert_eq!(repo.secret_head().unwrap().0.unwrap(), b"refs/heads/topic-\xff");
+                assert_eq!(repo.staged_secrets().unwrap().len(), 1);
+            }
+            git(&repo, &["checkout", "--detach", "-q"]);
+            let frozen = repo.freeze_secret_input(&SecretTarget::Index).unwrap();
+            assert!(frozen.state.reference.is_none());
+            assert_eq!(repo.scan_frozen(&frozen).unwrap().findings[0].path, "next.env");
+        }
     }
 
     fn sees_original(repo: &Repo, input: &FrozenInput) {
@@ -475,7 +554,12 @@ mod tests {
                     .capture_secret_state(&SecretTarget::ActualList(&list.path()))
                     .unwrap()
         );
-        let id = input.state.entries[0].id.to_string();
+        let id = repo
+            .run(&list.command(GitCommand::new(["rev-parse", ":a"])))
+            .unwrap()
+            .stdout
+            .trim()
+            .to_owned();
         assert!(
             !repo
                 .spawn(&GitCommand::new(["cat-file", "-e", &id]), None)
@@ -528,8 +612,16 @@ mod tests {
         let report = repo.scan_frozen(&input).unwrap();
         assert_eq!(report.findings.len(), 1);
         assert_eq!(report.findings[0].path, selected);
-        assert_eq!(input.state.entries.len(), 1);
-        let expected = input.state.entries[0].id.to_string();
+        let expected = repo
+            .run(
+                &input
+                    .index
+                    .command(GitCommand::new(["rev-parse", &format!(":{selected}")])),
+            )
+            .unwrap()
+            .stdout
+            .trim()
+            .to_owned();
         git(
             &repo,
             &["commit", "--only", "-qm", "selected", "--", &literal(selected), "a"],
@@ -547,7 +639,12 @@ mod tests {
         let intent = repo.freeze_secret_input(&target).unwrap();
         git(&repo, &["add", "b"]);
         let staged = repo.freeze_secret_input(&target).unwrap();
-        assert_eq!(intent.state.entries[1].id, staged.state.entries[1].id);
+        let oid = |input: &FrozenInput| {
+            repo.run(&input.index.command(GitCommand::new(["rev-parse", ":b"])))
+                .unwrap()
+                .stdout
+        };
+        assert_eq!(oid(&intent), oid(&staged));
         assert!(intent.state != staged.state);
         git(&repo, &["update-index", "--assume-unchanged", "a"]);
         let hidden = repo.freeze_secret_input(&target).unwrap();

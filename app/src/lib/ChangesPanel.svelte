@@ -499,14 +499,14 @@
   });
 
   $effect(() => {
-    if (mainDiff) reads.show(shown, whole, diffSettings(), grouped, shown?.kind === "all" ? diffMatch : undefined, prefs.secretRulesRevision);
-  });
-
-  $effect(() => {
+    const revision = prefs.secretRulesRevision;
+    reads.invalidateRules(revision, [reads, ...Object.values(sectionReads), ...listSectionReads.values()]);
+    if (!scope.isActive()) return;
+    if (mainDiff) reads.show(shown, whole, diffSettings(), grouped, shown?.kind === "all" ? diffMatch : undefined, revision);
     if (!allDiffs) return;
     for (const { files, side, group, read } of filteredSections) {
       const target: Shown | null = files.length ? { kind: "files", side, list: idOf(group), paths: files.map((f) => f.path) } : null;
-      read.show(target, whole, diffSettings(), grouped, undefined, prefs.secretRulesRevision);
+      read.show(target, whole, diffSettings(), grouped, undefined, revision);
     }
   });
 

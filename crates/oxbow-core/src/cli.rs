@@ -241,6 +241,21 @@ impl GitCommand {
         args
     }
 
+    /// Only diagnostics are masked. Successful output used by Git parsers stays intact.
+    pub(crate) fn failure(&self, code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> Error {
+        let stderr = String::from_utf8_lossy(stderr);
+        let output = if stderr.trim().is_empty() {
+            String::from_utf8_lossy(stdout)
+        } else {
+            stderr
+        };
+        Error::Command {
+            command: console::mask(&self.display()),
+            code,
+            output: console::diagnostic_output(&output),
+        }
+    }
+
     /// The command as it would be typed in a shell, with arguments quoted where needed.
     pub fn display(&self) -> String {
         let shown = std::iter::once(self.program.clone().unwrap_or_else(|| "git".to_owned()))
@@ -399,11 +414,7 @@ impl Repo {
         )?;
         check_stop()?;
         if !out.status.success() {
-            return Err(Error::Command {
-                command: command.display(),
-                code: out.status.code(),
-                output: String::from_utf8_lossy(&out.stderr).into_owned(),
-            });
+            return Err(command.failure(out.status.code(), &[], &out.stderr));
         }
         Ok(())
     }
@@ -746,9 +757,8 @@ fn remote_args(args: &[String]) -> Option<&[String]> {
 /// Run `command` in `dir`, which need not be a repository (`clone`, `init`), and wait for it.
 pub fn run_in(dir: &Path, command: &GitCommand, input: Option<&[u8]>) -> Result<CommandOutput> {
     let output = spawn_in(dir, command, input)?;
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     if output.status.success() {
+        let stderr = decode(output.stderr);
         if let Some(path) = &command.stdout_file {
             save_stdout(dir, path, &output.stdout, current_stop().as_deref())?;
             return Ok(CommandOutput {
@@ -756,14 +766,17 @@ pub fn run_in(dir: &Path, command: &GitCommand, input: Option<&[u8]>) -> Result<
                 stderr,
             });
         }
-        Ok(CommandOutput { stdout, stderr })
-    } else {
-        Err(Error::Command {
-            command: command.display(),
-            code: output.status.code(),
-            output: if stderr.trim().is_empty() { stdout } else { stderr },
+        Ok(CommandOutput {
+            stdout: decode(output.stdout),
+            stderr,
         })
+    } else {
+        Err(command.failure(output.status.code(), &output.stdout, &output.stderr))
     }
+}
+
+fn decode(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
 }
 
 /// Write beside the target first: failure or Stop leaves the previous file intact. No
@@ -866,16 +879,13 @@ pub fn run_cancellable_in(dir: &Path, command: &GitCommand, cancel: &AtomicBool)
         Some(cancel),
         Keep::All(MAX_OUTPUT_BYTES),
     )?;
-    let stdout = String::from_utf8_lossy(&waited.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&waited.stderr).into_owned();
     if waited.status.success() {
-        Ok(CommandOutput { stdout, stderr })
-    } else {
-        Err(Error::Command {
-            command: command.display(),
-            code: waited.status.code(),
-            output: if stderr.trim().is_empty() { stdout } else { stderr },
+        Ok(CommandOutput {
+            stdout: decode(waited.stdout),
+            stderr: decode(waited.stderr),
         })
+    } else {
+        Err(command.failure(waited.status.code(), &waited.stdout, &waited.stderr))
     }
 }
 
@@ -1078,8 +1088,12 @@ fn receive_output(
                 kill_tree(child);
                 let _ = child.wait();
             }
-            let output = log.output();
-            log.stopped(output);
+            if matches!(error, Error::Cancelled) {
+                let output = log.output();
+                log.stopped(output);
+            } else {
+                log.done(None, &stdout, &stderr.finish());
+            }
             return Err(error);
         }
     };
@@ -1166,7 +1180,7 @@ fn gave_up_on(
     stderr: Vec<u8>,
     why: &str,
 ) -> Error {
-    let mut said = String::from_utf8_lossy(&stderr).into_owned();
+    let mut said = decode(stderr);
     if said.trim().is_empty() {
         said = String::from_utf8_lossy(stdout).into_owned();
     }
@@ -1175,11 +1189,7 @@ fn gave_up_on(
     }
     said.push_str(&format!("Oxbow stopped it: {why}."));
     log.done(code, stdout, said.as_bytes());
-    Error::Command {
-        command: command.display(),
-        code,
-        output: said,
-    }
+    command.failure(code, &[], said.as_bytes())
 }
 
 /// The end of what a command printed to standard error, at most `max` bytes from a line
@@ -1188,6 +1198,7 @@ struct Tail {
     all: Vec<u8>,
     max: usize,
     cut: bool,
+    in_key: bool,
 }
 
 impl Tail {
@@ -1196,6 +1207,7 @@ impl Tail {
             all: Vec::new(),
             max,
             cut: false,
+            in_key: false,
         }
     }
 
@@ -1203,24 +1215,47 @@ impl Tail {
         self.all.extend_from_slice(bytes);
         // Dropped in large steps, so a long output isn't moved for every piece.
         if self.all.len() > 2 * self.max {
-            self.all.drain(..self.all.len() - self.max);
+            // Keep the key state even if the opening delimiter leaves the buffer.
+            // If one line fills the whole tail, its delimiter may be split by the cut.
+            let from = self.all.len() - self.max;
+            let end = self.all[from..].iter().position(|&b| b == b'\n').map(|i| from + i + 1);
+            self.in_key =
+                end.is_none_or(|n| console::ends_in_key(&String::from_utf8_lossy(&self.all[..n]), self.in_key));
+            self.all.drain(..end.unwrap_or(from));
             self.cut = true;
         }
     }
 
     /// All of it, or its last `max` bytes from a line start, saying so.
     fn finish(self) -> Vec<u8> {
-        let Tail { all, max, cut } = self;
+        let Tail { all, max, cut, in_key } = self;
         if !cut && all.len() <= max {
             return all;
         }
         let from = all.len().saturating_sub(max);
-        let start = all[from..]
-            .iter()
-            .position(|&c| c == b'\n')
-            .map_or(all.len(), |i| from + i + 1);
+        let start = if from == 0 {
+            0
+        } else {
+            all[from..]
+                .iter()
+                .position(|&c| c == b'\n')
+                .map_or(all.len(), |i| from + i + 1)
+        };
         let mut kept = b"\xe2\x80\xa6 (earlier output cut)\n".to_vec();
-        kept.extend_from_slice(&all[start..]);
+        let mut rest = &all[start..];
+        if console::ends_in_key(&String::from_utf8_lossy(&all[..start]), in_key) {
+            kept.extend_from_slice(console::MASK.as_bytes());
+            kept.push(b'\n');
+            while !rest.is_empty() {
+                let end = rest.iter().position(|&c| c == b'\n').map_or(rest.len(), |i| i + 1);
+                let open = console::key_state(&String::from_utf8_lossy(&rest[..end]), true);
+                rest = &rest[end..];
+                if !open {
+                    break;
+                }
+            }
+        }
+        kept.extend_from_slice(rest);
         kept
     }
 }
@@ -1231,6 +1266,10 @@ const MAX_LINE_BYTES: usize = 16 * 1024;
 /// Lines read but not yet handled, per command: a command that prints faster than its lines
 /// are handled waits for them instead of filling memory.
 const QUEUED_LINES: usize = 1024;
+
+// Git writes progress to stderr. A CR at the end of a read might still be
+// followed by LF, so offer a masked preview only while the next read blocks.
+type ProgressPreview = Arc<std::sync::Mutex<Option<OutputLine>>>;
 
 /// The output kept of a streamed command, per stream: past it, the oldest lines go.
 const MAX_KEPT_BYTES: usize = 4 * 1024 * 1024;
@@ -1258,11 +1297,7 @@ pub fn run_streaming_in(
             Keep::All(MAX_OUTPUT_BYTES),
         )?;
         if !out.status.success() {
-            return Err(Error::Command {
-                command: command.display(),
-                code: out.status.code(),
-                output: String::from_utf8_lossy(&out.stderr).into_owned(),
-            });
+            return Err(command.failure(out.status.code(), &[], &out.stderr));
         }
         save_stdout(dir, path, &out.stdout, Some(cancel))?;
         return Ok(CommandOutput::default());
@@ -1274,8 +1309,14 @@ pub fn run_streaming_in(
     let mut logged = log.output();
     let mut published = Instant::now() - Duration::from_millis(100);
     let mut dirty = false;
-    read_lines(child.stdout.take().expect("stdout is piped"), false, send.clone());
-    read_lines(child.stderr.take().expect("stderr is piped"), true, send);
+    let preview = command.progress.then(ProgressPreview::default);
+    read_lines(child.stdout.take().expect("stdout is piped"), false, send.clone(), None);
+    read_lines(
+        child.stderr.take().expect("stderr is piped"),
+        true,
+        send,
+        preview.clone(),
+    );
     let mut output = CommandOutput::default();
     let mut heard = Instant::now();
     let mut exited: Option<(std::process::ExitStatus, Instant)> = None;
@@ -1286,6 +1327,17 @@ pub fn run_streaming_in(
         // Before each line: a command that prints without a pause still stops at once.
         if cancel.load(Ordering::Relaxed) {
             if exited.is_none() {
+                // Commit --only holds index.lock during hooks. Give Git a chance to
+                // remove its own lock before forcibly stopping the whole group.
+                #[cfg(unix)]
+                if command.program.is_none()
+                    && command.subcommand() == Some("commit")
+                    && let Ok(pid) = i32::try_from(child.id())
+                {
+                    // SAFETY: the child owns the process group and has not been reaped.
+                    unsafe { libc::kill(-pid, libc::SIGTERM) };
+                    std::thread::sleep(Duration::from_millis(100));
+                }
                 kill_tree(&mut child);
                 let _ = child.wait();
             }
@@ -1305,6 +1357,12 @@ pub fn run_streaming_in(
         } else {
             receive.recv_timeout(Duration::from_millis(50))
         };
+        if matches!(next, Err(mpsc::RecvTimeoutError::Timeout))
+            && let Some(line) = preview.as_ref().and_then(|p| p.lock().unwrap().take())
+        {
+            heard = Instant::now();
+            on_line(line);
+        }
         match next {
             Ok((mut line, cut)) => {
                 heard = Instant::now();
@@ -1349,7 +1407,7 @@ pub fn run_streaming_in(
                         logged.push(&note, true);
                         log.done_lines(code, logged);
                         return Err(Error::Command {
-                            command: command.display(),
+                            command: console::mask(&command.display()),
                             code,
                             output: format!("{said}{note}"),
                         });
@@ -1377,7 +1435,7 @@ pub fn run_streaming_in(
         Ok(output)
     } else {
         Err(Error::Command {
-            command: command.display(),
+            command: console::mask(&command.display()),
             code: status.code(),
             output: if output.stderr.trim().is_empty() {
                 output.stdout
@@ -1407,13 +1465,15 @@ fn read_lines(
     mut pipe: impl Read + Send + 'static,
     stderr: bool,
     send: mpsc::SyncSender<(OutputLine, bool)>,
+    preview: Option<ProgressPreview>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut pending: Vec<u8> = Vec::new();
         let mut cut = false;
         let mut in_key = false;
+        let mut cr = false;
         let mut buffer = [0u8; 4096];
-        let emit = |bytes: &[u8], cut: bool, progress: bool, in_key: &mut bool| {
+        let emit = |bytes: &[u8], cut: bool, progress: bool, in_key: &mut bool, defer: bool| {
             let raw = String::from_utf8_lossy(bytes);
             let text = if cut {
                 *in_key = console::key_state(&raw, *in_key);
@@ -1421,30 +1481,55 @@ fn read_lines(
             } else {
                 let raw = raw.trim_end();
                 if raw.is_empty() {
-                    return;
+                    return None;
                 }
                 console::diagnostic_line(raw, stderr, in_key).text
             };
             if cut || !text.is_empty() {
-                let _ = send.send((OutputLine { text, stderr, progress }, cut));
+                let line = OutputLine { text, stderr, progress };
+                if defer && let Some(slot) = &preview {
+                    *slot.lock().unwrap() = Some(line.clone());
+                    return Some(line);
+                }
+                let _ = send.send((line, cut));
             }
+            None
         };
+        let mut waiting: Option<OutputLine> = None;
         loop {
-            let n = match pipe.read(&mut buffer) {
+            let read = pipe.read(&mut buffer);
+            if matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::Interrupted) {
+                continue;
+            }
+            let mut start = 0;
+            if let Some(mut line) = waiting.take() {
+                let unseen = preview.as_ref().unwrap().lock().unwrap().take().is_some();
+                if matches!(read, Ok(n) if n > 0) && buffer[0] == b'\n' {
+                    line.progress = false;
+                    start = 1;
+                }
+                if unseen || !line.progress {
+                    let _ = send.send((line, false));
+                }
+            }
+            let n = match read {
                 Ok(0) => break,
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => {
                     cut = true;
                     break;
                 }
                 Ok(n) => n,
             };
-            for &byte in &buffer[..n] {
-                if byte == b'\n' || byte == b'\r' {
-                    emit(&pending, cut, byte == b'\r', &mut in_key);
+            for &byte in &buffer[start..n] {
+                // A CR can be the last byte in a read. Wait for LF before deciding
+                // whether this is a Windows newline or a progress update.
+                if cr || byte == b'\n' {
+                    emit(&pending, cut, byte != b'\n', &mut in_key, false);
                     pending.clear();
                     cut = false;
-                } else {
+                }
+                cr = byte == b'\r';
+                if !cr && byte != b'\n' {
                     if pending.len() == MAX_LINE_BYTES {
                         cut = true;
                         in_key = console::key_state(&String::from_utf8_lossy(&pending), in_key);
@@ -1454,8 +1539,13 @@ fn read_lines(
                     pending.push(byte);
                 }
             }
+            if cr && !cut && preview.is_some() {
+                waiting = emit(&pending, false, true, &mut in_key, true);
+                pending.clear();
+                cr = false;
+            }
         }
-        emit(&pending, cut, false, &mut in_key);
+        emit(&pending, cut, cr, &mut in_key, false);
     })
 }
 
@@ -1696,6 +1786,13 @@ mod tests {
             }
             tail.finish()
         };
+        let key = format!(
+            "-----BEGIN {} PRIVATE KEY-----\n{}-----END RSA PRIVATE KEY-----\nsafe\n",
+            "RSA",
+            "body-data\n".repeat(300)
+        );
+        let kept = String::from_utf8(tail(key.as_bytes().chunks(300).map(<[u8]>::to_vec).collect())).unwrap();
+        assert!(!kept.contains("body-data") && kept.ends_with("safe\n"));
         let small = b"one\ntwo\n".to_vec();
         assert_eq!(tail(vec![small.clone()]), small);
         let lines = (0..10_000)
@@ -1708,10 +1805,23 @@ mod tests {
     }
 
     #[test]
+    fn crlf_across_reads_is_not_progress() {
+        for preview in [None, Some(ProgressPreview::default())] {
+            let (send, receive) = mpsc::sync_channel(4);
+            let data = format!("{}\r\nnext\rthird\r\nlast\r", "y".repeat(4095));
+            read_lines(std::io::Cursor::new(data.into_bytes()), true, send, preview)
+                .join()
+                .unwrap();
+            let lines: Vec<_> = receive.iter().map(|(line, _)| line.progress).collect();
+            assert_eq!(lines, [false, true, false, true]);
+        }
+    }
+
+    #[test]
     fn a_very_long_line_is_cut() {
         let (send, receive) = mpsc::sync_channel(4);
         let data = format!("{}\nnext\n", "y".repeat(MAX_LINE_BYTES * 3));
-        read_lines(std::io::Cursor::new(data.into_bytes()), false, send)
+        read_lines(std::io::Cursor::new(data.into_bytes()), false, send, None)
             .join()
             .unwrap();
         let lines: Vec<_> = receive.iter().collect();
@@ -1719,6 +1829,36 @@ mod tests {
         assert!(lines[0].1 && !lines[1].1);
         assert!(lines[0].0.text.is_empty());
         assert_eq!(lines[1].0.text, "next");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_progress_reaches_the_listener_while_the_writer_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+            printf 'receiving 40%%\r' >&2
+            for i in $(seq 1 100); do
+                if test -f seen; then printf 'done\r\n' >&2; exit 0; fi
+                sleep 0.02
+            done
+            exit 1
+        "#;
+        let command = GitCommand::new(["-c", script]).program("sh").with_progress();
+        let mut lines = Vec::new();
+        let output = run_streaming_in(
+            dir.path(),
+            &command,
+            &mut |line| {
+                if line.progress && line.text == "receiving 40%" {
+                    std::fs::write(dir.path().join("seen"), "").unwrap();
+                }
+                lines.push((line.text, line.progress));
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(lines, [("receiving 40%".to_owned(), true), ("done".to_owned(), false)]);
+        assert_eq!(output.stderr, "done\n");
     }
 
     #[cfg(unix)]
@@ -1804,6 +1944,66 @@ mod tests {
         let (mut child, log) = start(command_in(dir.path(), &command), false, log).unwrap();
         assert!(child.wait().unwrap().success());
         receive_output(&mut child, &command, log, receive, Some(&AtomicBool::new(stop)), keep)
+    }
+
+    #[test]
+    fn read_and_consumer_errors_are_failures_not_stops() {
+        for piece in [
+            Piece::ReadFailed {
+                stderr: false,
+                kind: std::io::ErrorKind::BrokenPipe,
+            },
+            Piece::Out(vec![0]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir(dir.path().join(".git")).unwrap();
+            let (send, receive) = mpsc::sync_channel(4);
+            send.send(piece).unwrap();
+            drop(send);
+            let (result, reference) =
+                console::scope_with_reference(Some(dir.path()), console::EntryKind::Action, "Read", || {
+                    after_exit(
+                        receive,
+                        true,
+                        false,
+                        Keep::Stream(&mut |_| Err(Error::Git("consumer".into()))),
+                    )
+                });
+            assert!(result.is_err());
+            let entry = console::entries(Some(dir.path())).pop().unwrap();
+            assert!(entry.failed && !entry.stopped);
+            assert_eq!(reference.unwrap().id, entry.id);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_streaming_failures_hide_private_key_bodies_and_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = concat!(
+            "-----BEGIN ",
+            "SSH2 PRIVATE KEY-----\r\nbody-data\r\n-----END SSH2 PRIVATE KEY-----\r\nsafe\n"
+        );
+        std::fs::write(dir.path().join("input"), key).unwrap();
+        let token = concat!("ghp_", "0123456789abcdefABCDEF");
+        let command = GitCommand::new(["-c", "cat input >&2; exit 1", token]).program("sh");
+        for err in [
+            run_in(dir.path(), &command, None).unwrap_err(),
+            run_cancellable_in(dir.path(), &command, &AtomicBool::new(false)).unwrap_err(),
+            run_streaming_in(
+                dir.path(),
+                &command.clone().write_to("out"),
+                &mut |_| {},
+                &AtomicBool::new(false),
+            )
+            .unwrap_err(),
+        ] {
+            let Error::Command { command, output, .. } = err else {
+                panic!("{err}")
+            };
+            assert!(!command.contains(token));
+            assert!(!output.contains("body-data") && output.contains("safe"));
+        }
     }
 
     #[test]

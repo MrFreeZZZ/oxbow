@@ -96,7 +96,7 @@ const STOP = Symbol("stop");
 export function check(
   text: string, known: (key: string) => boolean, problemOf: (key: string, value: unknown) => string | null,
   knownTheme?: (id: string) => boolean,
-  patternProblem?: { index: number; message: string },
+  patternProblem?: { index: number; message: string; key?: string },
 ): Checked {
   const tokens = tokenize(text);
   const problems: Problem[] = [];
@@ -220,11 +220,16 @@ export function check(
     const earlier = seen.get(entry.key);
     if (earlier) problems.push({ from: earlier.keyToken.from, to: earlier.keyToken.to, message: "Set again further down, which wins", level: "warn" });
     seen.set(entry.key, entry);
+  }
+  const last = seen.get("oxbow.secrets.patterns");
+  const patterns = last?.value;
+  const problemForList = patternProblem?.key === undefined || patternProblem.key === JSON.stringify(patterns) ? patternProblem : undefined;
+  for (const entry of entries) {
     if (!known(entry.key)) {
       problems.push({ from: entry.keyToken.from, to: entry.keyToken.to, message: `Oxbow has no setting “${entry.key}”`, level: "warn" });
       continue;
     }
-    if (entry.key === "oxbow.secrets.patterns" && patternProblem && Array.isArray(entry.value) && entry.value.length) continue;
+    if (entry === last && problemForList && patternRanges[problemForList.index] && Array.isArray(patterns)) continue;
     const problem = problemOf(entry.key, entry.value);
     if (problem) problems.push({ from: entry.from, to: entry.to, message: problem, level: "error" });
     else if (knownTheme && /^oxbow\.theme\.(manual|light|dark)$/.test(entry.key)
@@ -232,10 +237,9 @@ export function check(
       problems.push({ from: entry.from, to: entry.to, message: "This color theme is not installed", level: "warn" });
     }
   }
-  const patterns = seen.get("oxbow.secrets.patterns")?.value;
-  const range = patternProblem && patternRanges[patternProblem.index];
-  if (range && patternProblem && Array.isArray(patterns)) {
-    problems.push({ ...range, message: patternProblem.message, level: "error" });
+  const range = problemForList && patternRanges[problemForList.index];
+  if (range && problemForList && Array.isArray(patterns)) {
+    problems.push({ ...range, message: problemForList.message, level: "error" });
   }
   problems.sort((a, b) => a.from - b.from);
   return { tokens, problems, secretPatterns: Array.isArray(patterns) ? patterns : undefined };

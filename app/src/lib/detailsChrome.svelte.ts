@@ -51,7 +51,7 @@ function savedWidth(field: "panelWidth" | "sidebarWidth", key: string) {
       editing = false;
       detailsChrome[field] = confirmed;
     };
-    void api.setSetting(key, value).then((revision) => {
+    void api.setSetting(key, value).then(({ revision }) => {
       receive(value, revision);
       settle();
     }, settle);

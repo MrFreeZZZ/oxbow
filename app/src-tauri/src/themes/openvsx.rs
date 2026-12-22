@@ -1184,7 +1184,7 @@ mod tests {
         assert_ne!(installed.revision, soft.revision);
         assert_eq!(
             crate::settings::read(&root.path().join("settings.json")).unwrap(),
-            settings
+            settings.values
         );
     }
 
@@ -1286,7 +1286,7 @@ mod tests {
             )
             .unwrap();
         let installed = &catalog.installed[0];
-        assert_eq!(settings["oxbow.theme.dark"], installed.id);
+        assert_eq!(settings.values["oxbow.theme.dark"], installed.id);
         assert_eq!(installed.variant_id, soft.variant_id);
         assert_eq!(catalog.installed.len(), 2);
         assert_eq!(catalog.installed[0].revision, soft.revision);
@@ -1320,7 +1320,7 @@ mod tests {
             .apply(root.path(), &empty, "oxbow.theme.dark", &soft.variant_id, Ok)
             .unwrap();
         assert_ne!(again.installed[0].package_id, installed.package_id);
-        assert_eq!(settings["oxbow.theme.dark"], again.installed[0].id);
+        assert_eq!(settings.values["oxbow.theme.dark"], again.installed[0].id);
         assert_eq!(again.installed.len(), 2);
         assert!(
             again

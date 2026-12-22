@@ -40,3 +40,10 @@ export function syntaxClass({ role, style }: { role?: SyntaxRole | null; style?:
   if (!syntaxPalette.colors[index]) return;
   return `syntax-token ${colorClass(index)}${fontClasses[style & 15]}`;
 }
+
+/** Build classes directly in the token loop without an array and an object per span. */
+export function tokenClass(color: string | undefined, found: boolean | undefined, counted = true) {
+  if (!found) return color;
+  const hit = counted ? "found" : "twin";
+  return color ? color + " " + hit : hit;
+}

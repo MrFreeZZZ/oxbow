@@ -46,7 +46,7 @@
   import { prefs } from "./prefs.svelte";
   import { openMenuWithKey } from "./changesMenu";
   import { diffInkRow, trackDiffBands, wholeDiffTone, type DiffTone } from "./diffInk.svelte";
-  import { syntaxClass } from "./syntaxPaint";
+  import { syntaxClass, tokenClass } from "./syntaxPaint";
   import { stopped } from "./api";
   import { countOccurrences, paintWithSyntax, wordRuns, type Piece as SyntaxPiece } from "./syntax";
   import { diffHighlight } from "./diffHighlight.svelte";
@@ -240,18 +240,18 @@
     });
   });
 
-  function copyRoot(element: HTMLElement, part: Parameters<typeof copyParts>) {
-    codeRoots.set(element, part);
-    return {
-      update(next: Parameters<typeof copyParts>) {
-        if (next[0] !== part[0]) untrack(() => clearCopySelection(element));
-        part = next;
+  function copyRoot(read: () => Parameters<typeof copyParts>) {
+    return (element: HTMLElement) => {
+      $effect.pre(() => {
+        const part = read();
+        const previous = codeRoots.get(element);
+        if (previous && previous[0] !== part[0]) untrack(() => clearCopySelection(element));
         codeRoots.set(element, part);
-      },
-      destroy() {
+      });
+      return () => {
         untrack(() => clearCopySelection(element));
         codeRoots.delete(element);
-      },
+      };
     };
   }
 
@@ -466,14 +466,10 @@
   // Do not fetch both blobs for a whole commit on tab open. Once a file comes into
   // view, keep the result while scrolling back and forth through this comparison.
   function watchFilter(node: HTMLElement, slot: { value?: boolean } | null) {
-    const watch = (target: typeof slot) => target && observeNear(node, scrollerOf(node), near => {
-      if (near) target.value = true;
+    if (!slot) return;
+    return observeNear(node, scrollerOf(node), near => {
+      if (near) slot.value = true;
     });
-    let stop = watch(slot);
-    return {
-      update(next: typeof slot) { stop?.(); stop = watch(next); },
-      destroy() { stop?.(); },
-    };
   }
   const enabledFilters = $derived(textFilters && [...scope.textSelection].some(id => id !== showMarks));
 
@@ -1058,7 +1054,15 @@
   const toggleWrap = () => prefs.set("oxbow.diff.wrap", !wrap);
   const boldFileNames = $derived(prefs.get("oxbow.diff.boldFileNames"));
   /** The sideways scrolling of a file's lines, under No Wrap only. */
-  const sideways = (node: HTMLElement, layout: string | null) => (layout === null ? undefined : hscroll(node));
+  function sideways(node: HTMLElement, layout: () => string) {
+    if (wrap) return;
+    const scroll = hscroll(node);
+    $effect.pre(() => {
+      layout();
+      scroll.update();
+    });
+    return scroll.destroy;
+  }
   const indicators = $derived(prefs.get("oxbow.diff.renderIndicators"));
   const textLayout = $derived(JSON.stringify([indicators, prefs.get("oxbow.text.font"), prefs.get("oxbow.text.fontSize"), prefs.get("oxbow.text.tabWidth")]));
   const toggleWhitespace = () => tabFilters.toggle(ignoreSpaces);
@@ -1232,7 +1236,7 @@
 {/snippet}
 
 {#snippet codePieces(parts: SyntaxPiece[], counted: boolean, mark: boolean)}
-  {#each parts as piece, w (w)}{const color = $derived(syntaxClass(piece))}{#if color || piece.found}<span data-hit={counted ? piece.hit : undefined} class={[color, { found: piece.found && counted, twin: piece.found && !counted }]}>{@render inkText(piece.text, mark)}</span>{:else}{@render inkText(piece.text, mark)}{/if}{/each}
+  {#each parts as piece, w (w)}{const color = $derived(syntaxClass(piece))}{#if color || piece.found}<span data-hit={counted ? piece.hit : undefined} class={tokenClass(color, piece.found, counted)}>{@render inkText(piece.text, mark)}</span>{:else}{@render inkText(piece.text, mark)}{/if}{/each}
 {/snippet}
 
 {#snippet code(rangesFor: CodeRanges, diff: FileDiff, line: DiffLine, tone: DiffTone, side: CodeSide, counted: boolean, text = line.text, partsForLine = line.words)}
@@ -1513,7 +1517,7 @@
   {const fileContext = $derived(!whole && !isShut && !kind && !diff.submodule && diff.hunks.length ? contextFor(diff) : null)}
   {const cut = $derived(shownCut?.diff === diff ? shownCut : null)}
   {const filePieces = $derived(isShut || kind || diff.submodule || !diff.hunks.length ? [] : piecesOf(diff, drawnHunks(diff, cut), !!cut, fileContext, filter?.total))}
-  <section class={["file", { shut: isShut, compact: compactFileHeaders, "next-file": index + 1 < shown.files.length }]} {@attach fromAction(watchFilter, () => ready)} data-path={diff.file.path} data-diff-expanded={isShut ? undefined : ""}>
+  <section class={["file", { shut: isShut, compact: compactFileHeaders, "next-file": index + 1 < shown.files.length }]} {@attach node => watchFilter(node, ready)} data-path={diff.file.path} data-diff-expanded={isShut ? undefined : ""}>
     <!-- Only pinned headers cover code. A fixed background on each scrolling bar jitters in WebKit. -->
     {#if comparison === undefined}
     <header class={{ "background-sticky": !isShut, conflicted: diff.file.status === "conflicted" }}>
@@ -1721,10 +1725,10 @@
       {const focused = $derived(reactiveSlot(false))}
       {const onNear = $derived((value: boolean) => { near.value = value; })}
       <div class={["code mono selectable numbered-code", { "diff-indicators": indicators, solid, nowrap: !wrap }]}
-        {@attach fromAction(syntax.watch, () => ({ diff, split: fileSplit, onNear }))}
-        {@attach fromAction(copyRoot, (): Parameters<typeof copyParts> => [diff, cut])}
+        {@attach node => syntax.watch(node, () => ({ diff, split: fileSplit, onNear }))}
+        {@attach copyRoot(() => [diff, cut])}
         style:--digits={digs} style:--cols={cols}
-        {@attach fromAction(sideways, () => wrap ? null : `${textLayout}:${fileSplit}:${cols}:${digs}`)}
+        {@attach node => sideways(node, () => `${textLayout}:${fileSplit}:${cols}:${digs}`)}
         onfocusin={() => { focused.value = true; }}
         onfocusout={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) focused.value = false;
@@ -1742,7 +1746,7 @@
             {const hunk = $derived(diff.hunks[piece.h])}
             {const picking = $derived(!!picker?.enabled(hunk))}
             {const picked = $derived(picking ? picker!.picked(hunk) : [])}
-            <div data-diff-change={`${diff.file.path} · Old lines ${hunk.oldStart}–${hunk.oldStart + Math.max(0, hunk.oldLines - 1)} · New lines ${hunk.newStart}–${hunk.newStart + Math.max(0, hunk.newLines - 1)}`} {@attach fromAction(previewHunk, () => hunk)}>
+            <div data-diff-change={`${diff.file.path} · Old lines ${hunk.oldStart}–${hunk.oldStart + Math.max(0, hunk.oldLines - 1)} · New lines ${hunk.newStart}–${hunk.newStart + Math.max(0, hunk.newLines - 1)}`} {@attach node => previewHunk(node, hunk)}>
             {#if hunkBar}{@render hunkBar(diff, hunk, !!(near.value || focused.value))}{/if}
             {@render hunkLines(diff, fileSplit, hunk, piece.h, cut ? cut.lines[piece.h] : hunk.lines.length, picking, picked, openLabel)}
             </div>

@@ -399,6 +399,8 @@
     }
     return days;
   });
+  const hasDay = $derived(visibleDays.some(day => day.start <= scrollTop && scrollTop < day.end));
+  const localTags = $derived(new Set(history.localTags));
   const fileCounts = new SvelteMap<string, number>();
   // Recency changes on every scroll, but only new and evicted counts affect the rows.
   const countOrder = new Set<string>();
@@ -945,7 +947,7 @@
     {/each}
   </div>
   <div
-    class={["viewport thin-scroll", { "has-day": visibleDays.some(day => day.start <= scrollTop && scrollTop < day.end) }]}
+    class={hasDay ? "viewport thin-scroll has-day" : "viewport thin-scroll"}
     inert={!!comparison}
     role="region" aria-label="History graph and files"
     bind:this={viewport}
@@ -1054,8 +1056,8 @@
               {#each fit.shown as label (label.kind + label.name)}
                 {#if label.kind === "tag"}
                   {const iconOnly = $derived(fit.icons?.has(label))}
-                  <span class={["pill tag", { "icon-only": iconOnly, "auto-tag": isAutoTag(label.name), local: history.localTags.includes(label.name) }]}
-                    aria-label={iconOnly ? label.name : undefined} style:flex-shrink={!iconOnly && label === fit.last ? 1 : 0} data-tooltip={history.localTags.includes(label.name) ? `${label.name} — Not on ${history.defaultRemote} yet` : label.name}>
+                  <span class={["pill tag", { "icon-only": iconOnly, "auto-tag": isAutoTag(label.name), local: localTags.has(label.name) }]}
+                    aria-label={iconOnly ? label.name : undefined} style:flex-shrink={!iconOnly && label === fit.last ? 1 : 0} data-tooltip={localTags.has(label.name) ? `${label.name} — Not on ${history.defaultRemote} yet` : label.name}>
                     <LucideIcon name="tag" size={10} />
                     {#if !iconOnly}<span class="pill-text">{label.name}</span>{/if}
                   </span>

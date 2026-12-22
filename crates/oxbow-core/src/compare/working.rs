@@ -231,11 +231,7 @@ impl<'a> WorkingIndex<'a> {
         if output.status.success() {
             Ok(output.stdout)
         } else {
-            Err(Error::Command {
-                command: command.display(),
-                code: output.status.code(),
-                output: String::from_utf8_lossy(&output.stderr).into_owned(),
-            })
+            Err(command.failure(output.status.code(), &[], &output.stderr))
         }
     }
 

@@ -116,11 +116,14 @@ pub(crate) async fn clone_repo(
         Some(options.path.clone()),
         console::EntryKind::Action,
         title,
-        move || oxbow_core::setup::clone(&options, &mut |line| window.progress("clone-line", line), &cancel),
+        move || {
+            oxbow_core::setup::clone(&options, &mut |line| window.progress("clone-line", line), &cancel)?;
+            // A clone brings neither hooks nor settings along.
+            trusted::remember(&app, &options.path, &[]);
+            Ok(())
+        },
     )
     .await?;
-    // A clone brings neither hooks nor settings along: what it has, the user's templates gave it.
-    trusted::remember(&app, Path::new(&path), &[]);
     Ok(path)
 }
 
@@ -142,25 +145,60 @@ pub(crate) struct CreatedRepo {
 
 #[tauri::command]
 pub(crate) async fn create_repo(app: AppHandle, options: oxbow_core::NewRepoOptions) -> CommandResult<CreatedRepo> {
-    let path = options.path.display().to_string();
-    let (report, secret_scan_error) = logged(
+    logged(
         Some(options.path.clone()),
         console::EntryKind::Action,
         "Create a repository",
-        move || match oxbow_core::setup::create_repo_with_report(&options) {
-            Ok(report) => Ok((report, None)),
-            Err(error @ (oxbow_core::Error::SecretScan { .. } | oxbow_core::Error::Changed(_))) => {
-                Ok((oxbow_core::SecretReport::default(), Some(error.to_string())))
-            }
-            Err(error) => Err(error),
+        move || {
+            created(
+                &options.path,
+                oxbow_core::setup::create_repo_with_report(&options),
+                |path| trusted::remember(&app, path, &[]),
+            )
         },
     )
-    .await?;
-    trusted::remember(&app, Path::new(&path), &[]);
+    .await
+}
+
+fn created(
+    path: &Path,
+    result: oxbow_core::Result<oxbow_core::SecretReport>,
+    remember: impl FnOnce(&Path),
+) -> oxbow_core::Result<CreatedRepo> {
+    let (report, secret_scan_error) = match result {
+        Ok(report) => (report, None),
+        Err(error @ (oxbow_core::Error::SecretScan { .. } | oxbow_core::Error::Changed(_))) => {
+            (oxbow_core::SecretReport::default(), Some(error.to_string()))
+        }
+        Err(error) => return Err(error),
+    };
+    remember(path);
     Ok(CreatedRepo {
-        path,
+        path: path.display().to_string(),
         secrets: report.findings,
         secrets_truncated: report.truncated,
         secret_scan_error,
     })
+}
+
+#[test]
+fn a_blocked_first_commit_still_returns_and_remembers_the_created_repo() {
+    use oxbow_core::Error;
+    let path = Path::new("example");
+    for err in [
+        Error::SecretScan {
+            reason: "invalid diff",
+            code: None,
+            retry_fix_expect: None,
+        },
+        Error::Changed("changed".into()),
+    ] {
+        let message = err.to_string();
+        let mut remembered = false;
+        let result = created(path, Err(err), |saved| remembered = saved == path).unwrap();
+        assert!(remembered);
+        assert!(result.secrets.is_empty() && !result.secrets_truncated);
+        assert_eq!(result.secret_scan_error, Some(message));
+    }
+    assert!(created(path, Err(Error::Cancelled), |_| panic!()).is_err());
 }

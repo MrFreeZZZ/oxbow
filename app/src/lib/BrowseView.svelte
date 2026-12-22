@@ -668,7 +668,7 @@
               </div>
             {/snippet}
             <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
-            <div class={["list", { "file-tree": listView.tree }]} bind:this={list} {@attach fromAction(fileViewport.attach, () => true)}
+            <div class={["list", { "file-tree": listView.tree }]} bind:this={list} {@attach fileViewport.mount}
               {@attach fromAction(registerHistoryFiles, () => fileViewport.view)} role={listView.tree ? "tree" : "group"}
               aria-label="Folders and files" tabindex="-1" onkeydown={event => moveHistoryFileFocus(event, fileViewport.view)}>
               {#if rows.length}

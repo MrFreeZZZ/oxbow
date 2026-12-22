@@ -19,8 +19,12 @@ use crate::secrets::{
 const LIFETIME: Duration = Duration::from_secs(600);
 static PENDING: LazyLock<Mutex<HashMap<PathBuf, Pending>>> = LazyLock::new(Default::default);
 
-pub(crate) fn clear_approvals() {
-    PENDING.lock().expect("pending secret approvals").clear();
+pub(crate) fn expire_older_approvals(revision: u64) {
+    // A newer publication may already have issued its own prompts.
+    PENDING
+        .lock()
+        .expect("pending secret approvals")
+        .retain(|_, pending| pending.state.revision >= revision);
 }
 
 struct Pending {
@@ -39,10 +43,11 @@ struct Pending {
 
 /// Dismiss only the prompt that was closed, even if a different tab has since run.
 pub fn dismiss_secret_approval(id: &str) {
+    let now = Instant::now();
     PENDING
         .lock()
         .expect("pending secret approvals")
-        .retain(|_, pending| pending.id != id);
+        .retain(|_, pending| pending.id != id && now < pending.expires);
 }
 
 fn fresh_id() -> Result<String> {
@@ -123,9 +128,9 @@ impl<'a> Attempt<'a> {
         }
         let mut requested = action.clone();
         let id = approval(&mut requested);
-        let expired = all
-            .get(repo.workdir())
-            .is_some_and(|p| Some(&p.id) == id.as_ref() && now >= p.expires && p.state.revision == policy.revision);
+        let expired = all.get(repo.workdir()).is_some_and(|p| {
+            !p.compare_only && Some(&p.id) == id.as_ref() && now >= p.expires && p.state.revision == policy.revision
+        });
         all.retain(|_, p| valid(now, p.expires, p.state.revision, policy.revision));
         if expired {
             return Err(Error::SecretExpired);
@@ -180,6 +185,10 @@ impl<'a> Attempt<'a> {
         }
 
         Ok(())
+    }
+
+    pub(super) fn has_selection(&self) -> bool {
+        self.selection.is_some()
     }
 
     pub(super) fn check_fix_plan(&self, commands: &[crate::cli::GitCommand]) -> Result<()> {
@@ -267,6 +276,7 @@ impl<'a> Attempt<'a> {
             expires: self
                 .previous
                 .as_ref()
+                .filter(|_| compare_only)
                 .map_or_else(|| Instant::now() + LIFETIME, |p| p.expires),
             action,
             id,
@@ -279,10 +289,10 @@ impl<'a> Attempt<'a> {
             compare_only,
             without_undo: self.without_undo || compare_only,
         };
-        PENDING
-            .lock()
-            .expect("pending secret approvals")
-            .insert(repo.workdir().to_owned(), pending);
+        let mut all = PENDING.lock().expect("pending secret approvals");
+        let now = Instant::now();
+        all.retain(|_, p| now < p.expires);
+        all.insert(repo.workdir().to_owned(), pending);
         Ok(())
     }
 
@@ -419,4 +429,38 @@ fn an_expired_id_is_reported_once_and_never_accepted() {
         crate::FailureKind::SecretExpired
     ));
     assert!(matches!(repo.perform(&action), Err(Error::Changed(_))));
+}
+
+#[test]
+fn no_undo_expiry_is_not_a_secret_prompt_and_new_prompts_get_ten_minutes() {
+    let mut fx = crate::secrets::support::Fixture::new();
+    fx.commit("base", "base", "First");
+    let repo = Repo::open(fx.path()).unwrap();
+    let action: Action =
+        serde_json::from_value(serde_json::json!({"kind":"commit","message":"Review","amend":false,"empty":true}))
+            .unwrap();
+    for expired in [true, false] {
+        let first = Attempt::begin(&repo, &action, None, false).unwrap();
+        let id = first.no_undo(&repo, None).unwrap().unwrap();
+        let mut retry = action.clone();
+        if let Action::Commit { secret_approval, .. } = &mut retry {
+            *secret_approval = Some(id);
+        }
+        let now = Instant::now();
+        PENDING.lock().unwrap().get_mut(repo.workdir()).unwrap().expires =
+            if expired { now } else { now + Duration::from_secs(30) };
+        let attempt = Attempt::begin(&repo, &retry, None, true);
+        if expired {
+            assert!(matches!(attempt, Err(Error::Changed(_))));
+        } else {
+            let attempt = attempt.unwrap();
+            let state = &attempt.previous.as_ref().unwrap().state;
+            let id = fresh_id().unwrap();
+            attempt
+                .save(&repo, state, None, false, action.clone(), id.clone())
+                .unwrap();
+            assert!(PENDING.lock().unwrap()[repo.workdir()].expires >= now + LIFETIME);
+            dismiss_secret_approval(&id);
+        }
+    }
 }

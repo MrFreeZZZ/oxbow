@@ -118,3 +118,29 @@ test("chained failures keep the selected commit mode and only the requested exce
     assert.deepEqual(approved.action, { ...action, skipChecks: true, noVerify: true, secretApproval: "once" });
   }
 });
+
+test("Add to Last and Add to Commit carry a skipped check through a fresh secret prompt", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { transpile, ScriptTarget } = await import("./transpile.ts");
+  const { secretRecovery } = await import("../src/lib/secretRecovery.ts");
+  const fixes = readFileSync(new URL("../src/lib/fixes.ts", import.meta.url), "utf8");
+  const stack = readFileSync(new URL("../src/lib/stack.ts", import.meta.url), "utf8");
+  const helpers = fixes.slice(fixes.indexOf("function fixAction("), fixes.indexOf("function fixRecovery("))
+    + fixes.slice(fixes.indexOf("function forgotRecovery("), fixes.indexOf("function undoSheet("))
+    + stack.slice(stack.indexOf("function addToCommitRecovery("), stack.indexOf("export function addToCommitRequest("));
+  const { forgotRecovery, addToCommitRecovery } = Function("secretRecovery", "checkFailed", "shortId",
+    transpile(helpers, { target: ScriptTarget.ES2022 }) + ";return {forgotRecovery, addToCommitRecovery};")(secretRecovery, checkFailed, (id: string) => id.slice(0, 7));
+  const expect = { head: "id", branch: "main", upstream: null, remotes: "", files: "before" };
+  const retryFixExpect = { ...expect, files: "staged" };
+  const failed: Failure = { kind: "check", output: "", incoming: [], remoteTip: null, hook: null, check: "lint", retryFixExpect };
+  const add = { kind: "addToCommit", commit: "a".repeat(40) };
+  for (const [retry, result] of [
+    [forgotRecovery({ state: { expect }, ctx: {} }, failed, ["demo"], {}, "Title"),
+      { kind: "fix", expect: retryFixExpect, fix: { kind: "addToLast", paths: ["demo"], skipChecks: true, secretApproval: "once" } }],
+    [addToCommitRecovery(failed, add, "Adding", "Added"), { ...add, skipChecks: true, secretApproval: "once" }],
+  ]) {
+    const report = retry.button.recover({ ...failed, kind: "secrets", secretApproval: "once" });
+    assert.equal(report.alt.exception, true);
+    assert.deepEqual((await report.alt.request()).action, result);
+  }
+});

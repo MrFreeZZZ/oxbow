@@ -30,7 +30,7 @@ const TAKEN: [&str; 4] = ["unstaged", "staged", "untracked", "conflicted"];
 /// A check may write blobs as well as an index. Neither belongs in the repository.
 pub(crate) struct CheckIndex {
     dir: tempfile::TempDir,
-    objects: Arc<crate::compare::ScratchObjects>,
+    objects: Option<Arc<crate::compare::ScratchObjects>>,
 }
 
 impl CheckIndex {
@@ -39,9 +39,17 @@ impl CheckIndex {
             dir: crate::cli::private_temp_folder("oxbow-changelist-").map_err(Error::git)?,
             // A frozen list needs its private blobs even after the original index is gone.
             objects: match source {
-                Some(index) => Arc::clone(&index.objects),
-                None => Arc::new(repo.scratch_objects()?),
+                Some(index) => index.objects.clone(),
+                None => Some(Arc::new(repo.scratch_objects()?)),
             },
+        })
+    }
+
+    /// A cached diff against an existing HEAD never writes objects.
+    pub(crate) fn read_only() -> Result<Self> {
+        Ok(Self {
+            dir: crate::cli::private_temp_folder("oxbow-index-").map_err(Error::git)?,
+            objects: None,
         })
     }
 
@@ -50,9 +58,11 @@ impl CheckIndex {
     }
 
     pub(crate) fn command(&self, command: GitCommand) -> GitCommand {
-        self.objects
-            .command(command.single_index())
-            .env_path("GIT_INDEX_FILE", self.path())
+        let command = command.single_index().env_path("GIT_INDEX_FILE", self.path());
+        match &self.objects {
+            Some(objects) => objects.command(command),
+            None => command,
+        }
     }
 }
 

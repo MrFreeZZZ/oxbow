@@ -68,22 +68,29 @@ fn failed_checks_mask_both_streams_before_events_and_failure() {
     let repo = Repo::open(fx.path()).unwrap();
     let token = concat!("gh", "p_0123456789abcdefABCDEF");
     let cut = format!("{}{token}", "x".repeat(16 * 1024 - 11));
-    fx.write("check-output", &format!("{cut}\n{token}\r{token}\nsafe …\n"));
-    repo.set_commit_checks(&[check("cat check-output; cat check-output >&2; exit 3", true)])
-        .unwrap();
+    fx.write("check-output", &format!("{cut}\n{token}\r{token}\r\nsafe …\r\n"));
+    repo.set_commit_checks(&[check(
+        &format!("cat check-output; cat check-output >&2; exit 3 # {token}"),
+        true,
+    )])
+    .unwrap();
     let mut lines = Vec::new();
+    let mut commands = Vec::new();
     let err = repo
         .perform_with(
             &commit(false),
-            &mut |event| {
-                if let ActionEvent::Line(line) = event {
-                    lines.push(line);
-                }
+            &mut |event| match event {
+                ActionEvent::Line(line) => lines.push(line),
+                ActionEvent::Command { display } => commands.push(display),
+                _ => {}
             },
             &Arc::new(AtomicBool::new(false)),
         )
         .unwrap_err();
     let Error::Check(failed) = err else { panic!("{err}") };
+    assert!(commands.iter().any(|c| c.contains("••••••")));
+    assert!(commands.iter().all(|c| !c.contains(token)));
+    assert!(!failed.command.contains(token));
     assert!(!failed.output.contains("ghp_012"));
     assert_eq!(failed.output.matches("safe …").count(), 2);
     assert_eq!(failed.output.matches("••••••").count(), 4);

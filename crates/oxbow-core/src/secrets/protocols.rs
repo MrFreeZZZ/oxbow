@@ -9,10 +9,15 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 static AUTH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\b(?:proxy-)?authorization(?:\\?["'`])?[ \t]*[:=][ \t]*(?:\\?["'`])?[ \t]*(bearer|basic)[ \t]+(?:\\?["'`])?([^\s"'`,;]+)"#)
+    Regex::new(r#"(?i)\b(?:proxy-)?authorization(?:\\?["'`])?[ \t]*[:=][ \t]*(?:\\?["'`])?[ \t]*(bearer|basic)[ \t]+(?:\\?["'`])?([^\s"'`,;})\]]+)"#)
         .expect("authorization header")
 });
-static AUTHORITY: LazyLock<Regex> =
+// Keep a braced substitution together so literal shell defaults are still checked.
+static AUTHORITY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\b[a-zA-Z][a-zA-Z0-9+.-]*://(?:\$\{[^\s/?#"<>@}]*\}|[^\s/?#"<>\]}@])+@"#).expect("URL authority")
+});
+// Diagnostics also hide ambiguous or malformed URLs (e.g. unescaped punctuation).
+static MASK_AUTHORITY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/?#"<>]+@"#).expect("URL authority"));
 static VARIABLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -31,6 +36,16 @@ static JWT: LazyLock<Regex> =
 fn literal(text: &str) -> bool {
     !super::assignments::templates_only(text) && !VARIABLE.is_match(text)
 }
+
+// A web address with a port can precede an email in a list. Require a
+// complete email here: a path, query or port after the host belongs to a URL.
+static SEPARATE_ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)^https?://(?:[a-z0-9.-]+\.[a-z0-9-]+|localhost):[0-9]{1,5}'?[,;]'?",
+        r#"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z0-9-]+(?:$|[\s'",;)\]}<>])"#
+    ))
+    .expect("web address followed by email")
+});
 
 // Decode complete four-character groups. Keep only the presence of the
 // colon separating user and password, even on a very long header.
@@ -67,6 +82,14 @@ fn jwt(token: &str, masking: bool) -> bool {
     if head.len() > (HEADER * 4).div_ceil(3) || body.len() > (PAYLOAD * 4).div_ceil(3) {
         return masking;
     }
+    // A JSON object with a nonempty string "alg" needs at least 11 bytes.
+    // The first byte is a brace, space, tab, LF or CR.
+    if head.len() < 15
+        || body.len() < 3
+        || !matches!(head.as_bytes(), [b'e', b'w'..=b'z', ..] | [b'I' | b'C' | b'D', ..])
+    {
+        return false;
+    }
     let json = |encoded: &str| {
         let bytes = URL_SAFE_NO_PAD.decode(encoded).ok()?;
         serde_json::from_slice::<serde_json::Value>(&bytes).ok()
@@ -74,7 +97,7 @@ fn jwt(token: &str, masking: bool) -> bool {
     // JWT already enforces the alphabet and nonempty segments. Only the
     // last group of the signature can have invalid padding bits.
     let tail = signature.len() / 4 * 4;
-    URL_SAFE_NO_PAD.decode(&signature[tail..]).is_ok()
+    URL_SAFE_NO_PAD.decode_slice(&signature[tail..], &mut [0; 3]).is_ok()
         && json(head)
             .and_then(|obj| obj.get("alg")?.as_str().map(|alg| !alg.trim().is_empty()))
             .unwrap_or(false)
@@ -87,6 +110,14 @@ fn dsn_value(text: &str, semicolons: bool) -> (usize, usize) {
     if let Some(rest) = text.strip_prefix(r#"\""#) {
         return (2, rest.find(r#"\""#).map_or(text.len(), |i| i + 2));
     }
+    let mut next = 0;
+    let mut stopped = |i| {
+        if i < next {
+            return false;
+        }
+        next = i + 16 * 1024;
+        check_stop().is_err()
+    };
     let bytes = text.as_bytes();
     let end = match bytes.first() {
         Some(b'{') => b'}',
@@ -94,7 +125,7 @@ fn dsn_value(text: &str, semicolons: bool) -> (usize, usize) {
         _ => {
             let mut escaped = false;
             for (i, c) in text.char_indices() {
-                if i.is_multiple_of(16384) && check_stop().is_err() {
+                if stopped(i) {
                     return (0, 0);
                 }
                 if escaped {
@@ -114,7 +145,7 @@ fn dsn_value(text: &str, semicolons: bool) -> (usize, usize) {
     };
     let mut i = 1;
     while i < bytes.len() {
-        if i.is_multiple_of(16384) && check_stop().is_err() {
+        if stopped(i) {
             return (0, 0);
         }
         if bytes[i] == end {
@@ -142,10 +173,11 @@ pub(super) fn visit(line: &str, masking: bool, hit: &mut impl FnMut(&'static str
         (!masking || candidates <= super::SPAN_LIMIT) && check_stop().is_ok()
     };
     if line.len() >= 20 && line.contains([':', '=']) {
-        // Treat escaped CRLFs as real header boundaries on both sides. Otherwise
+        // Treat escaped LF and CRLF as real header boundaries. Otherwise
         // the end of one value can consume the start of the next header.
         let mut offset = 0;
-        for header in line.split(r"\r\n") {
+        for part in line.split(r"\n") {
+            let header = part.strip_suffix(r"\r").unwrap_or(part);
             if check_stop().is_err() {
                 return false;
             }
@@ -179,11 +211,12 @@ pub(super) fn visit(line: &str, masking: bool, hit: &mut impl FnMut(&'static str
                     return false;
                 }
             }
-            offset += header.len() + 4;
+            offset += part.len() + 2;
         }
     }
     if line.contains("://") {
-        for m in AUTHORITY.find_iter(line) {
+        let authority = if masking { &MASK_AUTHORITY } else { &AUTHORITY };
+        for m in authority.find_iter(line) {
             if !proceed() {
                 return false;
             }
@@ -195,7 +228,7 @@ pub(super) fn visit(line: &str, masking: bool, hit: &mut impl FnMut(&'static str
             };
             let end = m.end() - 1;
             if !password.is_empty()
-                && (masking || has_host && literal(password))
+                && (masking || has_host && literal(password) && !SEPARATE_ADDRESS.is_match(&line[m.start()..]))
                 && !hit("Password in URL", (end - password.len(), end))
             {
                 return false;
@@ -400,6 +433,72 @@ mod tests {
     }
 
     #[test]
+    fn escaped_header_boundaries_and_separate_addresses() {
+        let auth = format!("Authorization: Bearer {}", "realToken123");
+        let basic = STANDARD.encode("demo:test");
+        for suffix in [r"\nHost: api.example.com", r"\r\nHost: api.example.com", "}", "]", ")"] {
+            assert_eq!(
+                hits(&format!("{{{auth}{suffix}"), false),
+                [("Bearer token", "realToken123")]
+            );
+            assert_eq!(
+                hits(&format!("Authorization: Basic {basic}{suffix}"), false),
+                [("Basic credentials", basic.as_str())]
+            );
+        }
+        let both = format!(r"{auth}\nAuthorization: Basic {basic}");
+        assert_eq!(
+            hits(&both, true),
+            [("Bearer token", "realToken123"), ("Basic credentials", basic.as_str())]
+        );
+        for line in [
+            "https://a.com:8080,user@example.com",
+            "['https://a.com:8080','user@example.com']",
+            "https://u:$PASS@host1,admin@host2",
+        ] {
+            assert!(hits(line, false).is_empty());
+        }
+    }
+
+    #[test]
+    fn url_passwords_can_contain_sub_delimiters() {
+        for password in ["Blue,423", "pa;ss", "ab)cd", "we're", "123,456"] {
+            for (scheme, user, host) in [
+                ("postgres", "demo", "db.invalid/x"),
+                ("postgres", "alice.smith", "db.invalid"),
+                ("https", "alice.smith", "db.invalid/x"),
+                ("https", "alice.smith", "db.invalid:443"),
+            ] {
+                let line = format!("{scheme}://{user}:{password}@{host}");
+                for masking in [false, true] {
+                    assert_eq!(hits(&line, masking), [("Password in URL", password)], "{line}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shell_alternates_in_url_credentials_are_checked_and_masked() {
+        let address = |value: &str| format!("{}://u:{value}@host", "https");
+        let alternate = "${PASS:+real_secret}";
+        let line = address(alternate);
+        for masking in [false, true] {
+            assert_eq!(hits(&line, masking), [("Password in URL", alternate)]);
+        }
+        assert!(hits(&address("${PASS}"), false).is_empty());
+    }
+
+    #[test]
+    fn cancellable_even_when_all_dsn_escapes_have_even_width() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        for pair in [r"\\", "''"] {
+            let line = format!("'{}'", pair.repeat(24 * 1024));
+            assert_eq!(dsn_value(&line, true), (1, line.len() - 1));
+            crate::cli::stoppable(&stop, || assert_eq!(dsn_value(&line, true), (0, 0)));
+        }
+    }
+
+    #[test]
     fn authorization_headers_jwt_and_limits() {
         let jwt = |header: &str, payload: &str| {
             format!(
@@ -411,6 +510,10 @@ mod tests {
         };
         let header = r#"{"alg":"HS256","typ":"JWT"}"#;
         let token = jwt(header, "{}");
+        for prefix in ["", " ", "\t", "\n", "\r"] {
+            let minimal = jwt(&format!(r#"{prefix}{{"alg":"x"}}"#), "{}");
+            assert_eq!(hits(&minimal, false), [("JWT", minimal.as_str())]);
+        }
         assert_eq!(hits(&format!("before: {token}."), false), [("JWT", token.as_str())]);
         for invalid in [
             jwt("{}", "{}"),

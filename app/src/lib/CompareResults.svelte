@@ -81,7 +81,7 @@
     ? excluded ? "No other changes to show. Conflicted files are excluded from Staged Only." : "There are no changes to show."
     : comparison.mode === "split" && !comparison.aheadCount
     ? targetLabel + " is already included in " + baseLabel + "." : "The commits leave no net changes.");
-  const { view, attach } = fileListViewport(HISTORY_FILE_ROW, () => listHeight, () => hasSearch ? 42 : 0);
+  const { view, mount } = fileListViewport(HISTORY_FILE_ROW, () => listHeight, () => hasSearch ? 42 : 0);
 
   // As in Stashes, limit background reads to cards near the viewport. Keep only
   // a count for closed cards. The full file lists belong to the expanded commits.
@@ -389,7 +389,7 @@
 <div class={["body", { listOnly: layout === "list", diffOnly: layout === "diff" }]}
   data-comparison-files={working ? undefined : ""} style:--cap-lane={lane(colorOf(targetLabel))}
   {@attach fromAction(tabStepper, () => ({ step: fileTabs(visible.map(f => f.path), path, stepTo), canStep: !working && visible.length > 0 && scope.isActive(), available: scope.fileSteppers }))}>
-  <div class="list" role="navigation" aria-label="Comparison" {@attach fromAction(attach, () => true)}>
+  <div class="list" role="navigation" aria-label="Comparison" {@attach mount}>
     {#if hasSearch}
       <div class="find">
         <label class="search-control">

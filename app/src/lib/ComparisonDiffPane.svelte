@@ -220,7 +220,7 @@
             {@render controls()}
           </div>
         {/snippet}
-        <div class="list" {@attach fromAction(viewport.attach, () => true)}>
+        <div class="list" {@attach viewport.mount}>
           {#if !files.length}
             <p class="empty" role="status">No changed files.</p>
           {:else if !shown.length}

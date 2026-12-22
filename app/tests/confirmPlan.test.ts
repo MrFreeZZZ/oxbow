@@ -37,7 +37,7 @@ function fixture(confirmEnabled = false) {
     prefs: { get: (key: string) => key === "oxbow.confirm.enabled" && confirmEnabled },
     addLine,
     cutLine,
-    windowOplog: {},
+    windowOplog: { newest: async () => null },
     windowApi: {
       dismissSecretApproval: async (id: string) => { dismissed.push(id); },
       planAction: (action: Extract<Action, { kind: "renameBranch" }>) => {
@@ -229,6 +229,9 @@ test("closing the second confirmation revokes the exact approval without running
   await Promise.resolve();
   const next = sheet.alternative();
   await Promise.resolve();
+  assert.equal(sheet.planning, true);
+  assert.equal(sheet.phase, "ask");
+  assert.equal(sheet.request?.focusCancel, true);
   plans.values().next().value!.resolve({ commands: [], notKept: [] });
   await next;
   assert.equal(sheet.request?.focusCancel, true);
@@ -307,6 +310,7 @@ test("the commit override shows an ellipsis exactly when it asks before executin
       if (ask) plans.values().next().value!.resolve({ commands: [], notKept: [] });
       await next;
       assert.equal(sheet.phase, ask ? "ask" : "running");
+      assert.equal(sheet.recovering, false);
       if (ask) {
         assert.equal(sheet.request?.button, verb + " Anyway");
         assert.deepEqual(performed, []);
@@ -407,4 +411,96 @@ test("a stopped squash leaves both approvals behind when Continue opens", async 
   assert.deepEqual(sheet.recovery?.button?.action, { ...next, secretApproval: "new" });
   sheet.cancel();
   assert.equal(await done, false);
+});
+
+test("unstaging and closing a tab release the prompt and retained output", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const close of [false, true]) {
+    const { sheet, dismissed, execution, performed, plans } = fixture();
+    const action: Action = { kind: "commit", message: "Save", amend: false };
+    const done = sheet.show({
+      ...rename("review"), action, recover: f => secretRecovery(f, action, { body: [] }),
+    }, { kind: "secrets", secretApproval: "release", output: "", incoming: [], remoteTip: null, hook: null,
+      secrets: [{ path: "a", canUnstage: true, line: 1, masked: "***", kind: "Password" }] });
+    plans.values().next().value!.resolve({ commands: [], notKept: [] });
+    if (close) sheet.dispose();
+    else {
+      sheet.recover();
+      assert.deepEqual(performed, [{ kind: "unstage", paths: ["a"] }]);
+      sheet.onEvent({ kind: "command", display: "git restore --staged a" });
+      execution.resolve("");
+    }
+    assert.equal(await done, !close);
+    assert.deepEqual(dismissed, ["release"]);
+    assert.deepEqual(sheet.lines, []);
+    assert.deepEqual(sheet.commands, []);
+  }
+});
+
+test("recovery runs once and a stale result cannot dismiss the next dialog", async () => {
+  for (const mode of ["act", "alternative"] as const) {
+    const { sheet } = fixture();
+    let count = 0;
+    const gate = Promise.withResolvers<void>();
+    const run = async () => { count++; await gate.promise; return "Old"; };
+    const done = sheet.show({ ...rename("first"), recover: () => ({
+      title: "Retry", body: [], tone: "warn", icon: "key",
+      act: { label: "Reload", run }, alt: { label: "Again", request: async () => { await run(); return rename("old"); } },
+    }) }, { kind: "other", output: "", incoming: [], remoteTip: null, hook: null });
+    const first = sheet[mode]();
+    await sheet[mode]();
+    assert.equal(count, 1);
+    assert.equal(sheet.recovering, true);
+    sheet.cancel();
+    assert.equal(await done, false);
+    const next = sheet.show({ ...rename("next"), title: "New" }, { kind: "other", output: "", incoming: [], remoteTip: null, hook: null });
+    gate.resolve();
+    await first;
+    assert.equal(sheet.request?.title, "New");
+    assert.equal(sheet.toast, null);
+    sheet.cancel();
+    assert.equal(await next, false);
+  }
+});
+
+test("Check Again keeps a multiline continuation and handles cancellation and errors", async () => {
+  for (const kind of ["cancelled", "other"] as const) {
+    const { sheet, checked, recheck, performed } = fixture();
+    const action: Action = { kind: "continue", message: "Title\n\n#123 edited" };
+    const failure: Failure = { kind: "secretScan", output: "Incomplete", incoming: [], remoteTip: null, hook: null };
+    const done = sheet.show({ ...rename("continue"), action }, failure);
+    const retry = sheet.recover();
+    assert.deepEqual(checked, [action]);
+    recheck.reject({ ...failure, kind });
+    await retry;
+    if (kind === "other") {
+      assert.equal(sheet.failure?.kind, "other");
+      sheet.cancel();
+    }
+    assert.equal(await done, false);
+    assert.deepEqual(performed, []);
+  }
+});
+
+test("a request arriving after disposal resolves without opening a sheet", { timeout: 1000 }, async () => {
+  const { sheet, plans, performed } = fixture();
+  sheet.dispose();
+  assert.equal(await sheet.run(rename("late")), false);
+  assert.equal(sheet.request, null);
+  assert.equal(plans.size, 0);
+  assert.deepEqual(performed, []);
+});
+
+test("cancelling a multi-step action keeps its total in the toast and releases the steps", async () => {
+  const { sheet, execution } = fixture();
+  const action: Action = { kind: "commit", message: "Save work", amend: false };
+  const done = sheet.run({ title: "Commit?", body: [], button: "Commit", icon: "commit", action });
+  await Promise.resolve();
+  sheet.onEvent({ kind: "parts", names: ["one", "two", "three"] });
+  for (const name of ["one", "two"]) sheet.onEvent({ kind: "part", name, state: "done", error: null, inner: null });
+  execution.reject({ kind: "cancelled", output: "", incoming: [], remoteTip: null, hook: null });
+  assert.equal(await done, false);
+  assert.deepEqual(sheet.parts, []);
+  assert.equal(sheet.toast?.text, "Stopped after 2 of 3. Nothing else was run.");
+  sheet.dispose();
 });

@@ -12,7 +12,7 @@ mod versions;
 type Hit = (String, (usize, usize));
 
 fn hits(line: &str) -> BTreeSet<Hit> {
-    scan(line, &[], true).into_iter().collect()
+    scan(line, &super::OwnRules::default()).into_iter().collect()
 }
 
 // No source text, paths or values in the report. The file number is its position
@@ -23,11 +23,20 @@ fn all_hits(line: &str, path: &str) -> BTreeSet<Hit> {
         hits.insert((id.to_owned(), span));
         hits.len() < super::SPAN_LIMIT
     };
-    if formats::visit(line, Some(path), false, &mut |rule, (start, end)| {
-        record(&versions::id(rule.id, &line[start..end]), (start, end))
-    }) && protocols::visit(line, false, &mut |kind, span| record(kind, span))
+    if formats::visit(
+        line,
+        assignments::syntax(Some(path)),
+        false,
+        &mut |rule, (start, end)| record(&versions::id(rule.id, &line[start..end]), (start, end)),
+    ) && protocols::visit(line, false, &mut |kind, span| record(kind, span))
     {
-        assignments::visit(line, Some(path), &[], false, &mut record);
+        assignments::visit(
+            line,
+            assignments::syntax(Some(path)),
+            &super::OwnRules::default(),
+            super::ScanMode::All,
+            &mut record,
+        );
     }
     hits
 }
@@ -41,7 +50,8 @@ fn audit(root: &Path) {
         let input = fs::read_to_string(root.join(path)).unwrap();
         for (i, line) in input.lines().enumerate() {
             lines += 1;
-            matched += usize::from(first_hit(line, Some(path), &[]).is_some());
+            matched +=
+                usize::from(first_hit(line, assignments::syntax(Some(path)), &super::OwnRules::default()).is_some());
             for (rule, (start, end)) in all_hits(line, path) {
                 println!("source={file}:{} rule={rule:?} range={start}..{end}", i + 1);
                 total += 1;
@@ -225,7 +235,7 @@ fn rule_corpus() {
     use super::formats::secret_samples::{additional, samples};
     for (kind, field, value) in samples().into_iter().chain(additional()) {
         let line = format!("{field}{value}");
-        let result = first_hit(&line, None, &[]);
+        let result = check_with(&line, &[]);
         let expected = (kind.to_owned(), (field.len(), line.len()));
         assert_eq!(result, Some(expected.clone()));
         // Both the provider and a generic assignment describe the same range.

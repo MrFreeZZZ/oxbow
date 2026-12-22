@@ -32,7 +32,10 @@ export function fileListViewport(rowHeight = HISTORY_FILE_ROW, layout?: () => un
 
   function attach(target: HTMLDivElement, enabled = true) {
     const observer = new ResizeObserver(measureHeight);
+    let activeState = false;
     function update(active: boolean) {
+      if (active === activeState) return;
+      activeState = active;
       if (active) {
         node = target;
         observer.observe(target);
@@ -48,5 +51,9 @@ export function fileListViewport(rowHeight = HISTORY_FILE_ROW, layout?: () => un
     return { update, destroy: () => update(false) };
   }
 
-  return { view, attach };
+  function mount(target: HTMLDivElement) {
+    return attach(target).destroy;
+  }
+
+  return { view, attach, mount };
 }

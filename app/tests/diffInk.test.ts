@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { themedSyntaxStyle } from "../src/lib/browseCodeSyntax.ts";
 import { markWhitespace } from "../src/lib/textFilters.ts";
-import { syntaxClass } from "../src/lib/syntaxPaint.ts";
+import { syntaxClass, tokenClass } from "../src/lib/syntaxPaint.ts";
 import { resolveCodeTheme, themeVariables } from "../src/lib/themes.ts";
 
 const source = (name: string) => readFileSync(new URL("../src/" + name, import.meta.url), "utf8");
@@ -81,4 +81,13 @@ test("invisible marks have a budget for the entire line, including syntax and se
   assert.match(view, /codePieces\(run.parts, counted, mark\)/);
   assert.match(view, /codePieces\(parts, counted, mark\)/);
   assert.match(view, /inkText\(shownText, mark\)/);
+});
+
+test("highlighted search tokens preserve syntax and count only one side", () => {
+  const keyword = syntaxClass({ role: "kw" });
+  assert.equal(tokenClass(keyword, false), keyword);
+  assert.equal(tokenClass(keyword, true), "syntax-token syn-kw found");
+  assert.equal(tokenClass(keyword, true, false), "syntax-token syn-kw twin");
+  assert.equal(tokenClass(undefined, true), "found");
+  assert.equal(tokenClass(undefined, true, false), "twin");
 });

@@ -1040,12 +1040,7 @@ impl Repo {
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
         // `--no-index` exits with 1 when the files differ, which they always do here.
         if !out.success && !out.cut && !untracked {
-            let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
-            return Err(Error::Command {
-                command: command.display(),
-                code: out.code,
-                output: if stderr.trim().is_empty() { stdout } else { stderr },
-            });
+            return Err(command.failure(out.code, &out.stdout, &out.stderr));
         }
         Ok((text(&out.stdout), out.cut))
     }

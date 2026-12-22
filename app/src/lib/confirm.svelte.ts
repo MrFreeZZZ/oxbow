@@ -326,6 +326,8 @@ export interface RunPart {
 export class ConfirmState {
   request = $state<Request | null>(null);
   planning = $state(false);
+  recovering = $state(false);
+  #disposed = false;
   commands = $state<GitCommand[]>([]);
   /** What Undo can't bring back once the action ran, from the plan. */
   notKept = $state<NotKept[]>([]);
@@ -401,7 +403,7 @@ export class ConfirmState {
 
   /** Ask, then run. Resolves to true once the action ran, false if it was cancelled or failed. */
   async run(request: Request, onActionStart?: () => void): Promise<boolean> {
-    if (this.request || this.#resolve) return false;
+    if (this.#disposed || this.request || this.#resolve) return false;
     this.#onActionStart = onActionStart ?? null;
     const done = new Promise<boolean>((resolve) => (this.#resolve = resolve));
     await this.#askOrRun(request);
@@ -412,7 +414,11 @@ export class ConfirmState {
    *  shows up while it runs. */
   async #askOrRun(request: Request) {
     this.#recover = null;
-    if (shouldAsk(request) || (await this.#losesWork(request))) await this.#ask(request);
+    const mine = this.#planned;
+    const ask = shouldAsk(request) || (await this.#losesWork(request));
+    if (mine !== this.#planned || this.#disposed) return;
+    this.recovering = false;
+    if (ask) await this.#ask(request);
     else if (request.local) {
       this.quiet = true;
       this.request = request;
@@ -477,7 +483,7 @@ export class ConfirmState {
 
   /** Run the recovery's button, e.g. Pull and Push after a rejected push. */
   recover() {
-    if (this.phase !== "failed") return;
+    if (this.phase !== "failed" || this.recovering) return;
     const button = this.recovery?.button;
     if (!button || button.blocked) return;
     // A way out that runs another kind of action (Copy and Push after a force push) says how
@@ -489,7 +495,7 @@ export class ConfirmState {
 
   async #checkAgain(action: Action, status: string) {
     this.#resetPlanning();
-    this.#pendingApproval = null;
+    this.#setApproval(null);
     this.#running = { action, status, withoutUndo: false };
     this.status = status;
     this.#beforeWaiting = null;
@@ -513,13 +519,17 @@ export class ConfirmState {
   /** The recovery's other kind of button, e.g. Copy Public Key. */
   async act() {
     const act = this.recovery?.act;
-    if (!act) return;
+    if (!act || this.recovering) return;
+    this.recovering = true;
     try {
       const said = await act.run();
+      if (act !== this.recovery?.act) return;
       this.#finish(false);
       if (said) this.#showToast(said, null, "done");
     } catch (err) {
-      this.#showToast(String(err), null, "error");
+      if (act === this.recovery?.act) this.#showToast(String(err), null, "error");
+    } finally {
+      if (act === this.recovery?.act) this.recovering = false;
     }
   }
 
@@ -536,7 +546,8 @@ export class ConfirmState {
   /** Open the recovery's other choice, e.g. Force Push…, as a new confirmation. */
   async alternative() {
     const alt = this.recovery?.alt;
-    if (!alt) return;
+    if (!alt || this.recovering) return;
+    this.recovering = true;
     try {
       const request = await alt.request();
       if (alt !== this.recovery?.alt) return;
@@ -546,7 +557,9 @@ export class ConfirmState {
       }
       await this.#askOrRun(request);
     } catch (err) {
-      this.#showToast(String(err), null, "error");
+      if (alt === this.recovery?.alt) this.#showToast(String(err), null, "error");
+    } finally {
+      if (alt === this.recovery?.alt) this.recovering = false;
     }
   }
 
@@ -568,6 +581,13 @@ export class ConfirmState {
 
   async #ask(request: Request, mine = this.#resetPlanning(true)) {
     this.#recover = null;
+    this.recovering = false;
+    if (this.phase !== "ask") {
+      this.phase = "ask";
+      this.commands = [];
+      this.steps = [];
+      this.notKept = [];
+    }
     this.quiet = false;
     this.request = request;
     this.lines = [];
@@ -648,8 +668,9 @@ export class ConfirmState {
       if (own && request.said) done = request.said(output);
       const title = done ?? (own ? (request.past ?? request.title.replace(/\?$/, "")) : status);
       const notLogged = this.#notLogged;
+      const commands = this.#ranCommands;
       this.#finish(true);
-      this.onRan?.({ title: firstSentence(title), icon: request?.icon ?? "box", action: completed, commands: this.#ranCommands });
+      this.onRan?.({ title: firstSentence(title), icon: request?.icon ?? "box", action: completed, commands });
       after?.(output);
       // Two facts, said apart: the action is done; Undo can't take it back. Not a failure, so
       // nothing offers to run it again.
@@ -673,9 +694,10 @@ export class ConfirmState {
         return;
       }
       if (failure.kind === "cancelled") {
+        const total = this.parts.length;
         const done = this.parts.filter((p) => p.state === "done").length;
         this.#finish(false);
-        this.#showToast(done ? `Stopped after ${done} of ${this.parts.length}. Nothing else was run.` : "Stopped. Nothing else was run.");
+        this.#showToast(done ? `Stopped after ${done} of ${total}. Nothing else was run.` : "Stopped. Nothing else was run.");
         return;
       }
       this.#fail(failure);
@@ -694,7 +716,7 @@ export class ConfirmState {
       this.#showToast(said, request.undo ?? null, "done");
     } catch (err) {
       // A step Oxbow did itself says what went wrong in words, under what ran before it.
-      if (this.lines.length) this.lines.push({ kind: "err", text: String(err) });
+      if (this.lines.length) this.lines = [...this.lines, { kind: "err", text: String(err) }];
       this.#fail({ kind: "other", output: String(err), incoming: [], remoteTip: null, hook: null });
     }
   }
@@ -702,7 +724,8 @@ export class ConfirmState {
   async #fail(failure: Failure) {
     const mine = this.#resetPlanning();
     this.failure = failure;
-    if (failure.secretApproval) this.#pendingApproval = failure.secretApproval;
+    this.#setApproval(failure.secretApproval ?? null);
+    if (this.#disposed) return this.#finish(false);
     // Why Undo isn't ready, in one line, is in the sheet's words already: not again under them.
     const retryScan = failure.kind === "secretExpired" || failure.kind === "secretScan";
     const said = retryScan || failure.kind === "commitIdentity"
@@ -713,7 +736,7 @@ export class ConfirmState {
       this.lines = lines;
     }
     // It ran part way and stopped: what it changed isn't in the Operation Log either.
-    if (this.#notLogged !== null) this.lines.push({ kind: "hint", text: `Oxbow couldn’t write this step to the Operation Log, so Undo can’t take back what it changed: ${errorLine(this.#notLogged)}` });
+    if (this.#notLogged !== null) this.lines = [...this.lines, { kind: "hint", text: `Oxbow couldn’t write this step to the Operation Log, so Undo can’t take back what it changed: ${errorLine(this.#notLogged)}` }];
     const running = this.#running;
     const original = running?.action ?? this.request?.action;
     if (retryScan && original) {
@@ -784,7 +807,7 @@ export class ConfirmState {
     if (event.kind === "waiting") {
       this.#beforeWaiting ??= this.status;
       this.status = waitingWords(event);
-      this.lines.push({ kind: "hint", text: "Two changes to one repository at once could get in each other’s way, so this starts once that one is done. Stop gives up waiting." });
+      this.lines = [...this.lines, { kind: "hint", text: "Two changes to one repository at once could get in each other’s way, so this starts once that one is done. Stop gives up waiting." }];
       return;
     }
     if (this.#beforeWaiting !== null) {
@@ -792,7 +815,7 @@ export class ConfirmState {
       this.#beforeWaiting = null;
     }
     if (event.kind === "command") {
-      this.lines.push({ kind: "cmd", text: event.display });
+      this.lines = [...this.lines, { kind: "cmd", text: event.display }];
       this.#ranCommands.push(event.display);
       this.progress = null;
       return;
@@ -811,7 +834,9 @@ export class ConfirmState {
     }
     const percent = /(\d{1,3})%/.exec(event.text);
     if (percent) this.progress = Math.min(100, Number(percent[1]));
-    addLine(this.lines, { kind: lineKind(event.text, event.stderr), text: event.text, progress: event.progress }, cutLine);
+    const lines = [...this.lines];
+    addLine(lines, { kind: lineKind(event.text, event.stderr), text: event.text, progress: event.progress }, cutLine);
+    this.lines = lines;
   }
 
   /** Undo of the step the Operation Log just recorded for `action`, when there is one. */
@@ -864,6 +889,7 @@ export class ConfirmState {
   }
 
   #showToast(text: string, undo: (() => Request) | null = null, tone: Tone = "info", action?: { label: string; run: () => void }) {
+    if (this.#disposed) return;
     clearTimeout(this.#toastTimer);
     this.toast = { text, tone, id: ++this.#toastCount, action };
     this.toastUndo = undo;
@@ -885,16 +911,33 @@ export class ConfirmState {
     return ++this.#planned;
   }
 
+  #setApproval(next: string | null) {
+    const old = this.#pendingApproval;
+    this.#pendingApproval = next;
+    if (old && old !== next) void this.api.dismissSecretApproval(old).catch(() => {});
+  }
+
+  dispose() {
+    this.#disposed = true;
+    clearTimeout(this.#toastTimer);
+    this.#finish(false);
+  }
+
   #finish(done: boolean) {
     this.#resetPlanning();
     this.#recover = null;
     this.#onActionStart = null;
     this.#running = null;
-    const pending = this.#pendingApproval;
-    this.#pendingApproval = null;
-    if (pending && !done) void this.api.dismissSecretApproval(pending).catch(() => {
-      // The session may have closed. The core also expires unused handles.
-    });
+    this.#setApproval(null);
+    this.recovering = false;
+    this.commands = [];
+    this.recoveryCommands = [];
+    this.lines = [];
+    this.notKept = [];
+    this.steps = [];
+    this.parts = [];
+    this.progress = null;
+    this.#ranCommands = [];
     this.quiet = false;
     this.request = null;
     this.recovery = null;

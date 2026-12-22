@@ -384,7 +384,7 @@ pub(crate) fn mail_id(mail: &[u8]) -> Option<String> {
         .ok()?
         .split(' ')
         .next()?;
-    (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| sha.to_owned())
+    (matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| sha.to_owned())
 }
 
 /// A shortened SHA or the display name of a ref.

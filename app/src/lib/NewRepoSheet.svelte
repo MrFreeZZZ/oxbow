@@ -194,7 +194,7 @@
         await scope.confirm.show({
           title, icon: "key", body, button: "Open Changes",
           recover: () => ({
-            title, body, icon: "key", tone: "warn", secrets: created.secrets,
+            title, body, icon: "key", tone: "warn", secrets: created.secrets.length ? created.secrets : undefined,
             close: "Close", note: "Review the files in Changes.",
             act: { label: "Open Changes", run: async () => onDone(created.path) },
           }),

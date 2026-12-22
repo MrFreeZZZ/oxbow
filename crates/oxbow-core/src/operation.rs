@@ -32,6 +32,46 @@ struct SquashSource {
     user_message: bool,
 }
 
+/// Git lists the squashed tip first. Keep its full ID separate from the shortened
+/// message shown in the editor: different commits can have the same title.
+fn git_squash_tip(message: &str) -> Option<&str> {
+    let mut lines = message.lines();
+    if lines.next()? != "Squashed commit of the following:" {
+        return None;
+    }
+    let tip = lines.find(|line| !line.is_empty())?.strip_prefix("commit ")?;
+    crate::cli::is_oid(tip).then_some(tip)
+}
+
+/// A command outside Oxbow can finish one squash and start another without an
+/// intervening refresh. Never infer that from the branch moving or disappearing.
+fn external_squash(dir: &Path, tip: Option<&str>, note: Option<&str>, start: Option<&str>) -> bool {
+    let Some(tip) = tip else { return false };
+    let Some(saved) = note
+        .or(start)
+        .and_then(|s| s.lines().nth(1))
+        .filter(|id| crate::cli::is_oid(id))
+    else {
+        return false;
+    };
+    // An editor can atomically replace SQUASH_MSG. Its creation time alone
+    // cannot distinguish another squash of the same tip from an edited message.
+    if saved == tip {
+        return false;
+    }
+    // START precedes Git's message, SOURCE follows it. A different Git tip also
+    // distinguishes operations when timestamps tie or only START was written.
+    let stamp = if note.is_some() { SQUASH_SOURCE } else { SQUASH_START };
+    let Ok(saved_at) = dir.join(stamp).metadata().and_then(|meta| meta.modified()) else {
+        return false;
+    };
+    let Ok(message) = dir.join("SQUASH_MSG").metadata() else {
+        return false;
+    };
+    let written = message.modified().ok();
+    written == Some(saved_at) || message.created().ok().or(written).is_some_and(|at| at >= saved_at)
+}
+
 fn forget_squash(dir: &Path) {
     for name in [SQUASH_SOURCE, SQUASH_START] {
         let _ = std::fs::remove_file(dir.join(name));
@@ -350,10 +390,10 @@ impl Repo {
 
     /// The merge, rebase, cherry-pick or revert in progress, if any.
     pub fn operation(&self) -> Result<Option<Operation>> {
-        self.operation_with(&self.head()?, &self.refs().unwrap_or_default())
+        self.operation_with(&self.head()?, None)
     }
 
-    pub(crate) fn operation_with(&self, head: &HeadInfo, refs: &[RefInfo]) -> Result<Option<Operation>> {
+    pub(crate) fn operation_with(&self, head: &HeadInfo, refs: Option<&[RefInfo]>) -> Result<Option<Operation>> {
         let dir = self.git_dir();
         let read = |name: &str| {
             std::fs::read_to_string(dir.join(name))
@@ -364,6 +404,14 @@ impl Repo {
         let exists = |name: &str| dir.join(name).exists();
         // A branch or tag at the commit says more than its sha.
         let name_of = |sha: &str| {
+            let loaded;
+            let refs = match refs {
+                Some(refs) => refs,
+                None => {
+                    loaded = self.refs().unwrap_or_default();
+                    &loaded
+                }
+            };
             [RefKind::Local, RefKind::Remote, RefKind::Tag]
                 .iter()
                 .find_map(|kind| refs.iter().find(|r| r.kind == *kind && r.target == sha))
@@ -495,8 +543,9 @@ impl Repo {
                 message: read("MERGE_MSG").map(|m| strip_comments(&m)),
             }
         } else if exists("SQUASH_MSG") {
-            let note = self.squash_source();
-            let message = read("SQUASH_MSG").map(|text| {
+            let text = read("SQUASH_MSG");
+            let note = text.as_deref().and_then(|text| self.squash_source(text));
+            let message = text.map(|text| {
                 if note.as_ref().is_some_and(|note| note.user_message) {
                     text
                 } else {
@@ -527,7 +576,6 @@ impl Repo {
                 .success();
             if conflicted == 0 && !staged {
                 self.forget_apply();
-                forget_squash(&dir);
                 return Ok(None);
             }
             let stash = self.stashes()?.into_iter().find(|s| s.id == pending.id);
@@ -549,14 +597,9 @@ impl Repo {
                 message: stash.map(|s| s.title),
             }
         } else {
-            forget_squash(&dir);
             return Ok(None);
         };
         op.conflicted = self.conflicted_paths()?.len();
-        if op.kind != OperationKind::Squash {
-            // The note outlives the squash it belongs to only if something went very wrong.
-            forget_squash(&dir);
-        }
         Ok(Some(op))
     }
 
@@ -906,7 +949,11 @@ impl Repo {
             // A revert brings in the commit's parent, with the commit itself as the base.
             .or_else(|| read("REVERT_HEAD").map(|sha| format!("{sha}^")))
             // Legacy squashes passed the short name to Git, which could select a tag.
-            .or_else(|| self.squash_source().map(|note| note.revision.unwrap_or(note.label)))
+            .or_else(|| {
+                let text = std::fs::read_to_string(dir.join("SQUASH_MSG")).ok()?;
+                self.squash_source(&text)
+                    .map(|note| note.revision.unwrap_or(note.label))
+            })
             .or_else(|| self.pending_apply().map(|apply| apply.id))
     }
 
@@ -1150,8 +1197,12 @@ impl Repo {
         std::fs::write(&file, text).map_err(|err| Error::Git(format!("could not write {path}: {err}")))
     }
 
-    fn squash_source(&self) -> Option<SquashSource> {
-        let note = std::fs::read_to_string(self.git_dir().join(SQUASH_SOURCE)).ok()?;
+    fn squash_source(&self, message: &str) -> Option<SquashSource> {
+        let dir = self.git_dir();
+        let note = std::fs::read_to_string(dir.join(SQUASH_SOURCE)).ok()?;
+        if external_squash(&dir, git_squash_tip(message), Some(&note), None) {
+            return None;
+        }
         let mut lines = note.trim().lines();
         let label = lines.next()?.to_owned();
         // A one-line note from an older version only recorded the branch's name.
@@ -1172,6 +1223,7 @@ impl Repo {
         if dir.join("SQUASH_MSG").exists() {
             return Err(crate::secrets::changed());
         }
+        forget_squash(&dir);
         write_squash_file(&dir, SQUASH_START, &format!("{reference}\n{revision}\n"))
     }
 
@@ -1202,9 +1254,9 @@ impl Repo {
         write_squash_file(&dir, SQUASH_SOURCE, &format!("{label}\n{revision}\n{origin}\n"))
     }
 
-    /// Only external squashes have no Oxbow files. A partial write must stop Continue,
-    /// but leave the operation visible for recovery and Abort.
-    pub(crate) fn checked_squash_source(&self) -> Result<Option<String>> {
+    /// Return the checked Oxbow source and the external Git tip, respectively.
+    /// A partial write must stop Continue but leave Abort available.
+    pub(crate) fn checked_squash_source(&self) -> Result<(Option<String>, Option<String>)> {
         let dir = self.git_dir();
         let read = |name| match std::fs::read_to_string(dir.join(name)) {
             Ok(text) => Ok(Some(text)),
@@ -1213,8 +1265,10 @@ impl Repo {
         };
         let start = read(SQUASH_START)?;
         let note = read(SQUASH_SOURCE)?;
-        if start.is_none() && note.is_none() {
-            return Ok(None);
+        let message = read("SQUASH_MSG")?;
+        let tip = message.as_deref().and_then(git_squash_tip);
+        if (start.is_none() && note.is_none()) || external_squash(&dir, tip, note.as_deref(), start.as_deref()) {
+            return Ok((None, tip.map(str::to_owned)));
         }
         let incomplete = || {
             Error::Git(
@@ -1238,7 +1292,7 @@ impl Repo {
         if reference.is_empty() || !crate::cli::is_oid(revision) {
             return Err(incomplete());
         }
-        if read("SQUASH_MSG")?.is_none_or(|m| m.trim().is_empty()) {
+        if message.is_none_or(|m| m.trim().is_empty()) {
             return Err(Error::Git("The saved squash message is missing or empty.".into()));
         }
         if self.rev(&reference).as_deref() != Some(revision) {
@@ -1246,7 +1300,7 @@ impl Repo {
                 "The squash source changed. Review the staged changes and commit manually or abort.".into(),
             ));
         }
-        Ok(Some(revision.to_owned()))
+        Ok((Some(revision.to_owned()), None))
     }
 
     pub(crate) fn plan_merge(
@@ -1315,7 +1369,7 @@ impl Repo {
     pub(crate) fn plan_continue(&self, message: Option<&str>) -> Result<Vec<GitCommand>> {
         let op = self.current_operation()?;
         // git's own message would keep its `# Conflicts:` lines with `--no-edit`.
-        let message = message.or(op.message.as_deref());
+        let message = message.filter(|m| !m.trim().is_empty()).or(op.message.as_deref());
         let mut commands = vec![match op.kind {
             OperationKind::Merge => {
                 merge_commit(message, false).comment("records the merge, with both branches as its parents")
@@ -1644,17 +1698,7 @@ fn short(sha: &str) -> String {
 
 /// `command` ended with `code`, which says neither yes nor no: what git said, as an error.
 fn failed(command: &GitCommand, code: Option<i32>, out: &std::process::Output) -> Error {
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let output = if stderr.trim().is_empty() {
-        String::from_utf8_lossy(&out.stdout)
-    } else {
-        stderr
-    };
-    Error::Command {
-        command: command.display(),
-        code,
-        output: output.into_owned(),
-    }
+    command.failure(code, &out.stdout, &out.stderr)
 }
 
 /// A commit message without git's `#` comment lines.

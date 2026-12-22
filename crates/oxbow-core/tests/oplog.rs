@@ -2202,10 +2202,18 @@ fn stop_pressed_before_an_action_starts_runs_nothing() {
 #[cfg(unix)]
 #[test]
 fn an_action_stopped_while_it_runs_is_still_written_down_for_undo() {
+    stopped_commit(false);
+    stopped_commit(true);
+}
+
+#[cfg(unix)]
+fn stopped_commit(empty: bool) {
     let mut fx = Fixture::new();
     fx.commit("a.txt", "a\n", "Root");
-    fx.write("a.txt", "edited\n");
-    fx.git(&["add", "a.txt"]);
+    if !empty {
+        fx.write("a.txt", "edited\n");
+        fx.git(&["add", "a.txt"]);
+    }
     // The hook changes a file and then hangs: Stop ends it after it changed the file.
     let hook = fx.path().join(".git/hooks/pre-commit");
     std::fs::write(&hook, "#!/bin/sh\necho made > hook-made.txt\nsleep 20\n").unwrap();
@@ -2223,7 +2231,7 @@ fn an_action_stopped_while_it_runs_is_still_written_down_for_undo() {
             &Action::Commit {
                 message: "Second".into(),
                 amend: false,
-                empty: false,
+                empty,
                 secret_approval: None,
                 skip_checks: true,
                 no_verify: false,

@@ -891,8 +891,12 @@ impl Output {
     /// Add all the lines of `text`, printed at once. Of a long one (a diff of thousands of lines)
     /// only the lines that can be kept are looked at one by one; the ones between are counted.
     pub(crate) fn push_all(&mut self, text: &str, stderr: bool) {
+        if self.unkept {
+            self.skipped += lines_in(text);
+            return;
+        }
         let mut rest = text;
-        while !rest.is_empty() && !self.unkept && self.head.len() < self.max {
+        while !rest.is_empty() && self.head.len() < self.max {
             let end = rest.find(['\n', '\0']).map_or(rest.len(), |at| at + 1);
             for line in pieces(&rest[..end]) {
                 self.push(line, stderr);
@@ -946,15 +950,14 @@ impl Output {
 /// Whether the lines of `text` end between the first and the last line of a private key, given
 /// that they start there if `in_key`; as [`Output::push`] would find, looking only at the lines
 /// with a `-----` in them.
-fn ends_in_key(text: &str, mut in_key: bool) -> bool {
-    for line in text.split(['\n', '\0']).filter(|s| s.contains("-----")) {
-        let line = plain(line);
-        in_key = key_state(&line, in_key);
+pub(crate) fn ends_in_key(text: &str, mut in_key: bool) -> bool {
+    for line in text.split(['\n', '\0']) {
+        in_key = key_state(line, in_key);
     }
     in_key
 }
 
-pub(crate) fn key_state(line: &str, mut open: bool) -> bool {
+pub(crate) fn key_state(line: &str, open: bool) -> bool {
     let stripped;
     let line = if line.len() <= crate::secrets::LINE_LIMIT && line.contains('\x1b') {
         stripped = plain(line);
@@ -962,14 +965,20 @@ pub(crate) fn key_state(line: &str, mut open: bool) -> bool {
     } else {
         line
     };
-    for cap in KEY_MARKER.captures_iter(line) {
-        open = &cap[1] == "BEGIN";
-    }
-    open
+    key_marker(line).unwrap_or(open)
 }
 
-static KEY_MARKER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"-----(BEGIN|END) (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----").expect("key delimiters"));
+// State after the last delimiter, or None if the line contains none.
+fn key_marker(line: &str) -> Option<bool> {
+    if !line.contains("-----") {
+        return None;
+    }
+    KEY_MARKER.captures_iter(line).last().map(|cap| &cap[1] == "BEGIN")
+}
+
+static KEY_MARKER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"-----(BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----").expect("key delimiters")
+});
 
 /// How many lines [`pieces`] finds in `text`, quicker: split at one character, a search for it
 /// goes through the text at once.
@@ -1000,7 +1009,11 @@ static ESCAPE: LazyLock<Regex> =
 
 /// `text` without the terminal's escape codes, e.g. the `ESC[K` git prints to clear a line.
 fn plain(text: &str) -> std::borrow::Cow<'_, str> {
-    ESCAPE.replace_all(text, "")
+    if text.contains('\x1b') {
+        ESCAPE.replace_all(text, "")
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
 }
 
 /// Redact before storing, streaming or shortening a diagnostic.
@@ -1012,8 +1025,9 @@ pub(crate) fn diagnostic_line(text: &str, stderr: bool, in_key: &mut bool) -> Li
     } else {
         plain(text)
     };
-    *in_key = key_state(&clean, was_open);
-    let mut kept = if oversized || was_open || *in_key || KEY_MARKER.is_match(&clean) {
+    let marker = key_marker(&clean);
+    *in_key = marker.unwrap_or(was_open);
+    let mut kept = if oversized || was_open || marker.is_some() {
         MASK.to_owned()
     } else {
         masked(&clean)
@@ -1086,34 +1100,65 @@ pub fn mask(text: &str) -> String {
         return MASK.to_owned();
     }
     let clean = plain(text);
-    if KEY_MARKER.is_match(&clean) {
+    if key_marker(&clean).is_some() {
         return MASK.to_owned();
     }
     masked(&clean)
+}
+
+/// Keep diagnostic line breaks and carry private-key state between lines.
+pub(crate) fn diagnostic_output(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_key = false;
+    for part in text.split_inclusive(['\n', '\r', '\0']) {
+        let line = part.strip_suffix(['\n', '\r', '\0']).unwrap_or(part);
+        if !line.is_empty() {
+            out.push_str(&diagnostic_line(line, false, &mut in_key).text);
+        }
+        out.push_str(&part[line.len()..]);
+    }
+    out
 }
 
 fn masked(text: &str) -> String {
     let Some(mut spans) = crate::secrets::secret_spans(text) else {
         return MASK.to_owned();
     };
-    let urls = URL_USER.captures_iter(text).filter_map(|caps| {
-        let user = caps.get(2)?;
-        (caps[1].to_ascii_lowercase().starts_with("http") || user.as_str().contains(':'))
-            .then_some((user.start(), user.end()))
-    });
-    let tokens = TOKEN.find_iter(text).map(|m| (m.start(), m.end()));
-    let values = SECRET_VALUE
-        .captures_iter(text)
-        .map(|c| (c.get(1).unwrap().end(), c.get(0).unwrap().end()));
-    for span in urls.chain(tokens).chain(values) {
+    let mut add = |span| {
         if spans.len() >= crate::secrets::SPAN_LIMIT {
-            return MASK.to_owned();
+            return false;
         }
         spans.push(span);
+        true
+    };
+    if text.contains("://") && text.contains('@') {
+        for caps in URL_USER.captures_iter(text) {
+            let user = caps.get(2).unwrap();
+            if (caps[1].to_ascii_lowercase().starts_with("http") || user.as_str().contains(':'))
+                && !add((user.start(), user.end()))
+            {
+                return MASK.to_owned();
+            }
+        }
+    }
+    if (text.contains("gh") || text.contains("github_pat_") || text.contains("glpat-") || text.contains("xox"))
+        && !TOKEN.find_iter(text).all(|m| add((m.start(), m.end())))
+    {
+        return MASK.to_owned();
+    }
+    if text.contains([':', '='])
+        && !SECRET_VALUE
+            .captures_iter(text)
+            .all(|c| add((c.get(1).unwrap().end(), c.get(0).unwrap().end())))
+    {
+        return MASK.to_owned();
+    }
+    if spans.is_empty() {
+        return text.to_owned();
     }
     // Merge on the original text so one replacement never breaks a second rule.
     spans.sort_unstable();
-    let mut out = String::new();
+    let mut out = String::with_capacity(text.len());
     let mut from = 0;
     for (start, end) in spans {
         if start >= from {

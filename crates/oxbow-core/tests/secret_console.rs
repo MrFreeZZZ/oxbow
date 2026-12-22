@@ -180,3 +180,28 @@ fn config_diagnostics_cover_both_streams_error_and_saved_log() {
     check(&output);
     check(&std::fs::read_to_string(fx.path().join(".git/oxbow/console.jsonl")).unwrap());
 }
+
+#[test]
+fn failed_patch_and_remote_probe_hide_secrets() {
+    use oxbow_core::{GitCommand, setup};
+    let mut fx = Fixture::new();
+    fx.commit("base", "base\n", "First");
+    let repo = Repo::open(fx.path()).unwrap();
+    let token = concat!("ghp_", "0123456789abcdefABCDEF");
+    let patch = format!("--- a/{token}\n+++ b/{token}\n@@ -1 +1 @@\n-old\n+new\n");
+    let err = repo
+        .run_with_input(&GitCommand::new(["apply", "--cached", "-"]), Some(patch.as_bytes()))
+        .unwrap_err();
+    let Error::Command { output, .. } = err else {
+        panic!("{err}")
+    };
+    assert!(!output.contains(token));
+    assert!(output.contains("••••••"));
+    let url = fx.path().join(token);
+    let err = setup::probe_remote(url.to_str().unwrap(), &Default::default()).unwrap_err();
+    let Error::Command { command, output, .. } = err else {
+        panic!("{err}")
+    };
+    assert!(!command.contains(token) && command.contains("••••••"));
+    assert!(!output.contains(token));
+}

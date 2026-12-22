@@ -16,7 +16,7 @@
   import { reactiveSlot } from "./syntaxSlot.svelte";
   import { ancestors } from "./commits";
   import { diffSyntaxTheme, diffSettings, prefs, wholeByDefault } from "./prefs.svelte";
-  import { syntaxClass } from "./syntaxPaint";
+  import { syntaxClass, tokenClass } from "./syntaxPaint";
   import type { Blame, FileCommit, FileDiff, FileHistory, History, HistoryRow, LocalVersion } from "./types";
   import { initials, lane, person, relativeTime, shortId, splitPath, tint } from "./format";
   import { occurrences, paintWithSyntax } from "./syntax";
@@ -767,7 +767,7 @@
     {const text = $derived(blame!.lines[no - 1].text)}
     <div class="row" data-blame-line={no}>
       <button class={["no code-line-number", { picked: line?.no === no }]} onclick={() => lineHistory(no)} data-tooltip="Every change to line {no}">{no}</button>
-      <span class="text">{#each paintWithSyntax(text || " ", null, blameCode?.ranges(no, text.length) ?? EMPTY_RANGES, find || null, query.value.matchCase) as piece, k (k)}{const color = $derived(syntaxClass(piece))}{#if color || piece.found}<span data-hit={piece.hit} class={[color, { found: piece.found }]}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</span>
+      <span class="text">{#each paintWithSyntax(text || " ", null, blameCode?.ranges(no, text.length) ?? EMPTY_RANGES, find || null, query.value.matchCase) as piece, k (k)}{const color = $derived(syntaxClass(piece))}{#if color || piece.found}<span data-hit={piece.hit} class={tokenClass(color, piece.found)}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</span>
     </div>
   {/each}
 {/snippet}

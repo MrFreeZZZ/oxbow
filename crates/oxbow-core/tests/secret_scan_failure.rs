@@ -16,7 +16,7 @@ fn git_index_path_is_exact_and_is_rechecked_after_the_scan() {
     fx.commit("base", "base", "First");
     fx.write("demo", concat!("DB_PASS", "WORD=", "syntheticHidden345\n"));
     fx.git(&["add", "demo"]);
-    for path in [".git/alternate ", ".git/second"] {
+    for path in [".git/alternate \r", ".git/second"] {
         std::fs::copy(fx.path().join(".git/index"), fx.path().join(path)).unwrap();
     }
     fx.git(&["restore", "--staged", "demo"]);
@@ -26,7 +26,7 @@ fn git_index_path_is_exact_and_is_rechecked_after_the_scan() {
         ".git/git-shim",
         r#"#!/bin/sh
 if test -z "$GIT_INDEX_FILE"; then
-    export GIT_INDEX_FILE='.git/alternate '
+    export GIT_INDEX_FILE="$(printf '.git/alternate \r')"
     if test -e .git/switched; then export GIT_INDEX_FILE=.git/second; fi
 fi
 case " $* " in

@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import * as ts from "./transpile.ts";
+import { compileModule } from "svelte/compiler";
+import * as runtime from "svelte/internal/client";
 import { fileListDefaults, fileListVariables, fileRowHeight } from "../src/lib/fileListSettings.ts";
 import { fileRenderKey, HISTORY_FILE_ROW, historyFileAt, historyFileHeight, historyFileStep, historyFileTop, type HistoryFilesViewport } from "../src/lib/historyFiles.ts";
 
@@ -37,4 +41,38 @@ test("CSS and virtual file positions use the same height including the match pre
       assert.equal(historyFileTop(view, "b", { block, index: 1 }), 10 + step);
     }
   }
+});
+
+test("a viewport remeasures only when it becomes active or resizes", () => {
+  const view = readFileSync(new URL("../src/lib/fileListViewport.svelte.ts", import.meta.url), "utf8");
+  const js = ts.transpile(view, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+  const code = compileModule(js, { filename: "fileListViewport.svelte.js", generate: "client" }).js.code
+    .replace(/^import [^;]*;$/gm, "").replace("export function", "function");
+  let watched = 0, stopped = 0, reads = 0;
+  let resize!: () => void;
+  class Observer {
+    constructor(callback: () => void) { resize = callback; }
+    observe() { watched++; }
+    disconnect() { stopped++; }
+  }
+  const node = {
+    get clientHeight() { reads++; return 200; },
+    scrollTop: 4, addEventListener() {}, removeEventListener() {},
+  };
+  const viewport = Function("$", "ResizeObserver", "HISTORY_FILE_ROW", code + "; return fileListViewport();")(runtime, Observer, HISTORY_FILE_ROW);
+  const action = viewport.attach(node, false);
+  action.update(false);
+  assert.deepEqual([watched, stopped, reads], [0, 0, 0]);
+  action.update(true);
+  action.update(true);
+  assert.deepEqual([watched, stopped, reads], [1, 0, 1]);
+  resize();
+  assert.equal(reads, 2);
+  action.update(false);
+  action.destroy();
+  assert.equal(viewport.view.node, undefined);
+  const detach = viewport.mount(node);
+  assert.equal(viewport.view.top, 4);
+  detach();
+  assert.deepEqual([watched, stopped, reads], [2, 2, 3]);
 });

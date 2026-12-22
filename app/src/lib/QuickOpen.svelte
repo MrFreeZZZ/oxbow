@@ -301,7 +301,7 @@
       {#snippet tools()}
         {#if shortcut("quickOpen")}<span class="keys">{shortcut("quickOpen")}</span>{/if}
       {/snippet}
-      <div class="list" bind:this={listEl} role="listbox" tabindex="-1" aria-label="Files" {@attach fromAction(viewport.attach, () => true)} {@attach fromAction(registerHistoryFiles, () => viewport.view)}
+      <div class="list" bind:this={listEl} role="listbox" tabindex="-1" aria-label="Files" {@attach viewport.mount} {@attach fromAction(registerHistoryFiles, () => viewport.view)}
         onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
         {#if error}
           <p class="note error">{error}</p>

@@ -407,11 +407,13 @@
       {/if}
     </div>
   {:else if diffsOf}
-    {const side = $derived(diffsOf.side)}
+    <!-- A rule refresh clears the target while DiffView is still detaching. -->
+    {const side = $derived(diffsOf?.side)}
+    {const foldable = $derived(!!diffsOf && diffsOf.kind !== "file")}
     <DiffView
       {fullWidthOneSided}
       bind:this={diffView}
-      foldable={diffsOf.kind !== "file"}
+      {foldable}
       {fileFolds}
       {foldPaths}
       {lineBudget}
@@ -424,14 +426,14 @@
       hunkBar={side === "staged" ? stagedHunk : unstagedHunk}
       fileActions={side === "staged" ? stagedFile : unstagedFile}
       {picker}
-      pending={diffsOf.kind !== "file" ? pending : 0}
+      pending={foldable ? pending : 0}
       {onMore}
-      loadFull={async (d) => scopedDiff(await api.workingDiff(d.file.path, side, whole, true))}
+      loadFull={side ? async (d) => scopedDiff(await api.workingDiff(d.file.path, side, whole, true)) : undefined}
       command={(d) => (side === "staged" ? `git diff --cached -- ${d.file.path}` : `git diff -- ${d.file.path}`)}
       working
       {side}
       tools={false}
-      onFileMenu={onFileMenu ? (e, d) => onFileMenu(e, d, side) : undefined}
+      onFileMenu={onFileMenu && side ? (e, d) => onFileMenu(e, d, side) : undefined}
       {menuPath}
     />
   {/if}

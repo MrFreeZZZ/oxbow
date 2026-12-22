@@ -323,21 +323,21 @@
   $effect(() => {
     // A closed sheet forgets, so the same sheet opened again gets the focus again.
     if (!request) focusedFor = null;
-    const key = request && (confirm.phase === "ask" || recoveryAction || consoleTarget || recovery?.secrets)
-      ? `${confirm.phase}:${request.title}:${consoleTarget?.id ?? ""}:${recovery?.secrets ? "secrets" : ""}`
+    const key = request && (confirm.phase === "ask" || recoveryAction || consoleTarget || recovery?.secrets?.length)
+      ? `${confirm.phase}:${request.title}:${consoleTarget?.id ?? ""}:${recovery?.secrets?.length ? "secrets" : ""}`
       : null;
     if (!scope.isActive() || !key) { focusedFor = null; return; }
     if (key === focusedFor) return;
-    // A disabled primary button can't take focus. Wait for the plan if there's no text field.
-    if (confirm.planning && !request?.fields?.some((field) => field.text)) return;
     // A background WebView may defer animation frames. Focus the safe button
     // as soon as it is mounted, before Return can reach the form underneath.
-    if (exception) {
+    if (exception || request?.focusCancel || recovery?.secrets?.length || recovery?.button?.checkOnly) {
       if (!cancelButton) return;
       focusedFor = key;
       cancelButton.focus({ preventScroll: true });
       return;
     }
+    // A disabled primary button can't take focus. Wait for the plan if there's no text field.
+    if (confirm.planning && !request?.fields?.some((field) => field.text)) return;
     focusedFor = key;
     requestAnimationFrame(() => {
       if (!scope.isActive() || key !== focusedFor) return;
@@ -346,8 +346,7 @@
       if (confirm.phase === "ask" && textBox) {
         textBox.focus();
         textBox.select();
-      } else if ((recovery?.secrets || recovery?.button?.checkOnly || request?.focusCancel) && cancelButton) cancelButton.focus({ preventScroll: true });
-      else (goButton ?? consoleButton)?.focus();
+      } else (goButton ?? consoleButton)?.focus();
     });
   });
 
@@ -743,12 +742,12 @@
           {#if !failed}
             <button class={["button primary", { danger: request.danger, exception: primaryException }]} bind:this={goButton} disabled={!confirm.canGo} data-tooltip={request.invalid ?? (request.focusCancel ? request.button : withKeys(request.button, multiline ? "Mod+Enter" : "Enter"))} onclick={() => confirm.go()}>{request.button}</button>
           {:else if recovery?.button}
-            <button class={["button primary", { danger: recovery.button.danger, exception: primaryException }]} bind:this={goButton} disabled={!!recovery.button.blocked} data-tooltip={recovery.button.blocked} onclick={() => confirm.recover()}>{recovery.button.label}</button>
+            <button class={["button primary", { danger: recovery.button.danger, exception: primaryException }]} bind:this={goButton} disabled={confirm.recovering || !!recovery.button.blocked} data-tooltip={recovery.button.blocked} onclick={() => confirm.recover()}>{recovery.button.label}</button>
           {:else if recovery?.act}
-            <button class="button primary" bind:this={goButton} onclick={() => confirm.act()}>{recovery.act.label}</button>
+            <button class="button primary" bind:this={goButton} disabled={confirm.recovering} onclick={() => confirm.act()}>{recovery.act.label}</button>
           {/if}
         {/snippet}
-        <div class={["foot", { "exception-actions": !!recovery?.secrets || exception }]}>
+        <div class={["foot", { "exception-actions": !!recovery?.secrets?.length || exception }]}>
           {#if primaryException}{@render actionButton()}{/if}
           {#if !failed && request.back}
             {const back = $derived(request.back)}
@@ -761,7 +760,7 @@
             >
           {/if}
           {#if recovery?.alt}
-            <button class={[recovery.alt.exception ? "button primary exception" : "alt", { danger: recovery.alt.danger }]} onclick={() => confirm.alternative()}>{confirm.alternativeLabel}</button>
+            <button class={[recovery.alt.exception ? "button primary exception" : "alt", { danger: recovery.alt.danger }]} disabled={confirm.recovering} onclick={() => confirm.alternative()}>{confirm.alternativeLabel}</button>
           {:else if !failed && request.alt}
             {const alt = $derived(request.alt)}
             <button class="alt" onclick={() => confirm.change(alt.request())}>{alt.label}</button>

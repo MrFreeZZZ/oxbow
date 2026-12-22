@@ -79,34 +79,29 @@ function createRepoDiffHighlight(scope: RepoScope) {
       return () => { stop(); release(); };
     },
     rangesFor: (diff: FileDiff) => syntax.rangesFor(diff, diffSyntaxTheme),
-    watch(node: HTMLElement, shown: { diff: FileDiff; split: boolean; onNear?: (near: boolean) => void }) {
+    watch(node: HTMLElement, read: () => { diff: FileDiff; split: boolean; onNear?: (near: boolean) => void }) {
       const root = scrollerOf(node);
-      return untrack(() => {
-        let near: boolean;
-        const attach = () => syntax.attach(node, { diff: shown.diff, split: shown.split, near });
-        const update = (visible: boolean) => {
-          near = visible;
-          shown.onNear?.(near);
-          attach();
-        };
-        update(nearNow(node, root));
-        const stop = observeNear(node, root, update);
-        const stopScroll = root && watchScroll(root);
-        return {
-          update(next: typeof shown) {
-            const changed = next.diff !== shown.diff || next.split !== shown.split;
-            const newListener = next.onNear !== shown.onNear;
-            shown = next;
-            if (newListener) untrack(() => shown.onNear?.(near));
-            if (changed) untrack(attach);
-          },
-          destroy() {
-            stop();
-            stopScroll?.();
-            syntax.attach(node);
-          },
-        };
+      let near = nearNow(node, root);
+      let shown: ReturnType<typeof read> | undefined;
+      $effect.pre(() => {
+        const next = read();
+        const changed = next.diff !== shown?.diff || next.split !== shown.split;
+        const newListener = next.onNear !== shown?.onNear;
+        shown = next;
+        if (newListener) untrack(() => next.onNear?.(near));
+        if (changed) untrack(() => syntax.attach(node, { diff: next.diff, split: next.split, near }));
       });
+      const stop = observeNear(node, root, visible => {
+        near = visible;
+        shown?.onNear?.(near);
+        if (shown) syntax.attach(node, { diff: shown.diff, split: shown.split, near });
+      });
+      const stopScroll = root && watchScroll(root);
+      return () => {
+        stop();
+        stopScroll?.();
+        syntax.attach(node);
+      };
     },
   };
 }

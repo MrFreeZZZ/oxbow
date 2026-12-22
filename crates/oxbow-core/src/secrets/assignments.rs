@@ -1,6 +1,8 @@
 //! Assignments in configuration files and source. Offsets always refer to the
 //! original line so that the Console can combine all masks before replacing text.
+#[cfg(test)]
 use super::OwnRule;
+use super::{OwnRules, ScanMode};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -58,39 +60,58 @@ fn category(name: &str) -> Option<&'static str> {
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Syntax {
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Syntax {
+    #[default]
     Unknown,
     Source,
     Env,
+    Shell,
     Properties,
     Ini,
     Json,
     Toml,
     Yaml,
+    Terraform,
 }
 
-fn syntax(path: Option<&str>) -> Syntax {
+pub(super) fn syntax(path: Option<&str>) -> Syntax {
     let Some(path) = path else {
         return Syntax::Unknown;
     };
-    let file = path.rsplit(['/', '\\']).next().unwrap_or(path).to_ascii_lowercase();
-    if file.starts_with(".env.") {
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    if file.get(..5).is_some_and(|s| s.eq_ignore_ascii_case(".env.")) {
         return Syntax::Env;
     }
-    match file.rsplit_once('.').map(|(_, ext)| ext) {
-        Some("npmrc" | "pypirc" | "ini") => Syntax::Ini,
-        Some("env") => Syntax::Env,
-        Some("properties") => Syntax::Properties,
-        Some("toml") => Syntax::Toml,
-        Some("yaml" | "yml") => Syntax::Yaml,
-        Some("json") => Syntax::Json,
-        Some(
-            "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "svelte" | "py" | "go" | "java" | "c" | "h" | "cpp" | "cs"
-            | "php" | "swift" | "kt" | "rb",
-        ) => Syntax::Source,
-        _ => Syntax::Unknown,
+    let Some((_, ext)) = file.rsplit_once('.') else {
+        return Syntax::Unknown;
+    };
+    for (kind, extensions) in [
+        (Syntax::Ini, &["npmrc", "pypirc", "ini"][..]),
+        (Syntax::Env, &["env"]),
+        (Syntax::Shell, &["envrc", "sh", "bash", "zsh"]),
+        (Syntax::Terraform, &["tf", "tfvars"]),
+        (Syntax::Properties, &["properties"]),
+        (Syntax::Toml, &["toml"]),
+        (Syntax::Yaml, &["yaml", "yml"]),
+        (Syntax::Json, &["json"]),
+        (
+            Syntax::Source,
+            &[
+                "rs", "ts", "tsx", "js", "jsx", "mjs", "svelte", "py", "go", "java", "c", "h", "cpp", "cs", "php",
+                "swift", "kt", "rb", "cjs", "mts", "cts", "vue", "scala",
+            ],
+        ),
+    ] {
+        if extensions.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+            return kind;
+        }
     }
+    Syntax::Unknown
+}
+
+fn literal_single_quotes(format: Syntax) -> bool {
+    matches!(format, Syntax::Toml | Syntax::Yaml | Syntax::Env | Syntax::Shell)
 }
 
 // Scan once, including strings in arrays and non-secret fields. JSON has
@@ -98,32 +119,48 @@ fn syntax(path: Option<&str>) -> Syntax {
 fn before_comment(line: &str, format: Syntax) -> Option<&str> {
     match format {
         Syntax::Properties if line.trim_start().starts_with(['#', '!']) => return Some(""),
-        Syntax::Env | Syntax::Toml | Syntax::Yaml | Syntax::Ini
+        Syntax::Env | Syntax::Shell | Syntax::Toml | Syntax::Yaml | Syntax::Ini | Syntax::Terraform
             if line.contains('#') || format == Syntax::Ini && line.contains(';') => {}
         _ => return Some(line),
     }
     let mut quote = None;
+    let mut skip = 0;
     let mut escape = false;
     for (i, b) in line.bytes().enumerate() {
         if i.is_multiple_of(16 * 1024) && crate::cli::check_stop().is_err() {
             return None;
         }
+        if i < skip {
+            continue;
+        }
         if escape {
             escape = false;
-        } else if b == b'\\' {
+        } else if b == b'\\' && !(literal_single_quotes(format) && matches!(quote, Some((b'\'', _)))) {
             escape = true;
-        } else if quote == Some(b) {
-            quote = None;
-        } else if quote.is_none() {
-            if matches!(b, b'\'' | b'"') || b == b'`' && format == Syntax::Env {
-                quote = Some(b);
-            } else if (b == b'#' || b == b';' && format == Syntax::Ini)
-                && (matches!(format, Syntax::Env | Syntax::Toml)
-                    || i == 0
-                    || line.as_bytes()[i - 1].is_ascii_whitespace())
-            {
-                return Some(&line[..i]);
+        } else if let Some((delimiter, width)) = quote {
+            if b == delimiter && line.as_bytes()[i..].starts_with(&[b; 3][..width]) {
+                quote = None;
+                skip = i + width;
+                if width == 3 {
+                    skip += line.as_bytes()[skip..]
+                        .iter()
+                        .take(2)
+                        .take_while(|&&byte| byte == delimiter)
+                        .count();
+                }
             }
+        } else if matches!(b, b'\'' | b'"') || b == b'`' && matches!(format, Syntax::Env | Syntax::Shell) {
+            let width = if format == Syntax::Toml && line.as_bytes()[i..].starts_with(&[b; 3]) {
+                3
+            } else {
+                1
+            };
+            quote = Some((b, width));
+            skip = i + width;
+        } else if (b == b'#' || b == b';' && format == Syntax::Ini)
+            && (format == Syntax::Toml || i == 0 || line.as_bytes()[i - 1].is_ascii_whitespace())
+        {
+            return Some(&line[..i]);
         }
     }
     Some(line)
@@ -159,7 +196,7 @@ pub(super) fn templates_only(s: &str) -> bool {
     // (including several adjacent references) contains no literal credential.
     !s.split("${").skip(1).any(|part| {
         let body = part.split_once('}').map_or(part, |(body, _)| body);
-        let Some((name, fallback)) = body.split_once(['-', '=']) else {
+        let Some((name, fallback)) = body.split_once(['-', '=', '+']) else {
             return false;
         };
         variable(name.trim_end_matches(':'))
@@ -211,8 +248,8 @@ fn code_reference(value: &str) -> bool {
         || value.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')
 }
 
-pub(super) fn provider_reference(path: Option<&str>, value: &str) -> bool {
-    match syntax(path) {
+pub(super) fn provider_reference(format: Syntax, value: &str) -> bool {
+    match format {
         Syntax::Source => code_reference(value) || variable(value),
         Syntax::Unknown => value.contains('(') || value.starts_with("process.env."),
         _ => false,
@@ -243,10 +280,12 @@ fn after_type(rest: &str) -> &str {
 
 // Return the value and the opening delimiter width. Keep escapes in the span.
 // For an unterminated quote, mask through end of line.
-fn value_at(rest: &str, flat: bool, masking: bool, escaped_key: bool) -> Option<(&str, usize)> {
+fn value_at(rest: &str, flat: bool, masking: bool, escaped_key: bool, format: Syntax) -> Option<(&str, usize)> {
     let width = if escaped_key && rest.starts_with(r#"\""#) {
         2 // JSON inside another string
-    } else if rest.starts_with("\"\"\"") || rest.starts_with("'''") {
+    } else if matches!(format, Syntax::Toml | Syntax::Source | Syntax::Unknown)
+        && (rest.starts_with("\"\"\"") || rest.starts_with("'''"))
+    {
         3
     } else {
         usize::from(rest.starts_with(['\'', '"', '\x60']))
@@ -260,7 +299,7 @@ fn value_at(rest: &str, flat: bool, masking: bool, escaped_key: bool) -> Option<
             if i.is_multiple_of(16 * 1024) && crate::cli::check_stop().is_err() {
                 return None;
             }
-            if b == b'\\' {
+            if b == b'\\' && !(quote == b'\'' && literal_single_quotes(format)) {
                 slashes += 1;
                 continue;
             }
@@ -291,6 +330,31 @@ fn value_at(rest: &str, flat: bool, masking: bool, escaped_key: bool) -> Option<
     if masking {
         return Some((rest.trim_end().trim_end_matches(['\'', '"', '`']), 0));
     }
+    if format == Syntax::Shell {
+        // A shell assignment can prefix a command. Keep punctuation and escaped
+        // spaces in the word, but do not count the following command as a secret.
+        let boundary = |c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '<' | '>' | ')');
+        // A command substitution alone has no literal password. Stop at
+        // nested openers too, so unclosed substitutions cannot rescan the line.
+        if let Some(command) = rest.strip_prefix("$(")
+            && let Some(suffix) = command.find(['(', ')']).and_then(|i| command[i..].strip_prefix(')'))
+            && (suffix.is_empty() || suffix.starts_with(boundary))
+        {
+            return Some(("", 0));
+        }
+        let tail = after_templates(rest);
+        let mut escaped = false;
+        for (i, c) in tail.char_indices() {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if boundary(c) {
+                return Some((&rest[..rest.len() - tail.len() + i], 0));
+            }
+        }
+        return Some((rest, 0));
+    }
     if flat {
         return Some((rest.trim_end(), 0));
     }
@@ -306,23 +370,18 @@ fn value_at(rest: &str, flat: bool, masking: bool, escaped_key: bool) -> Option<
 
 pub(super) fn visit(
     line: &str,
-    path: Option<&str>,
-    own: &[OwnRule],
-    masking: bool,
+    format: Syntax,
+    own: &OwnRules,
+    mode: ScanMode,
     hit: &mut impl FnMut(&str, (usize, usize)) -> bool,
 ) -> bool {
+    let masking = mode == ScanMode::Mask;
     let has_operator = line.contains(['=', ':']);
-    if !has_operator
-        && !masking
-        && !path
-            .and_then(|p| p.rsplit('.').next())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("properties"))
-    {
+    if !has_operator && !masking && format != Syntax::Properties {
         return true;
     }
-    let format = syntax(path);
     let config = !matches!(format, Syntax::Source | Syntax::Unknown);
-    let flat = matches!(format, Syntax::Env | Syntax::Ini | Syntax::Properties);
+    let flat = matches!(format, Syntax::Env | Syntax::Shell | Syntax::Ini | Syntax::Properties);
     let Some(line) = before_comment(line, if masking { Syntax::Unknown } else { format }) else {
         return false;
     };
@@ -333,38 +392,31 @@ pub(super) fn visit(
         .then(|| property(line, masking))
         .flatten();
     let mut budget = super::SPAN_LIMIT;
-    // A user Name rule later in the line outranks an earlier heuristic.
-    for custom in [true, false] {
-        if custom && !own.iter().any(|r| matches!(r, OwnRule::Name { .. })) {
-            continue;
+    // Only the first-hit scan needs to wait for a higher-priority custom
+    // name. Full scans and masking emit every span in source order.
+    let defer_builtin = mode == ScanMode::First && own.has_names;
+    let mut pending = None;
+    let label_for = |key: &str| {
+        own.name(key)
+            .map(|name| (name, true))
+            .or_else(|| category(key).map(|label| (label, false)))
+    };
+    if let Some((key, value)) = property
+        && let Some((label, custom)) = label_for(key)
+    {
+        if masking {
+            return hit(label, (0, line.len()));
         }
-        let label_for = |key: &str| {
-            if custom {
-                let bare = key.rsplit('.').next().unwrap_or(key);
-                own.iter().find_map(|rule| match rule {
-                    OwnRule::Name { name, label } if name.is_match(key) || name.is_match(bare) => Some(label.as_str()),
-                    _ => None,
-                })
-            } else {
-                category(key)
-            }
-        };
-        if let Some((key, value)) = property
-            && let Some(label) = label_for(key)
-        {
-            if masking {
-                return hit(label, (0, line.len()));
-            }
-            if !placeholder(value)
-                && (custom || !public_stripe_key(value))
-                && !hit(label, (line.len() - value.len(), line.len()))
-            {
+        if !placeholder(value) && (custom || !public_stripe_key(value)) {
+            let span = (line.len() - value.len(), line.len());
+            if !custom && defer_builtin {
+                pending = Some((label, span));
+            } else if !hit(label, span) {
                 return false;
             }
         }
-        if !has_operator {
-            continue;
-        }
+    }
+    if has_operator {
         let mut next = 0;
         for caps in ASSIGNMENT.captures_iter(line) {
             if crate::cli::check_stop().is_err() || masking && budget == 0 {
@@ -384,7 +436,10 @@ pub(super) fn visit(
             }
             let operator = caps.get(2).expect("operator");
             let end = operator.end() - usize::from((flat || masking) && operator.as_str() == "=>");
-            let mut rest = line[end..].trim_start();
+            let mut rest = &line[end..];
+            if format != Syntax::Shell || masking || operator.as_str() != "=" {
+                rest = rest.trim_start();
+            }
             if !masking && !config && rest.starts_with(['=', '>', '#']) {
                 continue;
             }
@@ -402,13 +457,13 @@ pub(super) fn visit(
                 rest = after_type(rest);
             }
             let escaped_key = line[name.end()..].starts_with(r#"\""#);
-            let Some((value, width)) = value_at(rest, flat, masking, escaped_key) else {
+            let Some((value, width)) = value_at(rest, flat, masking, escaped_key, format) else {
                 return false;
             };
             let quoted = width != 0;
             let start = line.len() - rest.len() + width;
             next = start + value.len();
-            let Some(label) = label else {
+            let Some((label, custom)) = label else {
                 continue;
             };
             if value.is_empty() {
@@ -448,12 +503,14 @@ pub(super) fn visit(
                     }
                 }
             }
-            if !hit(label, (start, next)) {
+            if !custom && defer_builtin {
+                pending.get_or_insert((label, (start, next)));
+            } else if !hit(label, (start, next)) {
                 return false;
             }
         }
     }
-    true
+    pending.is_none_or(|(label, span)| hit(label, span))
 }
 
 #[cfg(test)]
@@ -462,10 +519,16 @@ mod tests {
 
     fn found(path: &str, line: &str, masking: bool) -> Vec<(String, String)> {
         let mut hits = Vec::new();
-        assert!(visit(line, Some(path), &[], masking, &mut |kind, (start, end)| {
-            hits.push((kind.to_owned(), line[start..end].to_owned()));
-            true
-        }));
+        assert!(visit(
+            line,
+            syntax(Some(path)),
+            &OwnRules::default(),
+            if masking { ScanMode::Mask } else { ScanMode::All },
+            &mut |kind, (start, end)| {
+                hits.push((kind.to_owned(), line[start..end].to_owned()));
+                true
+            }
+        ));
         hits
     }
 
@@ -649,6 +712,135 @@ mod tests {
     }
 
     #[test]
+    fn shell_assignments_end_before_commands() {
+        for path in ["deploy.sh", "deploy.bash", "deploy.zsh", ".envrc"] {
+            for line in [
+                "DB_PASSWORD=$DB_PASSWORD ./deploy",
+                "export API_TOKEN=${TOKEN}; run",
+                "DB_PASSWORD= ./deploy",
+                "DB_PASSWORD=$(cat /run/db-pass)",
+            ] {
+                assert!(found(path, line, false).is_empty(), "{path}: {line}");
+            }
+            for value in ["a,b.c", r"one\ two", "${PASS:-one two}"] {
+                let line = format!("DB_PASSWORD={value} ./deploy");
+                assert_eq!(found(path, &line, false), [("Password".into(), value.into())]);
+            }
+        }
+    }
+
+    #[test]
+    fn hashes_quotes_and_shell_alternates() {
+        for ext in [".env", ".ENV.local", ".envrc", ".sh", ".bash", ".zsh"] {
+            for value in ["#secret123", "a#b", "${VAR:+real_secret}", "${VAR+real_secret}"] {
+                let line = format!("DB_PASSWORD={value} # comment");
+                assert_eq!(
+                    found(ext, &line, false),
+                    [("Password".into(), value.into())],
+                    "{ext}: {line}"
+                );
+            }
+            assert!(found(ext, "DB_PASSWORD= # comment", false).is_empty());
+        }
+        for ext in ["app.toml", "app.yaml"] {
+            let line = format!(r#"{{ p = 'C:\', {} = "abc #123" }} # comment"#, "password");
+            assert_eq!(found(ext, &line, false), [("Password".into(), "abc #123".into())]);
+        }
+        let line = format!(r##"{} = """a " # b"""#comment"##, "password");
+        assert_eq!(
+            found("app.toml", &line, false),
+            [("Password".into(), r#"a " # b"#.into())]
+        );
+        assert!(found("properties", "password secret123", false).is_empty());
+        for ext in ["cjs", "mts", "cts", "vue", "scala"] {
+            assert!(found(&format!("app.{ext}"), "password = variable123;", false).is_empty());
+        }
+        for ext in ["tf", "tfvars"] {
+            assert_eq!(found(&format!("app.{ext}"), "password = short", false).len(), 1);
+        }
+    }
+
+    #[test]
+    fn comment_boundaries_respect_yaml_escapes_and_toml_closing_quotes() {
+        let key = "password";
+        let note = "'''hello'";
+        for (path, comment) in [
+            ("app.yaml", ": fake"),
+            ("app.ini", "=fake"),
+            (".env", "=fake"),
+            ("app.tf", "=fake"),
+        ] {
+            let line = format!("note: {note} # {key}{comment}");
+            assert_eq!(
+                before_comment(&line, syntax(Some(path))),
+                line.split_once('#').map(|(before, _)| before)
+            );
+            assert!(found(path, &line, false).is_empty(), "{line}");
+        }
+        let line = format!("note: {note}, {key}: real # {key}: fake");
+        assert_eq!(found("app.yaml", &line, false), [("Password".into(), "real".into())]);
+        for q in ["'", "\""] {
+            for n in 4..=5 {
+                let value = format!("{}abc{}", q.repeat(3), q.repeat(n));
+                let line = format!("{key} = {value} # {key} = 'fake'");
+                assert_eq!(
+                    before_comment(&line, Syntax::Toml),
+                    line.split_once('#').map(|(before, _)| before)
+                );
+                assert_eq!(
+                    found("app.toml", &line, false),
+                    [("Password".into(), format!("abc{}", q.repeat(n - 3)))]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn all_assignments_include_every_heuristic_with_custom_names() {
+        let own = OwnRules::from(vec![OwnRule::Name {
+            name: Regex::new("^device$").unwrap(),
+            label: "Device".into(),
+        }]);
+        let line = format!(r#"{{"{}":"a","device":"b","{}":"c"}}"#, "password", "token");
+        let mut spans = Vec::new();
+        assert!(visit(
+            &line,
+            Syntax::Json,
+            &own,
+            ScanMode::All,
+            &mut |_, (start, end)| {
+                spans.push(&line[start..end]);
+                true
+            }
+        ));
+        assert_eq!(spans, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn custom_names_share_one_pass_with_builtin_assignment_masks() {
+        let own = OwnRules::from(
+            ["unused", "device"]
+                .map(|name| OwnRule::Name {
+                    name: Regex::new(&format!("(?i)^{name}$")).unwrap(),
+                    label: "Device".into(),
+                })
+                .to_vec(),
+        );
+        let line = format!(
+            r#"{{{}"x.DEVICE":"serial","{}":"demo"}}"#,
+            r#""plain":1,"#.repeat(600),
+            "password"
+        );
+        let mut spans = Vec::new();
+        let mut record = |_: &str, (start, end): (usize, usize)| {
+            spans.push(&line[start..end]);
+            true
+        };
+        assert!(visit(&line, Syntax::Unknown, &own, ScanMode::Mask, &mut record));
+        assert_eq!(spans, ["serial", "demo"]);
+    }
+
+    #[test]
     fn config_literals_preserve_custom_name_priority() {
         let own = OwnRule::Name {
             name: Regex::new(r"(?i)^device$").unwrap(),
@@ -656,10 +848,16 @@ mod tests {
         };
         let mut labels = Vec::new();
         let line = concat!(r#"password"#, r#"="demo", data.device="id""#);
-        let done = visit(line, Some("demo.json"), &[own], false, &mut |label, _| {
-            labels.push(label.to_owned());
-            false
-        });
+        let done = visit(
+            line,
+            Syntax::Json,
+            &OwnRules::from(vec![own]),
+            ScanMode::First,
+            &mut |label, _| {
+                labels.push(label.to_owned());
+                false
+            },
+        );
         assert!(!done);
         assert_eq!(labels, ["By name"]);
     }
@@ -717,20 +915,32 @@ mod tests {
     fn config_literals_bounded_and_stoppable() {
         let line = concat!("DB_PASSWORD", "='synthetic1' ").repeat(super::super::SPAN_LIMIT + 1);
         let mut count = 0;
-        assert!(!visit(&line, None, &[], true, &mut |_, _| {
-            count += 1;
-            true
-        }));
+        assert!(!visit(
+            &line,
+            Syntax::Unknown,
+            &OwnRules::default(),
+            ScanMode::Mask,
+            &mut |_, _| {
+                count += 1;
+                true
+            }
+        ));
         assert_eq!(count, super::super::SPAN_LIMIT);
 
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut visited = 0;
         let done = crate::cli::stoppable(&cancel, || {
-            visit(&line, None, &[], false, &mut |_, _| {
-                visited += 1;
-                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                true
-            })
+            visit(
+                &line,
+                Syntax::Unknown,
+                &OwnRules::default(),
+                ScanMode::All,
+                &mut |_, _| {
+                    visited += 1;
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    true
+                },
+            )
         });
         assert!(!done);
         assert_eq!(visited, 1);

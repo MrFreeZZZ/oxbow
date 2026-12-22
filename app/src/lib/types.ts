@@ -1412,7 +1412,7 @@ export interface DeviceCode {
 /** Oxbow's own settings, from settings.json. */
 export interface SecretPatternProblem {
   index: number;
-  reason: "empty" | "duplicate" | "invalid" | "unreadable";
+  reason: "empty" | "duplicate" | "invalid" | "unreadable" | "invalidToggle";
 }
 
 export interface SecretStatus {

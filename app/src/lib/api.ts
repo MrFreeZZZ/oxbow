@@ -515,10 +515,10 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   /** The log of a repository (null: what ran outside any), oldest first. */
   consoleEntries: (path: string | null, log?: string) => invoke<ConsoleEntry[]>("console_entries", { path, log }),
   consoleClear: (targets: Pick<ConsoleRepo, "path" | "log">[]) => invoke<void>("console_clear", { targets }),
-  /** Resolves to the number of the change, as `settings-changed` sends it. */
+  /** Returns the change and rule revisions even if the event arrives later. */
   setSetting: (key: string, value: unknown, expectedPatterns?: import("./prefs.svelte").PatternSnapshot) =>
-    invoke<number>("set_setting", { key, value, expectedPatterns }),
-  validateSecretPatterns: (patterns: unknown) => invoke<SecretPatternProblem | null>("validate_secret_patterns", { patterns }),
+    invoke<import("./types").SecretStatus & { revision: number }>("set_setting", { key, value, expectedPatterns }),
+  validateSecretPatterns: (patterns: unknown) => invoke<SecretPatternProblem | null>("validate_secret_patterns", { patterns: JSON.stringify(patterns) }),
   resetSettingsGroup: (keys: readonly string[]) => invoke<number>("reset_settings_group", { keys }),
   editTabTag: (setting: "styles" | "assignments", entry: string, value: string | TabTagStyle | null) =>
     invoke<{ key: string; value: unknown; revision: number }>("edit_tab_tag", { setting, entry, value }),

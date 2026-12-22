@@ -723,13 +723,13 @@ mod tests {
         std::fs::write(&file, external).unwrap();
         let saved = save_selection(&file, &catalog, selection, || true).unwrap();
         assert!(!saved.unchanged);
-        assert_eq!(saved.values[DARK_THEME], "github/light");
-        assert_eq!(saved.values[LIGHT_THEME], "ayu/dark");
-        assert_eq!(saved.values["external"], 42);
-        assert_eq!(settings::read(&file).unwrap(), saved.values);
+        assert_eq!(saved.prepared.values[DARK_THEME], "github/light");
+        assert_eq!(saved.prepared.values[LIGHT_THEME], "ayu/dark");
+        assert_eq!(saved.prepared.values["external"], 42);
+        assert_eq!(settings::read(&file).unwrap(), saved.prepared.values);
         assert!(save_selection(&file, &catalog, selection, || true).is_err());
         state.end();
-        assert_eq!(settings::read(&file).unwrap(), saved.values);
+        assert_eq!(settings::read(&file).unwrap(), saved.prepared.values);
     }
 
     #[test]
@@ -767,8 +767,8 @@ mod tests {
         state.select("settings", id, 2, Some(choice), false).unwrap();
         let retry = state.accept("settings", id, 2).unwrap();
         let saved = save_selection(&file, &catalog, retry, || true).unwrap();
-        assert_eq!(saved.values[MANUAL_THEME], "github/light");
-        assert_eq!(settings::read(&file).unwrap(), saved.values);
+        assert_eq!(saved.prepared.values[MANUAL_THEME], "github/light");
+        assert_eq!(settings::read(&file).unwrap(), saved.prepared.values);
     }
 
     #[test]

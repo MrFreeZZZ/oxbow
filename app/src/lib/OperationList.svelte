@@ -1,5 +1,4 @@
 <script lang="ts" generics="T">
-  import { fromAction } from "svelte/attachments";
   import type { Snippet } from "svelte";
   // Compact Undo lists. Warnings and expanded previews can make a row taller.
   let { items, keyOf, children, empty, viewport = $bindable() }: {
@@ -19,15 +18,28 @@
     for (const key of heights.keys()) if (!present.has(key)) heights.delete(key);
   });
   let revision = $state(0);
-  function measure(node: HTMLDivElement, key: string) {
-    const observer = new ResizeObserver(() => {
-      const height = node.offsetHeight + gap;
-      if (height <= gap || height === (heights.get(key) ?? estimate)) return;
+  const measured = new WeakMap<Element, string>();
+  let observer: ResizeObserver | undefined;
+  function resized(entries: ResizeObserverEntry[]) {
+    let changed = false;
+    for (const { target } of entries) {
+      const key = measured.get(target);
+      if (key === undefined) continue;
+      const height = (target as HTMLDivElement).offsetHeight + gap;
+      if (height <= gap || height === (heights.get(key) ?? estimate)) continue;
       heights.set(key, height);
-      revision++;
-    });
+      changed = true;
+    }
+    if (changed) revision++;
+  }
+  function measure(node: HTMLDivElement, key: string) {
+    observer ??= new ResizeObserver(resized);
+    measured.set(node, key);
     observer.observe(node);
-    return { destroy: () => observer.disconnect() };
+    return () => {
+      observer?.unobserve(node);
+      measured.delete(node);
+    };
   }
   const offsets = $derived.by(() => {
     revision;
@@ -50,7 +62,7 @@
 <div class="list" bind:this={viewport} onscroll={e => top = e.currentTarget.scrollTop}>
   <div style:padding-top={offsets[start] + "px"} style:padding-bottom={offsets[items.length] - offsets[end] + "px"}>
     {#each items.slice(start, end) as item, i (keyOf(item))}
-      <div class="item" {@attach fromAction(measure, () => keyOf(item))}>{@render children(item, start + i)}</div>
+      <div class="item" {@attach node => measure(node, keyOf(item))}>{@render children(item, start + i)}</div>
     {:else}
       {@render empty?.()}
     {/each}

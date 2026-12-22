@@ -245,11 +245,7 @@ impl Repo {
         match out.status.code() {
             Some(0) => Ok(false),
             Some(1) => Ok(true),
-            code => Err(Error::Command {
-                command: command.display(),
-                code,
-                output: String::from_utf8_lossy(&out.stderr).into_owned(),
-            }),
+            code => Err(command.failure(code, &[], &out.stderr)),
         }
     }
 

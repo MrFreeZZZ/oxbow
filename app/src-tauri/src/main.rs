@@ -129,6 +129,7 @@ fn main() {
                         window.state::<console_window::ConsoleRequests>().clear_pending();
                     }
                     if label == "settings" {
+                        tauri::async_runtime::spawn(preferences::settings_closed());
                         updates::settings_closed(window.app_handle());
                     }
                     if commit_summary_window::is_summary_window(&label) {

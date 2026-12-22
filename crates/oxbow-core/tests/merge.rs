@@ -447,10 +447,10 @@ fn a_squash_that_conflicts_keeps_the_chosen_message() {
         stages: repo.conflict_file("a.txt").unwrap().stages,
     })
     .unwrap();
-    let message = op.message.clone();
+    // Whitespace alone must use the recorded message.
     repo.perform(&Action::Continue {
         secret_approval: None,
-        message,
+        message: Some("   ".into()),
     })
     .unwrap();
     assert!(repo.operation().unwrap().is_none());

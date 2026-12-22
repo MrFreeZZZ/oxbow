@@ -346,9 +346,7 @@ impl Repo {
         }
         let result = (|| {
             let fetch = crate::ssh::interactive(commands[0].clone()).env("LC_ALL", "C");
-            on_event(ActionEvent::Command {
-                display: fetch.display(),
-            });
+            on_event(ActionEvent::command(fetch.display()));
             let fetched = crate::console::main(|| {
                 self.run_streaming(&fetch, &mut |line| on_event(ActionEvent::Line(line)), cancel)
             });
@@ -365,9 +363,7 @@ impl Repo {
                 return Err(Error::Cancelled);
             }
             let update = &commands[1];
-            on_event(ActionEvent::Command {
-                display: update.display(),
-            });
+            on_event(ActionEvent::command(update.display()));
             // Once the CAS starts, finish it and record Undo even if Stop arrives.
             crate::console::main(|| crate::cli::unstoppable(|| self.run(update))).map_err(|err| {
                 if self.tag_ref_id(&reference).as_ref() != Some(local_id) {
@@ -381,9 +377,7 @@ impl Repo {
         let cleanup = match self.local().try_find_reference(temporary.as_str()) {
             Ok(Some(_)) => {
                 let cleanup = &commands[2];
-                on_event(ActionEvent::Command {
-                    display: cleanup.display(),
-                });
+                on_event(ActionEvent::command(cleanup.display()));
                 crate::console::main(|| crate::cli::unstoppable(|| self.run(cleanup))).map(|_| ())
             }
             Ok(None) => Ok(()),

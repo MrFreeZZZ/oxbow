@@ -277,3 +277,30 @@ fn console_masks_before_truncating() {
         assert!(!log.contains(part), "diagnostic contains part of a secret");
     }
 }
+
+#[test]
+fn unmerged_index_entries_leave_other_staged_lines_scannable() {
+    let mut fx = Fixture::new();
+    let base = fx.commit("a", "base\n", "Base");
+    let theirs = fx.commit("a", "theirs\n", "Theirs");
+    let ours = fx.commit("a", "ours\n", "Ours");
+    fx.git(&["read-tree", "-m", &base, &ours, &theirs]);
+    assert!(!fx.git(&["ls-files", "-u"]).is_empty());
+    fx.write("b.env", concat!("DB_PASSWORD", "=#secret123\n"));
+    fx.git(&["add", "b.env"]);
+    let found = Repo::open(fx.path()).unwrap().staged_secrets().unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, "b.env");
+}
+
+#[test]
+fn symlink_type_changes_scan_the_staged_blob() {
+    let mut fx = Fixture::new();
+    fx.commit("entry.env", "empty", "Base");
+    fx.write("other", concat!("DB_PASSWORD", "=#secret123"));
+    let id = fx.git(&["hash-object", "-w", "other"]);
+    fx.git(&["update-index", "--cacheinfo", "120000", &id, "entry.env"]);
+    let found = Repo::open(fx.path()).unwrap().staged_secrets().unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, "entry.env");
+}

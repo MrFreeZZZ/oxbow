@@ -162,6 +162,8 @@ test('incomplete or different inputs do not shift warmups or the pair used for e
     { block: 1, commit_number: 1, reason: 'warmup' },
     { block: 1, commit_number: 5, reason: 'duplicate A' },
   ]);
+  const both = pairedCommits(A, [...B, { ...B.at(-1) }], [paired[0]], 2).small;
+  assert.equal(both.excluded.at(-1).reason, 'duplicate A+B');
   assert.equal(report.metrics.ui_ms.n, 3);
   assert.equal(report.metrics.ui_ms.A.p50, 8);
   assert.equal(report.metrics.ui_ms.B.p50, 108);

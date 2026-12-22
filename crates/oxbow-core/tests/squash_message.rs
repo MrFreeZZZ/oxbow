@@ -264,3 +264,156 @@ fn squash_approval_is_spent_even_when_a_hook_refuses_the_commit() {
     assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
     assert_eq!(fx.git(&["status", "--porcelain"]), "");
 }
+
+#[test]
+fn up_to_date_squash_has_no_commit_or_notes() {
+    let _policy = HOOK_POLICY.read().unwrap();
+    let mut fx = Fixture::new();
+    fx.commit("base", "base\n", "Root");
+    fx.git(&["branch", "feature"]);
+    fx.commit("other", "local\n", "Other work");
+    let repo = Repo::open(fx.path()).unwrap();
+    let head = fx.git(&["rev-parse", "HEAD"]);
+    for message in [None, Some("My squash")] {
+        repo.perform(&squash(message)).unwrap();
+        assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
+        assert!(repo.operation().unwrap().is_none());
+        for file in ["SQUASH_MSG", "OXBOW_SQUASH_SOURCE", "OXBOW_SQUASH_START"] {
+            assert!(!fx.path().join(".git").join(file).exists());
+        }
+    }
+}
+
+#[test]
+fn refresh_does_not_remove_a_squash_being_started() {
+    let _policy = HOOK_POLICY.read().unwrap();
+    let mut fx = fixture(false);
+    let repo = Repo::open(fx.path()).unwrap();
+    let start = format!("refs/heads/feature\n{}\n", fx.git(&["rev-parse", "feature"]));
+    fx.write(".git/OXBOW_SQUASH_START", &start);
+    assert!(repo.operation().unwrap().is_none());
+    assert_eq!(
+        std::fs::read_to_string(fx.path().join(".git/OXBOW_SQUASH_START")).unwrap(),
+        start
+    );
+}
+
+#[test]
+fn continuation_rejects_empty_operation_ids() {
+    let _policy = HOOK_POLICY.read().unwrap();
+    for file in ["REBASE_HEAD", "rebase-merge/onto"] {
+        let mut fx = fixture(false);
+        let id = fx.git(&["rev-parse", "HEAD"]);
+        let repo = Repo::open(fx.path()).unwrap();
+        fx.write(".git/rebase-merge/head-name", "refs/heads/main\n");
+        fx.write("settings", concat!("DB_PASS", "WORD=syntheticSample789\n"));
+        fx.git(&["add", "settings"]);
+        let path = format!(".git/{file}");
+        fx.write(&path, "   \n");
+        assert_eq!(
+            repo.operation().unwrap().unwrap().kind,
+            oxbow_core::OperationKind::Rebase
+        );
+        assert!(matches!(repo.perform(&CONTINUE), Err(Error::Changed(_))), "{file}");
+        fx.write(&path, &id);
+        assert!(matches!(repo.perform(&CONTINUE), Err(Error::Secrets(_))), "{file}");
+    }
+}
+
+#[test]
+fn external_squash_ignores_notes_left_by_an_earlier_operation() {
+    let _policy = HOOK_POLICY.read().unwrap();
+    for finish in ["reset", "commit", "interrupted"] {
+        let mut fx = fixture(false);
+        fx.git(&["switch", "-q", "-c", "next"]);
+        fx.commit("next", "new\n", "New external squash");
+        fx.git(&["switch", "-q", "main"]);
+        let repo = Repo::open(fx.path()).unwrap();
+        assert!(matches!(
+            repo.perform(&squash(Some("Old title"))),
+            Err(Error::Secrets(_))
+        ));
+        let source = fx.path().join(".git/OXBOW_SQUASH_SOURCE");
+        let start = fx.path().join(".git/OXBOW_SQUASH_START");
+        if finish == "interrupted" {
+            std::fs::remove_file(&source).unwrap();
+        }
+        if finish == "commit" {
+            fx.git(&["commit", "-m", "Finished externally"]);
+        } else {
+            fx.git(&["reset", "--merge"]);
+        }
+        fx.git(&["branch", "-D", "feature"]);
+        if finish == "reset" {
+            fx.git(&["branch", "feature", "next"]);
+        }
+        fx.git(&["merge", "--squash", "next"]);
+        if finish == "reset" {
+            // Simulate a filesystem where the note and new message have the same timestamp.
+            let stamp = std::fs::metadata(fx.path().join(".git/SQUASH_MSG"))
+                .unwrap()
+                .modified()
+                .unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&source)
+                .unwrap()
+                .set_modified(stamp)
+                .unwrap();
+        }
+        let op = repo.operation().unwrap().unwrap();
+        assert_eq!(op.squash_source, None);
+        assert_eq!(op.incoming, None);
+        assert_eq!(op.message.as_deref(), Some("New external squash"));
+        assert!(start.exists(), "refresh must not clean up notes");
+        repo.perform(&CONTINUE).unwrap();
+        assert_eq!(fx.git(&["log", "-1", "--format=%s"]), "New external squash");
+        assert!(!start.exists() && !source.exists());
+    }
+}
+
+#[test]
+fn reset_in_oxbow_removes_notes_but_a_deleted_branch_still_blocks_continue() {
+    let _policy = HOOK_POLICY.read().unwrap();
+    let mut fx = fixture(false);
+    let repo = Repo::open(fx.path()).unwrap();
+    assert!(matches!(repo.perform(&squash(None)), Err(Error::Secrets(_))));
+    fx.git(&["branch", "-D", "feature"]);
+    assert!(matches!(repo.perform(&CONTINUE), Err(Error::Changed(_))));
+    // Saving in an editor can replace the file without changing the Git tip.
+    let message = fx.path().join(".git/SQUASH_MSG");
+    let replacement = message.with_extension("tmp");
+    std::fs::write(&replacement, std::fs::read(&message).unwrap()).unwrap();
+    std::fs::rename(replacement, message).unwrap();
+    assert!(matches!(repo.perform(&CONTINUE), Err(Error::Changed(_))));
+    fx.write(".git/SQUASH_MSG", "Edited title\n");
+    assert!(matches!(repo.perform(&CONTINUE), Err(Error::Changed(_))));
+    repo.perform(&Action::Reset {
+        commit: "HEAD".into(),
+        mode: oxbow_core::ResetMode::Hard,
+    })
+    .unwrap();
+    for file in ["SQUASH_MSG", "OXBOW_SQUASH_START", "OXBOW_SQUASH_SOURCE"] {
+        assert!(!fx.path().join(".git").join(file).exists(), "{file}");
+    }
+}
+
+#[test]
+fn two_external_squashes_with_identical_changes_and_titles_cannot_share_approval() {
+    let _policy = HOOK_POLICY.read().unwrap();
+    let mut fx = fixture(false);
+    fx.git(&["switch", "-q", "-c", "next", "feature"]);
+    fx.git(&["commit", "--amend", "--no-edit"]);
+    assert_ne!(fx.git(&["rev-parse", "feature"]), fx.git(&["rev-parse", "next"]));
+    fx.git(&["switch", "-q", "main"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    fx.git(&["merge", "--squash", "feature"]);
+    let warning = repo.perform(&CONTINUE).unwrap_err();
+    let approved = Action::Continue {
+        message: None,
+        secret_approval: Some(repo.explain_failure(&CONTINUE, &warning).secret_approval.unwrap()),
+    };
+    fx.git(&["reset", "--merge"]);
+    fx.git(&["merge", "--squash", "next"]);
+    assert!(matches!(repo.perform(&approved), Err(Error::Changed(_))));
+}

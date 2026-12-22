@@ -25,15 +25,18 @@
   let view: EditorView | undefined;
   let synced = "";
   let caret = $state(0);
-  let validation = $state.raw<{ text: string; problem?: { index: number; message: string } } | null>(null);
+  let validation = $state.raw<{ key: string; problem?: { key: string; index: number; message: string }; failed?: boolean } | null>(null);
+  let queued = $state<string | null>(null);
   function validate(text: string) {
     return check(text, knownSetting, problemOf, themeStore.ready ? id => themeStore.resolve(id, "dark").id === id : undefined,
-      validation?.text === text ? validation.problem : undefined);
+      validation?.problem);
   }
   let checked = $state.raw(untrack(() => validate(text)));
   const dirty = $derived(text !== baseline.text);
-  const checking = $derived(!!checked.secretPatterns?.length && validation?.text !== text);
+  const patternKey = $derived(checked.secretPatterns?.length ? JSON.stringify(checked.secretPatterns) : "");
+  const checking = $derived(!!patternKey && validation?.key !== patternKey);
   const errors = $derived(checked.problems.filter((p) => p.level === "error"));
+  const failed = $derived(!errors.length && !!patternKey && validation?.key === patternKey && validation.failed);
   const described = $derived(checked.problems.find((p) => p.from <= caret && caret <= p.to) ?? errors[0] ?? checked.problems[0] ?? null);
 
   function analyze(state: EditorState) {
@@ -41,12 +44,12 @@
     const result = validate(text);
     const marks = result.problems.filter(({ from, to }) => from < to)
       .map(({ from, to, level }) => Decoration.mark({ class: level }).range(from, to));
-    return { text, result, validation, generation: themeStore.generation, ready: themeStore.ready, marks: Decoration.set(marks, true) };
+    return { text, result, problem: validation?.problem, generation: themeStore.generation, ready: themeStore.ready, marks: Decoration.set(marks, true) };
   }
 
   const analysis = StateField.define({
     create: analyze,
-    update: (current, tr) => tr.docChanged || current.validation !== validation || current.generation !== themeStore.generation || current.ready !== themeStore.ready
+    update: (current, tr) => tr.docChanged || current.problem !== validation?.problem || current.generation !== themeStore.generation || current.ready !== themeStore.ready
       ? analyze(tr.state) : current,
     provide: (field) => EditorView.decorations.from(field, (current) => current.marks),
   });
@@ -109,6 +112,7 @@
           const analyzed = update.state.field(analysis);
           checked = analyzed.result;
           if (!update.docChanged) return;
+          queued = null;
           text = synced = analyzed.text;
           error = null;
         }),
@@ -147,24 +151,31 @@
   });
 
   $effect(() => {
-    const submitted = text;
-    const patterns = checked.secretPatterns;
-    if (!checking || !patterns) return;
+    const key = patternKey;
+    if (!checking) return;
+    const patterns = untrack(() => checked.secretPatterns!);
     let active = true;
     const timer = setTimeout(async () => {
       let problem;
       try {
         const issue = await api.validateSecretPatterns(patterns);
         if (issue) {
-          const message = problemOf("oxbow.secrets.patterns", [patterns[issue.index]]) ?? patternMessage(issue);
-          problem = { index: issue.index, message };
+          const item = patterns[issue.index];
+          const message = problemOf("oxbow.secrets.patterns", [item]) ?? patternMessage(issue, item);
+          problem = { key, index: issue.index, message };
         }
       } catch {
-        problem = { index: 0, message: "Couldn’t check the patterns. Try again." };
+        if (!active || patternKey !== key) return;
+        queued = null;
+        validation = { key, failed: true };
+        return;
       }
-      if (!active || text !== submitted) return;
-      validation = { text: submitted, problem };
-      view?.dispatch({});
+      if (!active || patternKey !== key) return;
+      validation = { key, problem };
+      if (problem) view?.dispatch({});
+      const save = queued === text;
+      queued = null;
+      if (save && !problem) void saveJson();
     }, 150);
     return () => { active = false; clearTimeout(timer); };
   });
@@ -178,9 +189,12 @@
   }
 
   async function saveJson() {
-    if (saving || !dirty || checking) return;
-    if (errors.length) {
-      error = `Fix ${errors.length === 1 ? "the error" : `${errors.length} errors`} to save`;
+    if (saving || (!dirty && !failed)) return;
+    // Keep the link to the offending line visible on Mod+S.
+    if (errors.length) return;
+    if (checking || failed) {
+      queued = dirty ? text : null;
+      if (failed) validation = null;
       return;
     }
     const submitted = text;
@@ -212,16 +226,18 @@
   <div class="json-bar">
     {#if error}
       <span class="error" role="alert">{error}</span>
+    {:else if failed}
+      <span class="error" role="alert">Couldn’t check the patterns. Save to try again.</span>
     {:else if described}
       <button class={["problem-link", { warn: described.level === "warn" }]} onclick={() => goTo(described.from, described.to)} data-tooltip="Go to it">
         Line {lineOf(text, described.from)}: {described.message}{#if checked.problems.length > 1}<span class="more">&nbsp;· {checked.problems.length - 1} more</span>{/if}
       </button>
     {:else}
-      <span class="sub">{dirty ? "Not saved yet" : "Saved"}</span>
+      <span class="sub">{checking ? queued ? "Saving…" : "Checking secret patterns…" : dirty ? "Not saved yet" : "Saved"}</span>
     {/if}
     <span class="spacer"></span>
     <button class="button small" disabled={saving || !dirty} onclick={() => ((text = baseline.text), (error = null))}>Revert</button>
-    <button class="button small primary" disabled={saving || !dirty || checking || errors.length > 0} onclick={saveJson} data-tooltip={errors.length ? "Fix the errors underlined in red to save" : undefined}>Save <span class="keys">{keys("Mod+S")}</span></button>
+    <button class="button small primary" disabled={saving || (!dirty && !failed) || checking || errors.length > 0} onclick={saveJson} data-tooltip={checking ? "Checking secret patterns…" : errors.length ? "Fix the errors underlined in red to save" : undefined}>Save <span class="keys">{keys("Mod+S")}</span></button>
   </div>
 </div>
 

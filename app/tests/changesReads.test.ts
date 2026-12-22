@@ -915,13 +915,17 @@ test("only a rule refresh keeps the picked lines available to the matching hunk"
   pages[0].reply.resolve(page);
   await turn();
   assert.equal(resets, 1);
-  show(2);
+  // The tab stays hidden through both changes and reopens on the same diff.
+  state.invalidateRules(2);
+  state.invalidateRules(3);
+  assert.equal(stops.length, 1);
+  show(3);
   stops[0].resolve();
   await turn();
   pages[1].reply.resolve(page);
   await turn();
   assert.equal(resets, 1);
-  show(2, true);
+  show(3, true);
   pages[2].reply.resolve(page);
   await turn();
   assert.equal(resets, 2);
@@ -954,4 +958,29 @@ test("picked lines follow matching bytes only in the same file and section", () 
   assert.equal(reload()(target, [diff("b", reloaded)]), null);
   assert.equal(reload()(target, [diff("a", { ...reloaded, check: "changed" })]), null);
   assert.notEqual(reload()({ ...target, side: "staged" }, [diff("a", reloaded)])?.hunk, reloaded);
+});
+
+test("hidden sections clear together during a pending file list and reload only on activation", async () => {
+  const { state, section, reads, pages, stops } = setup();
+  const panels = [section("one"), section("two")];
+  const target = { kind: "files", side: "unstaged", paths: ["a"] };
+  const show = (revision: number) => panels.forEach(panel => panel.show(target, false, "", {}, undefined, revision));
+  const first = state.load(tree("a"), 1);
+  reads[0].resolve(null);
+  await first;
+  show(1);
+  for (const page of pages) page.reply.resolve({ diffs: [{ path: "a" }], next: null, files: 1 });
+  await turn();
+  const second = state.load(tree("a"), 2);
+  state.invalidateRules(2, panels);
+  assert.deepEqual(stops[0].lanes, ["changes-section-one", "changes-section-two"]);
+  assert.equal(stops.length, 1);
+  stops[0].resolve();
+  reads[1].resolve(null);
+  await second;
+  assert.equal(pages.length, 2);
+  for (const panel of panels) assert.deepEqual(panel.diffs, []);
+  show(2);
+  await turn();
+  assert.equal(pages.length, 4);
 });

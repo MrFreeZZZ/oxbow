@@ -19,7 +19,7 @@ use crate::{CommandResult, open_in, settings, tab_settings, themes};
 pub(crate) mod preview;
 #[path = "secret_settings.rs"]
 mod secret_settings;
-pub(crate) use secret_settings::validate_secret_settings;
+pub(crate) use secret_settings::PreparedSettings;
 use secret_settings::{ExpectedPatterns, PATTERNS, SecretSettings, SecretStatus};
 
 pub(crate) const DETECT_SYSTEM: &str = "oxbow.theme.detectSystem";
@@ -187,7 +187,7 @@ async fn load_settings(app: &AppHandle, session: &Session) -> CommandResult<AllS
         let file = file?;
         let root = file.parent().expect("settings folder");
         let _guard = themes::install::read_guard(root)?;
-        let values = settings::read(&file)?;
+        let values = PreparedSettings::new(settings::cached(&file)?);
         // A different Oxbow process may have installed the selection since our last event.
         Ok((values, themes::ThemeCatalog::read(root).ok()))
     })
@@ -202,8 +202,8 @@ async fn load_settings(app: &AppHandle, session: &Session) -> CommandResult<AllS
     Ok(refresh_settings(app, session, loaded))
 }
 
-fn refresh_settings(app: &AppHandle, session: &Session, loaded: CommandResult<settings::Settings>) -> AllSettings {
-    let (snapshot, appearance_changed, replace) = settings_snapshot(session, loaded);
+fn refresh_settings(app: &AppHandle, session: &Session, loaded: CommandResult<PreparedSettings>) -> AllSettings {
+    let (snapshot, appearance_changed, replace) = prepared_snapshot(session, loaded);
     if appearance_changed {
         apply_appearance(app, appearance(&snapshot.values));
     }
@@ -217,13 +217,19 @@ fn refresh_settings(app: &AppHandle, session: &Session, loaded: CommandResult<se
 }
 
 fn settings_snapshot(session: &Session, loaded: CommandResult<settings::Settings>) -> (AllSettings, bool, bool) {
-    let (values, problem) = match loaded {
-        Ok(values) => (migrate_theme_settings(values), None),
-        Err(problem) => (serde_json::Map::new(), Some(problem)),
+    prepared_snapshot(session, loaded.map(PreparedSettings::new))
+}
+
+fn prepared_snapshot(session: &Session, loaded: CommandResult<PreparedSettings>) -> (AllSettings, bool, bool) {
+    let (mut prepared, problem) = match loaded {
+        Ok(prepared) => (prepared, None),
+        Err(problem) => (PreparedSettings::unreadable(), Some(problem)),
     };
-    let native = appearance(&values);
+    prepared.values = migrate_theme_settings(prepared.values);
+    let native = appearance(&prepared.values);
     let mut live = session.settings.lock().expect("session lock");
-    let secrets_changed = live.secrets.update(&values, problem.is_some());
+    let secrets_changed = live.secrets.update(&prepared, problem.is_some(), |_| false);
+    let values = prepared.values;
     let replace = live.update_look(&values, |_| false) || live.problem != problem || secrets_changed;
     let appearance_changed = std::mem::replace(&mut live.appearance, native) != native;
     if replace {
@@ -294,23 +300,31 @@ fn stage_change(
     base: Option<&str>,
 ) -> CommandResult<settings::StagedReplace> {
     let staged = settings::stage_settings(file, values)?;
-    // An external editor doesn't take our lock and can save while tabs prepare to close.
-    settings::check_text_base(file, base)?;
+    check_change_base(file, base)?;
     Ok(staged)
 }
 
+fn check_change_base(file: &Path, base: Option<&str>) -> CommandResult<()> {
+    // An external editor doesn't take our lock and can save while tabs prepare to close.
+    if settings::read_text(file)?.as_deref() != base {
+        return Err("Settings changed on disk. Try again.".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
-static POLICY_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static POLICY_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn record_settings_changes(
     session: &Session,
-    settings: &settings::Settings,
+    prepared: &PreparedSettings,
     includes: impl Fn(&str) -> bool,
 ) -> (u64, bool, bool, SecretStatus) {
+    let settings = &prepared.values;
     let mut live = session.settings.lock().expect("session lock");
     let native = appearance(settings);
     let was_unreadable = live.problem.take().is_some();
-    let secrets_changed = live.secrets.update(settings, false);
+    let secrets_changed = live.secrets.update(prepared, false, &includes);
     let replace = live.update_look(settings, includes) || was_unreadable || secrets_changed;
     let appearance_changed = std::mem::replace(&mut live.appearance, native) != native;
     live.revision += 1;
@@ -346,19 +360,52 @@ async fn persist_settings(
     .await
 }
 
-#[tauri::command]
-pub(crate) async fn validate_secret_patterns(patterns: Value) -> CommandResult<Option<PatternProblem>> {
-    // Limit expensive concurrent previews across settings windows. Never compile on the WebView thread.
-    static PREVIEW: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _preview = PREVIEW.lock().await;
-    tokio::task::spawn_blocking(move || secret_settings::decode(&patterns).1)
-        .await
-        .map_err(|_| "Couldn’t validate secret patterns.".to_string())
+static PREVIEW: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Drop the previous sender so an obsolete queued draft releases its JSON immediately.
+fn supersede_preview() -> tokio::sync::oneshot::Receiver<()> {
+    static PENDING: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>> = std::sync::Mutex::new(None);
+    let (sender, cancelled) = tokio::sync::oneshot::channel();
+    *PENDING.lock().expect("preview lock") = Some(sender);
+    cancelled
 }
 
-/// Save a setting (`null` puts it back to its default) and tell every window. Returns the
-/// number of the change. Nothing is written when settings.json can't be read, so the other
-/// settings in it stay.
+pub(crate) fn settings_closed() -> impl Future<Output = bool> {
+    // Let an in-flight compile finish before clearing its cache, unless Settings reopens.
+    let cancelled = supersede_preview();
+    async move {
+        tokio::select! {
+            biased;
+            _ = cancelled => false,
+            _preview = PREVIEW.lock() => oxbow_core::secrets::clear_secret_preview(),
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn validate_secret_patterns(patterns: String) -> CommandResult<Option<PatternProblem>> {
+    settings::check_size(&patterns)?;
+    let preview = tokio::select! {
+        biased;
+        _ = supersede_preview() => return Err("Secret pattern validation was superseded.".into()),
+        preview = PREVIEW.lock() => preview,
+    };
+    tokio::task::spawn_blocking(move || {
+        let _preview = preview;
+        secret_settings::validate_preview(&patterns)
+    })
+    .await
+    .map_err(|_| "Couldn’t validate secret patterns.".to_string())?
+}
+
+#[derive(Serialize)]
+pub(crate) struct SettingSaved {
+    revision: u64,
+    #[serde(flatten)]
+    secrets: SecretStatus,
+}
+
+/// Save a setting (`null` restores its default). The reply and change event carry the same revisions.
 #[tauri::command]
 pub(crate) async fn set_setting(
     app: AppHandle,
@@ -366,10 +413,13 @@ pub(crate) async fn set_setting(
     key: String,
     value: Value,
     expected_patterns: Option<ExpectedPatterns>,
-) -> CommandResult<u64> {
+) -> CommandResult<SettingSaved> {
     let edit = setting_edit(key == PATTERNS, value, expected_patterns);
     let change = write_setting(&app, &session, key, edit).await?;
-    Ok(change.revision)
+    Ok(SettingSaved {
+        revision: change.revision,
+        secrets: change.secrets,
+    })
 }
 
 fn setting_edit(
@@ -410,7 +460,7 @@ fn validate_setting(catalog: &themes::ThemeCatalog, key: &str, value: Value) -> 
 
 struct SettingEdit {
     base: Option<String>,
-    values: settings::Settings,
+    prepared: PreparedSettings,
     value: Value,
     unchanged: bool,
     previous_channel: Option<Channel>,
@@ -443,16 +493,16 @@ fn apply_setting_change(
             values.insert(key.into(), value.clone());
         }
     }
-    validate_secret_settings(&values)?;
+    let prepared = PreparedSettings::checked(values)?;
     // Theme changes never run the repository tab transition before writing settings.
     if !unchanged && theme_setting {
-        stage_change(file, &values, base.as_deref())?
+        stage_change(file, &prepared.values, base.as_deref())?
             .commit()
             .map_err(settings::write_problem)?;
     }
     Ok(SettingEdit {
         base,
-        values,
+        prepared,
         value,
         unchanged,
         previous_channel,
@@ -502,6 +552,16 @@ async fn write_setting(
     publish_setting(app, session, file, key, edit).await
 }
 
+/// A matching on-disk value can still require closing tabs or enabling them again.
+fn pending_tab_mode(session: &Session, edit: &SettingEdit) -> Option<bool> {
+    if !edit.unchanged || edit.previous_channel.is_none() {
+        return None;
+    }
+    let enabled = tab_settings::enabled(&edit.prepared.values);
+    let current = !session.repositories.lock().expect("session lock").tabs_disabled;
+    (enabled != current).then_some(enabled)
+}
+
 async fn publish_setting(
     app: &AppHandle,
     session: &Session,
@@ -509,18 +569,16 @@ async fn publish_setting(
     key: String,
     edit: SettingEdit,
 ) -> CommandResult<SettingChanged> {
+    let sync_tabs = pending_tab_mode(session, &edit);
     let SettingEdit {
         base,
-        values: settings,
+        prepared,
         value,
         unchanged,
         previous_channel,
     } = edit;
-    if let Some(previous_channel) = previous_channel {
-        persist_settings(app, session, file, &settings, base).await?;
-        crate::updates::channel_changed(app, previous_channel, Channel::configured(&settings, Channel::built()));
-    } else if unchanged {
-        let snapshot = refresh_settings(app, session, Ok(settings));
+    if unchanged && previous_channel.is_none() {
+        let snapshot = refresh_settings(app, session, Ok(prepared));
         return Ok(SettingChanged {
             theme_generation: snapshot.theme_generation,
             secrets: snapshot.secrets,
@@ -529,8 +587,27 @@ async fn publish_setting(
             revision: snapshot.revision,
         });
     }
+    // An external writer may already have saved the requested value. Keep the numbered
+    // change event so stale windows accept it, but skip rewriting identical settings.
+    if let Some(enabled) = sync_tabs {
+        tab_settings::persist(app, session, enabled, move || {
+            check_change_base(&file, base.as_deref())?;
+            Ok(|| Ok(()))
+        })
+        .await?;
+    } else if let Some(previous_channel) = previous_channel
+        && !unchanged
+    {
+        persist_settings(app, session, file, &prepared.values, base).await?;
+        crate::updates::channel_changed(
+            app,
+            previous_channel,
+            Channel::configured(&prepared.values, Channel::built()),
+        );
+    }
     let (revision, appearance_changed, replace, secrets) =
-        record_settings_changes(session, &settings, |member| member == key);
+        record_settings_changes(session, &prepared, |member| member == key);
+    let settings = prepared.values;
     if previous_channel.is_some() {
         apply_settings(app, session, &settings, appearance_changed);
     } else if appearance_changed {
@@ -574,7 +651,7 @@ const RESET_GROUPS: &[&[&str]] = &[
     &["oxbow.repositoryTabTags.styles", "oxbow.repositoryTabTags.colors"],
 ];
 
-fn reset_group_file(file: &Path, keys: &[String]) -> CommandResult<settings::Settings> {
+fn reset_group_file(file: &Path, keys: &[String]) -> CommandResult<PreparedSettings> {
     if !RESET_GROUPS
         .iter()
         .any(|group| keys.len() == group.len() && group.iter().all(|member| keys.iter().any(|key| key == member)))
@@ -585,11 +662,11 @@ fn reset_group_file(file: &Path, keys: &[String]) -> CommandResult<settings::Set
     for key in keys {
         settings.remove(key);
     }
-    validate_secret_settings(&settings)?;
-    stage_change(file, &settings, base.as_deref())?
+    let prepared = PreparedSettings::checked(settings)?;
+    stage_change(file, &prepared.values, base.as_deref())?
         .commit()
         .map_err(settings::write_problem)?;
-    Ok(settings)
+    Ok(prepared)
 }
 
 #[derive(Clone, Serialize)]
@@ -615,6 +692,7 @@ pub(crate) async fn reset_settings_group(
             .map_err(|err| err.to_string())??;
     let (revision, appearance_changed, replace, secrets) =
         record_settings_changes(&session, &settings, |member| keys.iter().any(|key| key == member));
+    let settings = settings.values;
     if appearance_changed {
         apply_appearance(&app, appearance(&settings));
     }
@@ -670,7 +748,7 @@ fn group_reset_removes_only_its_keys_from_the_latest_file() {
     original.insert("oxbow.theme.variant".into(), json!("dark"));
     original.insert("oxbow.theme.textContrast".into(), json!(100));
     settings::write(&file, &original).unwrap();
-    let reset = reset_group_file(&file, &keys).unwrap();
+    let reset = reset_group_file(&file, &keys).unwrap().values;
     original = migrate_theme_settings(original);
     for key in &keys {
         original.remove(key);
@@ -682,10 +760,10 @@ fn group_reset_removes_only_its_keys_from_the_latest_file() {
     let mut duplicates = theme_keys.clone();
     duplicates[0] = duplicates[1].clone();
     assert_eq!(
-        reset_group_file(&file, &duplicates).unwrap_err(),
+        reset_group_file(&file, &duplicates).err().unwrap(),
         "Unknown settings group."
     );
-    let reset = reset_group_file(&file, &theme_keys).unwrap();
+    let reset = reset_group_file(&file, &theme_keys).unwrap().values;
     for key in theme_keys {
         original.remove(&key);
     }
@@ -1210,70 +1288,62 @@ pub(crate) async fn save_settings_text(
     base: Option<String>,
     mut text: String,
 ) -> CommandResult<String> {
-    let settings = validated_settings_text(&text)?;
-    let styles = TabTagSetting::Styles;
-    if let Some(value) = settings.get(styles.key())
-        && !value.as_object().is_some_and(|entries| styles.valid_entries(entries))
-    {
-        return Err("Invalid repository tab tag.".into());
+    settings::check_size(&text)?;
+    if let Some(base) = &base {
+        settings::check_size(base)?;
     }
     let _writes = session.settings_writes.lock().await;
     let _guard = themes::install::write_guard(&app).await?;
     let file = settings_file(&app)?;
-    let (file, base) = tokio::task::spawn_blocking(move || {
+    let catalog = session.themes.lock().expect("session lock").clone();
+    let (file, base, before, prepared, text) = tokio::task::spawn_blocking(move || {
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        let prepared = validated_settings_text(&text)?;
+        let styles = TabTagSetting::Styles;
+        if let Some(value) = prepared.values.get(styles.key())
+            && !value.as_object().is_some_and(|entries| styles.valid_entries(entries))
+        {
+            return Err("Invalid repository tab tag.".into());
+        }
         settings::check_text_base(&file, base.as_deref())?;
-        Ok::<_, String>((file, base))
+        let before = base.as_deref().map_or_else(
+            || Some(settings::Settings::new()),
+            |text| serde_json::from_str(text).ok(),
+        );
+        for key in [LIGHT_THEME, DARK_THEME, MANUAL_THEME] {
+            let previous = before.as_ref().and_then(|values| values.get(key));
+            if let Some(value) = prepared.values.get(key)
+                && Some(value) != previous
+            {
+                validate_theme_change(&catalog, &file, key, value.clone(), None)?;
+            }
+        }
+        Ok::<_, String>((file, base, before, prepared, text))
     })
     .await
     .map_err(|err| err.to_string())??;
-    let before = base.as_deref().map_or_else(
-        || Some(settings::Settings::new()),
-        |text| serde_json::from_str(text).ok(),
-    );
-    let mut changes = Vec::new();
-    for key in [LIGHT_THEME, DARK_THEME, MANUAL_THEME] {
-        let previous = before.as_ref().and_then(|values| values.get(key));
-        if let Some(value) = settings.get(key)
-            && Some(value) != previous
-        {
-            changes.push((key, value.clone()));
-        }
-    }
-    if !changes.is_empty() {
-        let catalog = session.themes.lock().expect("session lock").clone();
-        let path = file.clone();
-        tokio::task::spawn_blocking(move || {
-            for (key, value) in changes {
-                validate_theme_change(&catalog, &path, key, value, None)?;
-            }
-            Ok::<_, String>(())
-        })
-        .await
-        .map_err(|err| err.to_string())??;
-    }
-    if !text.ends_with('\n') {
-        text.push('\n');
-    }
     let saved = text.clone();
-    tab_settings::persist(&app, &session, tab_settings::enabled(&settings), move || {
+    tab_settings::persist(&app, &session, tab_settings::enabled(&prepared.values), move || {
         // A tab mode change may have waited for the windows while an external editor saved.
         let mut staged = settings::stage_edited_text(&file, base.as_deref(), &saved)?;
         Ok(move || staged.commit().map_err(settings::write_problem))
     })
     .await?;
-    settings_replaced(&app, &session, before.as_ref(), settings);
+    settings_replaced(&app, &session, before.as_ref(), prepared);
     Ok(text)
 }
 
-fn validated_settings_text(text: &str) -> CommandResult<settings::Settings> {
-    let values = settings::parse(text)?;
-    validate_secret_settings(&values)?;
-    Ok(values)
+fn validated_settings_text(text: &str) -> CommandResult<PreparedSettings> {
+    settings::check_size(text)?;
+    PreparedSettings::checked(settings::parse(text)?)
 }
 
-fn record_replacement(session: &Session, values: settings::Settings, was_unreadable: bool) -> (AllSettings, bool) {
-    let values = migrate_theme_settings(values);
-    let (revision, appearance_changed, _, secrets) = record_settings_changes(session, &values, |_| true);
+fn record_replacement(session: &Session, mut prepared: PreparedSettings, was_unreadable: bool) -> (AllSettings, bool) {
+    prepared.values = migrate_theme_settings(prepared.values);
+    let (revision, appearance_changed, _, secrets) = record_settings_changes(session, &prepared, |_| true);
+    let values = prepared.values;
     (
         AllSettings {
             theme_generation: themes::generation(session),
@@ -1336,7 +1406,7 @@ fn settings_replacement_reconciles_appearance_and_publishes_defaults_after_a_rea
     assert_eq!(repaired.values, manual_light);
     assert!(repaired.problem.is_none());
 
-    let (reset, native) = record_replacement(&session, settings::Settings::new(), true);
+    let (reset, native) = record_replacement(&session, PreparedSettings::new(settings::Settings::new()), true);
     assert!(native);
     assert!(reset.revision > repaired.revision);
     assert!(reset.values.is_empty() && reset.problem.is_none());
@@ -1358,17 +1428,12 @@ fn settings_replacement_reconciles_appearance_and_publishes_defaults_after_a_rea
 }
 
 /// Publish the full file because windows may have seen different settings before a repair.
-fn settings_replaced(
-    app: &AppHandle,
-    session: &Session,
-    before: Option<&settings::Settings>,
-    after: settings::Settings,
-) {
+fn settings_replaced(app: &AppHandle, session: &Session, before: Option<&settings::Settings>, after: PreparedSettings) {
     let built = crate::updates::Channel::built();
     crate::updates::channel_changed(
         app,
         before.map_or(built, |values| crate::updates::Channel::configured(values, built)),
-        crate::updates::Channel::configured(&after, built),
+        crate::updates::Channel::configured(&after.values, built),
     );
     let (snapshot, appearance_changed) = record_replacement(session, after, before.is_none());
     apply_settings(app, session, &snapshot.values, appearance_changed);
@@ -1435,9 +1500,21 @@ pub(crate) async fn restore_default_settings(app: AppHandle, session: State<'_, 
         })
     })
     .await?;
-    settings_replaced(&app, &session, before.as_ref(), settings::Settings::new());
+    settings_replaced(
+        &app,
+        &session,
+        before.as_ref(),
+        PreparedSettings::new(settings::Settings::new()),
+    );
     preview::finish(&app, &session);
     Ok(())
+}
+
+fn read_settings_backup(backup: &Path) -> CommandResult<(String, PreparedSettings)> {
+    let text = settings::read_limited(backup, settings::MAX_SETTINGS)
+        .map_err(|_| "There is no copy of the old settings.".to_owned())?;
+    let after = validated_settings_text(&text)?;
+    Ok((text, after))
 }
 
 /// Bring back the settings that Restore Defaults moved aside.
@@ -1448,15 +1525,13 @@ pub(crate) async fn restore_settings_backup(app: AppHandle, session: State<'_, S
     let file = settings_file(&app)?;
     let backup = settings_backup(&file);
     let (file, backup, before, text, after) = tokio::task::spawn_blocking(move || {
-        let text = settings::read_limited(&backup, settings::MAX_SETTINGS)
-            .map_err(|_| "There is no copy of the old settings.".to_owned())?;
-        let after = validated_settings_text(&text)?;
+        let (text, after) = read_settings_backup(&backup)?;
         let before = settings::read(&file).ok();
         Ok::<_, String>((file, backup, before, text, after))
     })
     .await
     .map_err(|err| err.to_string())??;
-    tab_settings::persist(&app, &session, tab_settings::enabled(&after), move || {
+    tab_settings::persist(&app, &session, tab_settings::enabled(&after.values), move || {
         if settings::read_limited(&backup, settings::MAX_SETTINGS).as_deref().ok() != Some(text.as_str()) {
             return Err("The settings backup changed on disk. Try again.".into());
         }
@@ -1593,6 +1668,29 @@ fn theme_settings_accept_null_and_omit_their_own_default_ids() {
 
 #[cfg(test)]
 #[test]
+fn unchanged_external_tab_settings_still_require_a_mode_transition() {
+    let dir = oxbow_core::cli::private_temp_folder("oxbow-tabs-sync-").unwrap();
+    let file = dir.path().join("settings.json");
+    let session = Session::default();
+    for enabled in [false, true] {
+        let external = format!(r#"{{ "oxbow.windows.repositoryTabs": {enabled}, "other": 1 }}"#);
+        std::fs::write(&file, &external).unwrap();
+        let edit = prepare_setting_change(&file, tab_settings::KEY, |_| Ok(enabled.into())).unwrap();
+        let requested = pending_tab_mode(&session, &edit).unwrap();
+        assert_eq!(requested, enabled);
+        check_change_base(&file, edit.base.as_deref()).unwrap();
+        session
+            .commit_tab_mode(requested, &Default::default(), &[], || Ok(()))
+            .unwrap();
+        assert_eq!(pending_tab_mode(&session, &edit), None);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), external);
+        std::fs::write(&file, "{}").unwrap();
+        assert!(check_change_base(&file, edit.base.as_deref()).is_err());
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn theme_edit_skips_noop_writes_and_notifies_windows_of_external_look() {
     use serde_json::json;
 
@@ -1607,13 +1705,13 @@ fn theme_edit_skips_noop_writes_and_notifies_windows_of_external_look() {
 
     let change = prepare_setting_change(&file, DARK_THEME, |_| Ok(json!("ayu/dark"))).unwrap();
     assert!(change.unchanged && change.previous_channel.is_none());
-    let (snapshot, native, publish) = settings_snapshot(&session, Ok(change.values));
+    let (snapshot, native, publish) = settings_snapshot(&session, Ok(change.prepared.values));
     assert!(publish && native);
     assert_eq!(snapshot.revision, 1);
     assert_eq!(snapshot.values[MANUAL_THEME], "github/light");
     assert_eq!(appearance(&snapshot.values), Some(Theme::Light));
     let repeated = prepare_setting_change(&file, DARK_THEME, |_| Ok(json!("ayu/dark"))).unwrap();
-    let (same, native, publish) = settings_snapshot(&session, Ok(repeated.values));
+    let (same, native, publish) = settings_snapshot(&session, Ok(repeated.prepared.values));
     assert!(!publish && !native);
     assert_eq!(same.revision, snapshot.revision);
     assert!(prepare_setting_change(&file, MANUAL_THEME, |_| Ok(json!("ayu/dark"))).is_err());
@@ -1636,18 +1734,19 @@ fn theme_edit_skips_noop_writes_and_notifies_windows_of_external_look() {
     assert!(!change.unchanged && change.value.is_null());
     latest.remove(MANUAL_THEME);
     assert_eq!(settings::read(&file).unwrap(), latest);
-    assert_eq!(change.values, latest);
+    assert_eq!(change.prepared.values, latest);
     assert!(!next.exists());
     assert!(settings::check_text_base(&file, editor_base.as_deref()).is_err());
-    let (revision, native, replace, _) = record_settings_changes(&session, &change.values, |key| key == MANUAL_THEME);
+    let (revision, native, replace, _) = record_settings_changes(&session, &change.prepared, |key| key == MANUAL_THEME);
     assert_eq!(revision, snapshot.revision + 1);
     assert!(native && replace);
-    assert_eq!(appearance(&change.values), Some(Theme::Dark));
+    assert_eq!(appearance(&change.prepared.values), Some(Theme::Dark));
 
     // Publishing a non-theme setting does not replace the rest of the window's settings.
     let edit = prepare_setting_change(&file, "external", |_| Ok(json!(false))).unwrap();
     assert!(edit.previous_channel.is_some());
-    let (next_revision, native, replace, _) = record_settings_changes(&session, &edit.values, |key| key == "external");
+    let (next_revision, native, replace, _) =
+        record_settings_changes(&session, &edit.prepared, |key| key == "external");
     assert_eq!(next_revision, revision + 1);
     assert!(!native && !replace);
 
@@ -1679,7 +1778,7 @@ fn legacy_default_only_is_removed_on_the_next_effective_save() {
     );
     std::fs::write(&file, original).unwrap();
     let keys = RESET_GROUPS[1].iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
-    assert!(reset_group_file(&file, &keys).unwrap().is_empty());
+    assert!(reset_group_file(&file, &keys).unwrap().values.is_empty());
     assert!(settings::read(&file).unwrap().is_empty());
 }
 
@@ -1722,7 +1821,7 @@ mod installed_themes {
             validate_theme_change(&catalog, &file, DARK_THEME, json!(ID), prev)
         })
         .unwrap();
-        assert_eq!(change.values[DARK_THEME], ID);
+        assert_eq!(change.prepared.values[DARK_THEME], ID);
         assert_eq!(settings::read(&file).unwrap()[DARK_THEME], ID);
         assert_eq!(
             code_theme_warmup_target("settings", ID, &session).as_deref(),
@@ -1780,7 +1879,7 @@ mod installed_themes {
         std::fs::remove_file(dir.path().join("themes/packages/p1/r1/soft.json")).unwrap();
         assert!(catalog.entry(ID).unwrap().payload(dir.path()).unwrap().is_none());
         let change = prepare_setting_change(&file, DETECT_SYSTEM, |_| Ok(json!(false))).unwrap();
-        assert_eq!(appearance(&change.values), Some(Theme::Light));
+        assert_eq!(appearance(&change.prepared.values), Some(Theme::Light));
         assert_eq!(settings::read(&file).unwrap()[MANUAL_THEME], ID);
     }
 

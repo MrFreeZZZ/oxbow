@@ -29,6 +29,7 @@ const cls = source.slice(source.indexOf("const tabTagSaveKey"), source.indexOf("
 const compiled = compileModule(ts.transpile(cls, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), { filename: "prefs.svelte.js", generate: "client" }).js.code
   .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
 let revision = 0;
+let rulesRevision = 0;
 let stored: Record<string, unknown> = {};
 type SettingChange = { key: string; value: unknown; revision: number };
 type GroupReset = { keys: readonly string[]; revision: number };
@@ -57,12 +58,13 @@ const api = {
     if (readReply) await readReply;
     return snapshot;
   },
-  setSetting: async (key: string, value: unknown) => {
+  setSetting: async (key: string, value: unknown, _expected?: { revision: number; patterns: unknown }) => {
     await saving;
     if (fail) throw new Error("Disk full");
     if (key === "oxbow.background.intensity") intensityWrites.push(value);
     if (value === null) delete stored[key]; else stored[key] = value;
-    return ++revision;
+    if (key === "oxbow.commit.checkSecrets" || key === "oxbow.secrets.patterns") rulesRevision++;
+    return { revision: ++revision, secretRulesRevision: rulesRevision, secretPatternsProblem: null };
   },
   resetSettingsGroup: async (keys: readonly string[]) => {
     resetRequests++;
@@ -1256,3 +1258,43 @@ test("a package change retires an open preview of the old revision, even if the 
   assert.equal(otherWindow.secretRulesRevision, 10);
   assert.deepEqual(original, { revision: 7, patterns });
 }
+
+test("pattern edits queue their opening snapshot and consume the command status without rereading settings", async () => {
+  const key = "oxbow.secrets.patterns";
+  const opening = prefs.patternSnapshot();
+  const first = [{ kind: "name", pattern: "ONE" }];
+  const second = [{ kind: "name", pattern: "TWO" }];
+  const firstStarted = Promise.withResolvers<void>();
+  const firstReply = Promise.withResolvers<void>();
+  const requests: unknown[] = [];
+  const original = api.setSetting;
+  const before = settingsReads;
+  const saved = { revision: ++revision, secretRulesRevision: opening.revision + 1, secretPatternsProblem: null };
+  api.setSetting = async (name, value, expected) => {
+    requests.push({ name, value, expected });
+    if (requests.length === 1) {
+      firstStarted.resolve();
+      await firstReply.promise;
+      return saved;
+    }
+    throw new Error("Secret patterns changed.");
+  };
+  try {
+    const pending = prefs.savePatterns(opening, first);
+    await firstStarted.promise;
+    const stale = assert.rejects(prefs.savePatterns(opening, second), /Secret patterns changed/);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(requests, [{ name: key, value: first, expected: opening }]);
+    firstReply.resolve();
+    await Promise.all([pending, stale]);
+    assert.deepEqual(requests[1], { name: key, value: second, expected: opening });
+    assert.equal(settingsReads, before);
+    assert.deepEqual(prefs.patternSnapshot(), { revision: saved.secretRulesRevision, patterns: first });
+    emit("settings-changed", { key, value: first, ...saved });
+    assert.deepEqual(otherWindow.patternSnapshot(), prefs.patternSnapshot());
+    assert.equal(settingsReads, before);
+  } finally {
+    firstReply.resolve();
+    api.setSetting = original;
+  }
+});

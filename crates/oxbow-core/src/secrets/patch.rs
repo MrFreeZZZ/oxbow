@@ -1,5 +1,8 @@
 //! Incremental parser for the zero-context patch from Git's staged diff.
-use super::{LINE_LIMIT, MAX_FINDINGS, PatchPath, RuleSet, SecretFinding, SecretReport, new_path, scan_error};
+use super::{
+    LINE_LIMIT, MAX_FINDINGS, PatchPath, RuleSet, SecretFinding, SecretReport, Syntax, first_hit, new_path, scan_error,
+    syntax,
+};
 use crate::cli::check_stop;
 use crate::error::{Error, Result};
 
@@ -52,6 +55,8 @@ struct File {
     phase: Phase,
     header: Header,
     path: Option<PatchPath>,
+    format: Syntax,
+    decoded: String,
     gitlink: bool,
     line: u32,
     old_left: u32,
@@ -98,6 +103,11 @@ impl<'a> PatchScanner<'a> {
                         "oversized diff header"
                     }));
                 }
+                if self.pending.is_empty() && data.len() < part.len() {
+                    let line = data.strip_suffix(b"\r").unwrap_or(data);
+                    self.file.read(line, self.rules, &mut self.report)?;
+                    continue;
+                }
                 // Near the limit avoid doubling a nearly full 8 MiB buffer for CRLF.
                 if len > self.pending.capacity() && self.pending.capacity() > LINE_LIMIT / 2 {
                     self.pending.reserve_exact(LINE_LIMIT + 2 - self.pending.len());
@@ -139,6 +149,26 @@ fn range(field: &str, sign: char) -> Result<(u32, u32)> {
     Ok((begin, count))
 }
 
+// Keep valid UTF-8 borrowed. For arbitrary blobs reuse one decoding buffer
+// per file instead of allocating for every short run between binary LFs.
+fn added_text<'a>(bytes: &'a [u8], decoded: &'a mut String) -> &'a str {
+    let mut chunks = bytes.utf8_chunks();
+    let Some(first) = chunks.next() else {
+        return "";
+    };
+    if first.invalid().is_empty() {
+        return first.valid();
+    }
+    decoded.clear();
+    for chunk in std::iter::once(first).chain(chunks) {
+        decoded.push_str(chunk.valid());
+        if !chunk.invalid().is_empty() {
+            decoded.push(char::REPLACEMENT_CHARACTER);
+        }
+    }
+    decoded
+}
+
 impl File {
     fn complete(&self) -> Result<()> {
         if self.phase == Phase::AwaitHunk
@@ -152,7 +182,15 @@ impl File {
     }
 
     fn read(&mut self, line: &[u8], rules: &RuleSet, report: &mut SecretReport) -> Result<()> {
-        if line.starts_with(b"diff --git ") {
+        if line
+            .strip_prefix(b"* Unmerged path ")
+            .is_some_and(|path| !path.is_empty())
+        {
+            // An unmerged entry has no stage-zero content. Keep checking
+            // unrelated staged files, but never swallow a truncated hunk.
+            self.complete()?;
+            *self = Self::default();
+        } else if line.starts_with(b"diff --git ") {
             self.complete()?;
             *self = Self {
                 phase: Phase::Header,
@@ -177,7 +215,9 @@ impl File {
             if let Some(path) = line.strip_prefix(b"+++ ") {
                 if path != b"/dev/null" {
                     // With core.quotePath enabled Git encodes non-UTF8 names as octal escapes.
-                    self.path = Some(new_path(std::str::from_utf8(path).map_err(|_| invalid())?)?);
+                    let path = new_path(std::str::from_utf8(path).map_err(|_| invalid())?)?;
+                    self.format = syntax(Some(&path.name));
+                    self.path = Some(path);
                 }
                 self.phase = Phase::AwaitHunk;
             } else if line.starts_with(b"new file mode ") {
@@ -190,7 +230,9 @@ impl File {
                 self.header = self.header.after_index(ids);
             } else if line.starts_with(b"new mode ") || line.starts_with(b"rename to ") {
                 self.header = Header::MetadataOnly;
-                self.gitlink = line.ends_with(b" 160000");
+                if line.starts_with(b"new mode ") {
+                    self.gitlink = line.ends_with(b" 160000");
+                }
             } else if line.starts_with(b"--- ") {
                 self.header = Header::NeedsHunks;
             } else if ![
@@ -213,8 +255,9 @@ impl File {
                         return Err(scan_error("an added line exceeds 8 MiB"));
                     }
                     if !self.gitlink
+                        && !report.truncated
                         && let Some((kind, _)) =
-                            rules.check_line(&String::from_utf8_lossy(&line[1..]), Some(&path.name))
+                            first_hit(added_text(&line[1..], &mut self.decoded), self.format, &rules.own)
                     {
                         if report.findings.len() == MAX_FINDINGS {
                             report.truncated = true;
@@ -328,6 +371,38 @@ mod tests {
                 assert_eq!(report.findings[0].path, "after");
                 assert_eq!(report.findings[0].line, 1);
             }
+        }
+    }
+
+    #[test]
+    fn non_utf8_lines_reuse_storage_and_keep_visible_tokens() {
+        let mut decoded = String::new();
+        for line in [
+            &b"before\xffafter\xe2\x82"[..],
+            b"",
+            b"\xff",
+            b"\xf0\x90\x80\x80",
+            b"text",
+            b"a\xff\xfe\x00z",
+        ] {
+            assert_eq!(added_text(line, &mut decoded), String::from_utf8_lossy(line));
+        }
+        let mut patch = FIRST.as_bytes().to_vec();
+        patch.extend_from_slice(b"+\0\xff ");
+        patch.extend_from_slice(KEY.as_bytes());
+        assert_eq!(scan(&patch, 2).unwrap().findings.len(), 1);
+    }
+
+    #[test]
+    fn unmerged_paths_and_renames_do_not_hide_additions() {
+        let patch = format!(
+            "* Unmerged path foo\ndiff --git a/x b/f\nrename from x\nrename to f 160000\n--- a/x\n+++ b/f 160000\n@@ -0,0 +1 @@\n+{KEY}\n* Unmerged path bar\n"
+        );
+        for chunk in [1, 17, 4096] {
+            let report = scan(patch.as_bytes(), chunk).unwrap();
+            assert_eq!(report.findings.len(), 1);
+            assert_eq!(report.findings[0].path, "f 160000");
+            assert!(scan(format!("{FIRST}* Unmerged path foo\n").as_bytes(), chunk).is_err());
         }
     }
 

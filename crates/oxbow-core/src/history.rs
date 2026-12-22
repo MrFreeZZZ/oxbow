@@ -1057,7 +1057,7 @@ impl Repo {
         let targets = Self::read_fetch_targets(&repo, self.workdir(), None, true);
         let remotes: Vec<_> = targets.iter().map(|target| target.name().to_owned()).collect();
         let stashes = self.stashes()?;
-        let operation = self.operation_with(&head, &refs).unwrap_or_else(|err| {
+        let operation = self.operation_with(&head, Some(&refs)).unwrap_or_else(|err| {
             note(ReadPart::Operation, err);
             None
         });

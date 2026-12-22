@@ -136,13 +136,16 @@ fn write_text(file: &Path, text: &str) -> Result<(), String> {
 }
 
 pub(crate) fn stage_settings(file: &Path, settings: &Settings) -> Result<StagedReplace, String> {
-    let text = serde_json::to_string_pretty(settings).map_err(|err| err.to_string())?;
-    let text = text + "\n";
-    check_size(&text)?;
-    stage_replace(file, &text).map_err(write_problem)
+    stage_replace(file, &settings_text(settings)?).map_err(write_problem)
 }
 
-fn check_size(text: &str) -> Result<(), String> {
+pub(crate) fn settings_text(settings: &Settings) -> Result<String, String> {
+    let text = serde_json::to_string_pretty(settings).map_err(|err| err.to_string())? + "\n";
+    check_size(&text)?;
+    Ok(text)
+}
+
+pub(crate) fn check_size(text: &str) -> Result<(), String> {
     if text.len() > MAX_SETTINGS {
         return Err("Settings exceed 8 MiB.".into());
     }
@@ -182,7 +185,7 @@ pub(crate) fn stage_unique(file: &Path, text: &str) -> std::io::Result<StagedRep
     stage_at(file, next, text)
 }
 
-fn stage_at(file: &Path, next: PathBuf, text: &str) -> std::io::Result<StagedReplace> {
+pub(crate) fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -190,7 +193,11 @@ fn stage_at(file: &Path, next: PathBuf, text: &str) -> std::io::Result<StagedRep
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let file_out = options.open(&next)?;
+    options.open(path)
+}
+
+fn stage_at(file: &Path, next: PathBuf, text: &str) -> std::io::Result<StagedReplace> {
+    let file_out = create_private(&next)?;
     let replace = StagedReplace {
         file: file.to_owned(),
         next,

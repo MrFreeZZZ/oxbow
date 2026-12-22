@@ -55,7 +55,13 @@ async function withMcpServer(mcpServer, run) {
     stdio: ['pipe', 'pipe', 'inherit'], timeout: 45_000,
   });
   await once(server, 'spawn');
+  const closed = once(server, 'close');
   const stream = createInterface({ input: server.stdout });
+  let inputError;
+  server.stdin.on('error', error => {
+    inputError = error;
+    stream.close();
+  });
   const lines = stream[Symbol.asyncIterator]();
   let id = 0;
   const send = (payload) => server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...payload })}\n`);
@@ -65,6 +71,7 @@ async function withMcpServer(mcpServer, run) {
     send({ id: requestId, method, params });
     for (;;) {
       const { done, value } = await lines.next();
+      if (inputError) throw inputError;
       if (done) throw new Error(`Tauri MCP server stopped during ${method}`);
       const response = JSON.parse(value);
       if (response.id !== requestId) continue;
@@ -81,6 +88,8 @@ async function withMcpServer(mcpServer, run) {
     stream.close();
     server.stdin.end();
     server.kill();
+    const force = setTimeout(() => server.kill('SIGKILL'), 2_000);
+    try { await closed; } finally { clearTimeout(force); }
   }
 }
 
@@ -100,7 +109,7 @@ export function listMcpTools() {
 // Keep the known-good schemas independent of the installed server, including parameter descriptions.
 export function assertMcpTools(tools) {
   const expected = JSON.parse(readFileSync(join(mcpDirectory, 'tools.json')));
-  const byName = (a, b) => a.name.localeCompare(b.name);
+  const byName = (a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
   assert.deepEqual(tools.toSorted(byName), expected.sort(byName));
 }
 
@@ -125,7 +134,9 @@ export async function checkTauriMcp({ identifier = mcpTestIdentifier, version, s
     assert.equal(state.app.identifier, identifier);
     if (version) assert.equal(state.app.version, version);
     const window = { appIdentifier: identifier, windowId: 'main' };
-    await tool('webview_wait_for', { ...window, type: 'selector', value: 'button', timeout: 8000 });
+    // Welcome renders its buttons before the asynchronous recent list has loaded.
+    const ready = expectWelcome ? { type: 'text', value: 'No repositories yet' } : { type: 'selector', value: 'button' };
+    await tool('webview_wait_for', { ...window, ...ready, timeout: 8000 });
     const snapshot = await tool('webview_dom_snapshot', { ...window, type: 'accessibility' });
     assert.match(snapshot, /\bbutton\b/i, 'Oxbow did not render any buttons');
     if (expectWelcome) assert.match(snapshot, /No repositories yet/u, 'Smoke launch did not open a clean Welcome screen');

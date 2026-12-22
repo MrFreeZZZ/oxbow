@@ -34,6 +34,13 @@ test("only complete reports can unstage unambiguous files", async () => {
   assert.equal(request.always, true);
   assert.deepEqual(request.action, { ...action, secretApproval: "one-attempt" });
   assert.deepEqual(reviewedAction(request.action!), action);
+  const single = report();
+  single.secrets = single.secrets!.slice(0, 1);
+  delete single.secrets[0].canUnstage;
+  assert.ok(secretRecovery(single, action, attempt).button?.blocked);
+  assert.equal(secretRecovery(single, action, attempt).title, "Possible Password in demo");
+  assert.equal(secretRecovery({ ...single, secrets: [] }, action, attempt).title, "Possible secrets in staged changes");
+  assert.equal(full.title, "Possible secrets in demo");
   const unsafe = report();
   unsafe.secrets![49].canUnstage = false;
   assert.ok(secretRecovery(unsafe, action, attempt).button?.blocked);
@@ -68,28 +75,30 @@ test("a stopped first commit leaves Publish untouched until the repository is re
   const handler = source.slice(source.indexOf("async function go()"), source.indexOf("function onKey("));
   for (const publishing of [true, false]) {
     for (const stopped of [report(true), { secrets: [], secretScanError: "Incomplete scan" }, { secrets: [] }]) {
-      const events: string[] = [];
-      const context = {
-        publishing, labPublishing: !publishing, toPublish: {}, toLab: {}, labPlace: { account: { host: "test.invalid" } },
-        options: { branch: "main" }, reportSize,
-        api: {
-          createRepo: async () => ({ path: "/demo", ...stopped }),
-          githubPublish: async () => events.push("github"),
-          gitlabPublish: async () => events.push("gitlab"),
-        },
-        onClose: () => events.push("close"),
-        onDone: (path: string) => events.push(path),
-        scope: { confirm: { show: async (request: Request, failure: Failure) => {
-          const recovery = request.recover!(failure)!;
-          events.push(recovery.act!.label);
-          await recovery.act!.run();
-        } } },
-      };
-      const go = Function(...Object.keys(context), "let running, plan, made, invalid, failure, phase; " +
-        ts.transpile(handler, { target: ts.ScriptTarget.ES2022 }) + "; return go;")(...Object.values(context));
-      await go();
-      assert.deepEqual(events, stopped.secrets?.length || "secretScanError" in stopped
-        ? ["close", "Open Changes", "/demo"] : [publishing ? "github" : "gitlab", "/demo"]);
+      for (const busy of [true, false]) {
+        const events: string[] = [];
+        const context = {
+          publishing, labPublishing: !publishing, toPublish: {}, toLab: {}, labPlace: { account: { host: "test.invalid" } },
+          options: { branch: "main" }, reportSize,
+          api: {
+            createRepo: async () => ({ path: "/demo", ...stopped }),
+            githubPublish: async () => events.push("github"),
+            gitlabPublish: async () => events.push("gitlab"),
+          },
+          onClose: () => events.push("close"),
+          onDone: (path: string) => events.push(path),
+          scope: { confirm: { request: busy ? {} : null, show: async (request: Request, failure: Failure) => {
+            const recovery = request.recover!(failure)!;
+            events.push(recovery.act!.label);
+            await recovery.act!.run();
+          } } },
+        };
+        const go = Function(...Object.keys(context), "let running, plan, made, invalid, failure, phase; " +
+          ts.transpile(handler, { target: ts.ScriptTarget.ES2022 }) + "; return go;")(...Object.values(context));
+        await go();
+        assert.deepEqual(events, stopped.secrets?.length || "secretScanError" in stopped
+          ? busy ? [] : ["close", "Open Changes", "/demo"] : [publishing ? "github" : "gitlab", "/demo"]);
+      }
     }
   }
 });

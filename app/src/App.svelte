@@ -2788,7 +2788,7 @@
       alive = false;
       ci.clear();
       clearTimeout(slideTimer);
-      if (scoped) session.dispose();
+      if (scoped) { confirm.dispose(); session.dispose(); }
     };
   });
 </script>

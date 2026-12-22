@@ -1,6 +1,6 @@
 //! Publish the switch and all compiled rules together. Readers hold an Arc,
 //! never the settings lock, while scanning Git output.
-use regex::{Regex, RegexBuilder};
+use regex::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
 use serde::Serialize;
 use std::sync::{Arc, LazyLock, RwLock};
 
@@ -13,6 +13,7 @@ pub enum PatternIssue {
     Duplicate,
     Invalid,
     Unreadable,
+    InvalidToggle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -27,6 +28,93 @@ pub(super) enum OwnRule {
     Text { text: Regex, label: String },
 }
 
+pub const MAX_SECRET_PATTERNS: usize = 256;
+pub const MAX_SECRET_PATTERN_BYTES: usize = 2048;
+const REGEX_LIMIT: usize = 256 * 1024;
+const MAX_WILDCARDS: usize = 64;
+
+// Use a combined automaton for the common no-match case. A collection of
+// individually valid expressions can exceed its cap: fall back to those
+// expressions without weakening either detection or masking.
+#[derive(Default)]
+pub(super) struct OwnRules {
+    rules: Vec<OwnRule>,
+    texts: Option<RegexSet>,
+    names: Option<RegexSet>,
+    pub(super) has_names: bool,
+}
+
+impl From<Vec<OwnRule>> for OwnRules {
+    fn from(rules: Vec<OwnRule>) -> Self {
+        let combined = |names: bool| {
+            let patterns: Vec<_> = rules
+                .iter()
+                .filter_map(|rule| match rule {
+                    OwnRule::Name { name, .. } if names => Some(name.as_str()),
+                    OwnRule::Text { text, .. } if !names => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if patterns.len() < 2 {
+                return None;
+            }
+            RegexSetBuilder::new(patterns)
+                .case_insensitive(names)
+                .size_limit(2 * 1024 * 1024)
+                .dfa_size_limit(REGEX_LIMIT)
+                .build()
+                .ok()
+        };
+        Self {
+            texts: combined(false),
+            names: combined(true),
+            has_names: rules.iter().any(|rule| matches!(rule, OwnRule::Name { .. })),
+            rules,
+        }
+    }
+}
+
+impl OwnRules {
+    pub(super) fn texts(&self, line: &str) -> impl Iterator<Item = (&Regex, &str)> {
+        let mut candidates = None;
+        let mut rules = self.rules.as_slice();
+        if let Some(set) = &self.texts {
+            if set.is_match(line) {
+                candidates = Some(set.matches(line));
+            } else {
+                rules = &[];
+            }
+        }
+        rules
+            .iter()
+            .filter_map(|rule| match rule {
+                OwnRule::Text { text, label } => Some((text, label.as_str())),
+                _ => None,
+            })
+            .enumerate()
+            .filter_map(move |(i, rule)| candidates.as_ref().is_none_or(|m| m.matched(i)).then_some(rule))
+    }
+
+    pub(super) fn name(&self, key: &str) -> Option<&str> {
+        if !self.has_names {
+            return None;
+        }
+        let bare = key.rsplit_once('.').map(|(_, suffix)| suffix);
+        if let Some(set) = &self.names
+            && !set.is_match(key)
+            && !bare.is_some_and(|s| set.is_match(s))
+        {
+            return None;
+        }
+        self.rules.iter().find_map(|rule| match rule {
+            OwnRule::Name { name, label } if name.is_match(key) || bare.is_some_and(|s| name.is_match(s)) => {
+                Some(label.as_str())
+            }
+            _ => None,
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct RuleSet {
     pub enabled: bool,
@@ -36,7 +124,7 @@ pub(crate) struct RuleSet {
     // replaceable on the next read, unlike masks from a fully valid policy.
     partial: bool,
     patterns: Arc<[SecretPattern]>,
-    pub(super) own: Arc<[OwnRule]>,
+    pub(super) own: Arc<OwnRules>,
 }
 
 static CURRENT: LazyLock<RwLock<Arc<RuleSet>>> = LazyLock::new(|| RwLock::new(Arc::new(RuleSet::build(&[], []))));
@@ -56,7 +144,8 @@ struct Preview {
     rules: RuleSet,
 }
 
-static PREVIEW: RwLock<Option<Arc<Preview>>> = RwLock::new(None);
+// A publication or a closing editor invalidates in-flight validation too.
+static PREVIEW: RwLock<(u64, Option<Arc<Preview>>)> = RwLock::new((0, None));
 
 // Match String.trim() in both settings editors, including BOM and excluding NEL.
 fn normalized_text(pattern: &str) -> &str {
@@ -68,13 +157,27 @@ impl RuleSet {
         let mut problem = None;
         let reusable = previous
             .into_iter()
-            .flat_map(|set| set.patterns.iter().zip(set.own.iter()))
+            .flat_map(|set| set.patterns.iter().zip(set.own.rules.iter()))
             .map(|(pattern, rule)| ((pattern.kind, pattern.pattern.as_str()), rule))
             .collect::<std::collections::HashMap<_, _>>();
         let mut own = Vec::new();
         let mut normalized = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for (index, pattern) in patterns.iter().enumerate() {
+            if index == MAX_SECRET_PATTERNS {
+                problem.get_or_insert(PatternProblem {
+                    index,
+                    reason: PatternIssue::Invalid,
+                });
+                break;
+            }
+            if pattern.pattern.len() > MAX_SECRET_PATTERN_BYTES {
+                problem.get_or_insert(PatternProblem {
+                    index,
+                    reason: PatternIssue::Invalid,
+                });
+                continue;
+            }
             let text = normalized_text(&pattern.pattern);
             let issue = if text.is_empty() {
                 PatternIssue::Empty
@@ -102,7 +205,7 @@ impl RuleSet {
             problem,
             partial: false,
             patterns: normalized.into(),
-            own: own.into(),
+            own: Arc::new(own.into()),
         }
     }
 
@@ -111,7 +214,7 @@ impl RuleSet {
         if current.problem.is_none() && current.patterns.as_ref() == patterns {
             return (*current).clone();
         }
-        let cached = PREVIEW.read().expect("secret preview lock").clone();
+        let (generation, cached) = PREVIEW.read().expect("secret preview lock").clone();
         if let Some(previous) = &cached
             && previous.input.as_ref() == patterns
         {
@@ -120,21 +223,29 @@ impl RuleSet {
         // Build outside both locks. A late preview can at worst cause a cache miss.
         let previous = cached.as_ref().map(|preview| &preview.rules);
         let prepared = Self::build(patterns, std::iter::once(current.as_ref()).chain(previous));
+        if patterns.len() > MAX_SECRET_PATTERNS || patterns.iter().any(|p| p.pattern.len() > MAX_SECRET_PATTERN_BYTES) {
+            return prepared;
+        }
         let input = if prepared.patterns.as_ref() == patterns {
             prepared.patterns.clone()
         } else {
             patterns.into()
         };
-        *PREVIEW.write().expect("secret preview lock") = Some(Arc::new(Preview {
-            input,
-            rules: prepared.clone(),
-        }));
+        let mut preview = PREVIEW.write().expect("secret preview lock");
+        if preview.0 == generation {
+            preview.1 = Some(Arc::new(Preview {
+                input,
+                rules: prepared.clone(),
+            }));
+        }
         prepared
     }
 
-    fn publish(mut self) {
+    fn publish(mut self) -> u64 {
         let mut current = CURRENT.write().expect("secret patterns lock");
-        if let Some(problem) = self.problem {
+        if let Some(problem) = self.problem
+            && problem.reason != PatternIssue::InvalidToggle
+        {
             let unreadable = problem.reason == PatternIssue::Unreadable && self.patterns.is_empty();
             if !current.patterns.is_empty() && (!current.partial || unreadable) {
                 self.patterns.clone_from(&current.patterns);
@@ -151,15 +262,19 @@ impl RuleSet {
             && (!self.partial
                 || current
                     .own
+                    .rules
                     .iter()
                     .map(OwnRule::label)
-                    .eq(self.own.iter().map(OwnRule::label)))
+                    .eq(self.own.rules.iter().map(OwnRule::label)))
         {
-            return;
+            return current.revision;
         }
         self.revision = current.revision + 1;
+        let revision = self.revision;
         *current = Arc::new(self);
-        crate::perform::clear_approvals();
+        drop(current);
+        crate::perform::expire_older_approvals(revision);
+        revision
     }
 }
 
@@ -173,14 +288,47 @@ pub fn set_secrets_check(enabled: bool, patterns: &[SecretPattern]) {
 
 /// An unreadable settings file has no trustworthy off switch.
 pub fn set_secret_policy(enabled: bool, patterns: &[SecretPattern], problem: Option<PatternProblem>) {
-    let current = rules_snapshot();
-    if current.enabled == enabled && current.problem == problem && current.patterns.as_ref() == patterns {
-        return;
+    PreparedPolicy::new(enabled, patterns, problem).publish();
+}
+
+/// Invalidate pending compiles and report whether a cached draft was released.
+pub fn clear_secret_preview() -> bool {
+    let old = {
+        let mut preview = PREVIEW.write().expect("secret preview lock");
+        preview.0 = preview.0.wrapping_add(1);
+        preview.1.take()
+    };
+    old.is_some()
+}
+
+/// Prepare outside the application's settings lock. Only publication changes
+/// the rules seen by scans and console redaction.
+#[derive(Clone)]
+pub struct PreparedPolicy(RuleSet);
+
+impl PreparedPolicy {
+    pub fn new(enabled: bool, patterns: &[SecretPattern], problem: Option<PatternProblem>) -> Self {
+        let mut next = RuleSet::prepare(patterns);
+        next.enabled = enabled;
+        if let Some(problem) = problem
+            && next
+                .problem
+                .is_none_or(|issue| problem.reason != PatternIssue::InvalidToggle && problem.index <= issue.index)
+        {
+            next.problem = Some(problem);
+        }
+        Self(next)
     }
-    let mut next = RuleSet::prepare(patterns);
-    next.enabled = enabled;
-    next.problem = problem.or(next.problem);
-    next.publish();
+
+    pub fn problem(&self) -> Option<PatternProblem> {
+        self.0.problem
+    }
+
+    pub fn publish(&self) -> u64 {
+        let revision = self.0.clone().publish();
+        clear_secret_preview();
+        revision
+    }
 }
 
 impl OwnRule {
@@ -218,7 +366,7 @@ fn label(index: usize, kind: PatternKind) -> String {
 
 pub(super) fn compile((index, pattern): (usize, &SecretPattern)) -> Option<OwnRule> {
     let text = normalized_text(&pattern.pattern);
-    if text.is_empty() {
+    if text.is_empty() || pattern.pattern.len() > MAX_SECRET_PATTERN_BYTES {
         return None;
     }
     #[cfg(test)]
@@ -226,15 +374,24 @@ pub(super) fn compile((index, pattern): (usize, &SecretPattern)) -> Option<OwnRu
     let label = label(index, pattern.kind);
     match pattern.kind {
         PatternKind::Name => {
+            if text.matches('*').count() > MAX_WILDCARDS {
+                return None;
+            }
             let glob = text.split('*').map(regex::escape).collect::<Vec<_>>().join(".*");
             let name = RegexBuilder::new(&format!("^{glob}$"))
                 .case_insensitive(true)
+                .size_limit(REGEX_LIMIT)
+                .dfa_size_limit(REGEX_LIMIT)
                 .build()
                 .ok()?;
             Some(OwnRule::Name { name, label })
         }
         PatternKind::Text => Some(OwnRule::Text {
-            text: Regex::new(text).ok()?,
+            text: RegexBuilder::new(text)
+                .size_limit(REGEX_LIMIT)
+                .dfa_size_limit(REGEX_LIMIT)
+                .build()
+                .ok()?,
             label,
         }),
     }
@@ -318,6 +475,27 @@ fn invalid_preview_reuses_the_valid_entries_without_publishing_them() {
     validate_secret_patterns(&list).unwrap();
     assert_eq!(COMPILES.get(), 104);
     assert!(rules_snapshot().check_line("draft_3_suffix", None).is_none());
+    clear_secret_preview();
+    assert!(PREVIEW.read().unwrap().1.is_none());
+    let toggle = PatternProblem {
+        index: 0,
+        reason: PatternIssue::InvalidToggle,
+    };
+    list[1].pattern = "(".into();
+    assert_eq!(
+        PreparedPolicy::new(true, &list, Some(toggle)).problem().unwrap().index,
+        1
+    );
+    let malformed = PatternProblem {
+        index: 1,
+        reason: PatternIssue::Invalid,
+    };
+    list[1].pattern.clear();
+    assert_eq!(
+        PreparedPolicy::new(true, &list, Some(malformed)).problem(),
+        Some(malformed)
+    );
+    clear_secret_preview();
 }
 
 #[test]
@@ -346,4 +524,67 @@ fn concurrent_patch_scans_keep_their_own_rules() {
             });
         }
     });
+}
+
+#[test]
+fn bounded_compilation_reports_the_offending_row() {
+    let pattern = |kind, pattern: String| SecretPattern { kind, pattern };
+    for bad in [
+        pattern(PatternKind::Name, "*".repeat(MAX_WILDCARDS + 1)),
+        pattern(PatternKind::Text, "a".repeat(MAX_SECRET_PATTERN_BYTES + 1)),
+        pattern(PatternKind::Text, r"\w{10000}".into()),
+    ] {
+        let rules = RuleSet::build(&[pattern(PatternKind::Text, "first".into()), bad], []);
+        assert_eq!(
+            rules.problem,
+            Some(PatternProblem {
+                index: 1,
+                reason: PatternIssue::Invalid
+            })
+        );
+    }
+    let list: Vec<_> = (0..=MAX_SECRET_PATTERNS)
+        .map(|i| pattern(PatternKind::Text, format!("item{i}")))
+        .collect();
+    assert_eq!(RuleSet::build(&list, []).problem.unwrap().index, MAX_SECRET_PATTERNS);
+}
+
+#[test]
+fn text_set_indices_skip_interleaved_name_rules() {
+    let patterns = [
+        (PatternKind::Name, "first"),
+        (PatternKind::Text, "alpha"),
+        (PatternKind::Name, "middle"),
+        (PatternKind::Text, "omega"),
+    ]
+    .map(|(kind, pattern)| SecretPattern {
+        kind,
+        pattern: pattern.into(),
+    });
+    let rules = RuleSet::build(&patterns, []);
+    assert!(rules.own.texts.is_some());
+    for (line, expected) in [("alpha", "Custom text rule 2"), ("omega", "Custom text rule 4")] {
+        assert_eq!(rules.check_line(line, None).unwrap().0, expected);
+    }
+    assert!(rules.check_line("first middle", None).is_none());
+}
+
+#[test]
+fn oversized_text_set_falls_back_to_individually_valid_rules() {
+    let patterns = (0..64)
+        .map(|i| SecretPattern {
+            kind: PatternKind::Text,
+            pattern: format!("item{i}_[a-z]{{2000}}"),
+        })
+        .collect::<Vec<_>>();
+    let rules = RuleSet::build(&patterns, []);
+    assert!(rules.problem.is_none());
+    assert!(rules.own.texts.is_none());
+    assert_eq!(
+        rules
+            .check_line(&format!("item63_{}", "z".repeat(2000)), None)
+            .unwrap()
+            .0,
+        "Custom text rule 64"
+    );
 }

@@ -16,12 +16,16 @@ pub(crate) mod support;
 
 pub(crate) mod guard;
 mod rules;
+use assignments::{Syntax, syntax};
 use guard::{FrozenInput, SecretState, SecretTarget};
+#[cfg(test)]
 use rules::OwnRule;
+use rules::OwnRules;
 #[cfg(test)]
 use rules::compile;
 pub use rules::{
-    PatternIssue, PatternProblem, secret_rules_revision, set_secret_policy, set_secrets_check, validate_secret_patterns,
+    MAX_SECRET_PATTERN_BYTES, MAX_SECRET_PATTERNS, PatternIssue, PatternProblem, PreparedPolicy, clear_secret_preview,
+    secret_rules_revision, set_secret_policy, set_secrets_check, validate_secret_patterns,
 };
 pub(crate) use rules::{RuleSet, rules_snapshot};
 use serde::{Deserialize, Serialize};
@@ -90,22 +94,21 @@ pub(crate) fn check_secrets() -> bool {
 
 impl RuleSet {
     pub(crate) fn check_line(&self, line: &str, path: Option<&str>) -> Option<(String, (usize, usize))> {
-        first_hit(line, path, &self.own)
+        first_hit(line, syntax(path), &self.own)
     }
 }
 
 #[cfg(test)]
 fn check_with(line: &str, own: &[OwnRule]) -> Option<(String, (usize, usize))> {
-    first_hit(line, None, own)
+    first_hit(line, Syntax::Unknown, &OwnRules::from(own.to_vec()))
 }
 
-fn first_hit(line: &str, path: Option<&str>, own: &[OwnRule]) -> Option<(String, (usize, usize))> {
-    if line.contains("oxbow:allow") || line.contains("gitleaks:allow") {
-        return None;
-    }
+fn first_hit(line: &str, format: Syntax, own: &OwnRules) -> Option<(String, (usize, usize))> {
     let mut first = None;
-    visit(line, path, own, None, |kind, span| {
-        first = Some((kind.to_owned(), span));
+    visit(line, format, own, ScanMode::First, |kind, span| {
+        if !line.contains("oxbow:allow") && !line.contains("gitleaks:allow") {
+            first = Some((kind.to_owned(), span));
+        }
         false
     });
     first
@@ -115,39 +118,54 @@ fn first_hit(line: &str, path: Option<&str>, own: &[OwnRule]) -> Option<(String,
 /// the check before a commit, a long line or one marked `oxbow:allow` is no reason to keep one.
 pub(crate) fn secret_spans(line: &str) -> Option<Vec<(usize, usize)>> {
     let mut spans = Vec::new();
-    let mut budget = SPAN_LIMIT;
-    visit(line, None, &rules_snapshot().own, Some(&mut budget), |_, span| {
-        spans.push(span);
-        true
-    })
+    visit(
+        line,
+        Syntax::Unknown,
+        &rules_snapshot().own,
+        ScanMode::Mask,
+        |_, span| {
+            spans.push(span);
+            true
+        },
+    )
     .then_some(spans)
 }
 
 #[cfg(test)]
-fn scan(line: &str, own: &[OwnRule], all: bool) -> Vec<(String, (usize, usize))> {
+fn scan(line: &str, own: &OwnRules) -> Vec<(String, (usize, usize))> {
     let mut found = Vec::new();
-    visit(line, None, own, None, |kind, span| {
+    visit(line, Syntax::Unknown, own, ScanMode::All, |kind, span| {
         found.push((kind.to_owned(), span));
-        all
+        true
     });
     found
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanMode {
+    First,
+    #[cfg(test)]
+    All,
+    Mask,
 }
 
 // Stop after the first hit for the commit sheet. Diagnostics must cover every
 // match or hide the entire line, including when a pattern produces empty matches.
 fn visit(
     line: &str,
-    path: Option<&str>,
-    own: &[OwnRule],
-    mut budget: Option<&mut usize>,
+    format: Syntax,
+    own: &OwnRules,
+    mode: ScanMode,
     mut hit: impl FnMut(&str, (usize, usize)) -> bool,
 ) -> bool {
+    let masking = mode == ScanMode::Mask;
+    let mut budget = masking.then_some(SPAN_LIMIT);
     macro_rules! count {
         () => {
             if crate::cli::check_stop().is_err() {
                 return false;
             }
-            if let Some(left) = budget.as_deref_mut() {
+            if let Some(left) = budget.as_mut() {
                 if *left == 0 {
                     return false;
                 }
@@ -162,27 +180,24 @@ fn visit(
             }
         }};
     }
-    for rule in own {
-        if crate::cli::check_stop().is_err() {
+    for (text, label) in own.texts(line) {
+        if line.len() >= 16 * 1024 && crate::cli::check_stop().is_err() {
             return false;
         }
-        if let OwnRule::Text { text, label } = rule {
-            for m in text.find_iter(line) {
-                count!();
-                if !m.as_str().trim().is_empty() {
-                    found!(label, (m.start(), m.end()));
-                }
+        for m in text.find_iter(line) {
+            count!();
+            if !m.as_str().trim().is_empty() {
+                found!(label, (m.start(), m.end()));
             }
         }
     }
-    let masking = budget.is_some();
     let mut emit = |kind: &str, span| {
         count!();
         hit(kind, span)
     };
-    formats::visit(line, path, masking, &mut |rule, span| emit(rule.kind, span))
+    formats::visit(line, format, masking, &mut |rule, span| emit(rule.kind, span))
         && protocols::visit(line, masking, &mut |kind, span| emit(kind, span))
-        && assignments::visit(line, path, own, masking, &mut emit)
+        && assignments::visit(line, format, own, mode, &mut emit)
 }
 
 pub(crate) fn scan_error(reason: &'static str) -> Error {

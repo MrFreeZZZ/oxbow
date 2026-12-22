@@ -132,7 +132,7 @@ fn overlapping_rules_keep_both_versions_and_the_same_span() {
     assert!(hits.contains(&("gitlab-field/glcbt-".into(), span)));
     assert!(hits.contains(&("Token".into(), span)));
     let mut order = vec![];
-    formats::visit(&line, None, false, &mut |rule, _| {
+    formats::visit(&line, Default::default(), false, &mut |rule, _| {
         order.push(rule.id);
         true
     });
