@@ -76,7 +76,13 @@ Clone or create repositories, publish them on GitHub or GitLab, and open worktre
 
 Group related tabs into projects alongside individual tabs. Above, **Payments** and **Store** each contain two repositories, and **atlas-web** is a separate tab. Use Ctrl+Tab to switch tabs or ⌘1–⌘9 on macOS and Ctrl+1–Ctrl+9 on Windows and Linux to jump to a tab.
 
-Click a branch in the sidebar to locate its tip. Double-click a local branch to check it out. To track a remote branch, right-click it and choose **Check Out as Local Branch**. Oxbow protects `main`, `master` and the production branch by default. Use **Revert** to undo a published change on a protected branch.
+Click a branch in the sidebar to locate its tip. Double-click a local branch to check it out.
+
+Double-click a branch under **Remotes** to work on it locally. Expand **Tracked locally** to see branches that already have a local tracking branch. Oxbow switches to that branch, even if its name differs. If several branches track it, choose one from the menu.
+
+If no branch tracks it, Oxbow looks for a local branch with the same name and warns you if it tracks a different upstream. If there’s no local match, choose **Create and Switch** to create a tracking branch and check it out.
+
+Oxbow protects `main`, `master` and the production branch by default. Use **Revert** to undo a published change on a protected branch.
 
 ### Prepare a commit
 

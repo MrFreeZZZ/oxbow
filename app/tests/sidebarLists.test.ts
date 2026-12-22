@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import * as ts from "./transpile.ts";
+import type { RefInfo } from "../src/lib/types.ts";
 import type { MenuEntry } from "../src/lib/Menu.svelte";
 import { test } from "node:test";
-import { SIDEBAR_INITIAL_LIMIT, nextSidebarLimit, shownSidebarRefs } from "../src/lib/sidebarLists.ts";
+import { SIDEBAR_INITIAL_LIMIT, nextSidebarLimit, sidebarRemoteBranches, shownSidebarRefs, type RemoteBranchRow } from "../src/lib/sidebarLists.ts";
 
 const refs = Array.from({ length: 42 }, (_, index) => ({ ref: { name: `branch-${index}`, kind: "local" as const } }));
 
@@ -30,6 +31,80 @@ test("the list keeps an extra row only for a selected ref of its own kind", () =
   const tags = refs.map(({ ref }) => ({ ref: { ...ref, kind: "tag" as const } }));
   assert.deepEqual(shownSidebarRefs(tags, 10, refs[31].ref), tags.slice(0, 10));
   assert.deepEqual(shownSidebarRefs(tags, 10, tags[31].ref), [...tags.slice(0, 10), tags[31]]);
+});
+
+const remote = (name: string, server = "origin"): RefInfo => ({
+  kind: "remote", name: `${server}/${name}`, remote: server, target: name, tracking: null,
+});
+const local = (name: string, branch?: string, server = "origin"): RefInfo => ({
+  kind: "local", name, remote: null, target: name,
+  tracking: branch ? { branch, remote: server, gone: false, ahead: 0, behind: 0, rewritten: null, replay: null } : null,
+});
+
+test("remote rows prefer actual tracking branches and keep name collisions outside Tracked locally", () => {
+  const { own, tracked } = sidebarRemoteBranches("origin", [
+    remote("docs"), remote("docs", "fork"), remote("free"), remote("release"), remote("new/topic"),
+    local("docs", "docs", "fork"), local("manual", "docs"), local("second", "docs"), local("free"),
+    local("release", "release", "fork"), local("other", "new/topic", "fork"),
+  ], new Map());
+  assert.deepEqual(tracked.map(b => [b.short, b.locals.map(l => l.name)]), [["docs", ["manual", "second"]]]);
+  assert.deepEqual(own.map(b => [b.short, b.locals.map(l => l.name)]), [
+    ["free", ["free"]], ["new/topic", []], ["release", ["release"]],
+  ]);
+});
+
+test("only remote rows outside Tracked locally offer remote deletion", () => {
+  const sidebar = fs.readFileSync(new URL("../src/lib/Sidebar.svelte", import.meta.url), "utf8");
+  const source = sidebar.slice(sidebar.indexOf("  function checkoutItems("), sidebar.indexOf("  function detachedMenu("));
+  const deps = {
+    history: { head: { branch: "main" } }, menuIcons: {}, github: { gitlab: [] },
+    compareItem: () => ({ kind: "item", label: "Compare" }), browseItem: () => ({ kind: "item", label: "Browse" }),
+    mergeItems: () => [],
+  };
+  const menu = Function(...Object.keys(deps), `
+    let entries;
+    function open(event, title, name, items) { entries = items; }
+    ${ts.transpile(source, { target: ts.ScriptTarget.ES2022 })}
+    return row => { remoteMenu({}, row); return entries; };
+  `)(...Object.values(deps)) as (row: RemoteBranchRow) => MenuEntry[];
+  const { own, tracked } = sidebarRemoteBranches("origin", [
+    remote("main"), remote("docs"), remote("new"), remote("release"),
+    local("main", "main"), local("manual", "docs"), local("release", "release", "fork"),
+  ], new Map());
+  assert.equal(tracked.length, 2);
+  assert.equal(own.length, 2);
+  for (const row of tracked) {
+    const entries = menu(row);
+    assert.ok(entries.some(e => e.kind === "item" && e.label === `Check Out ${row.locals[0].name}`));
+    assert.ok(!entries.some(e => e.kind === "item" && e.label.startsWith("Delete")));
+    assert.notEqual(entries.at(-1)?.kind, "sep");
+  }
+  for (const row of own) assert.ok(menu(row).some(e => e.kind === "item" && e.label === "Delete on origin…"));
+});
+
+test("remote checkout asks before creation or a different upstream and preserves worktree handling", () => {
+  const source = fs.readFileSync(new URL("../src/lib/branches.ts", import.meta.url), "utf8");
+  const fragment = source.slice(source.indexOf("export function remoteCheckoutRequest"), source.indexOf("/** Check out a commit without"));
+  const request = Function("switchRequest", "chip", "comeAlong", ts.transpile(
+    fragment.replaceAll("export function", "function") + "return remoteCheckoutRequest;", { target: ts.ScriptTarget.ES2022 },
+  ))(
+    (_scope: unknown, _ctx: unknown, branch: string) => branch === "busy" ? { button: "Open worktree", body: [] }
+      : { action: { kind: "switch", branch }, body: [] },
+    (_ctx: unknown, branch: string) => branch, () => "",
+  );
+  const checkout = (branch?: RefInfo) => request({}, { colorOf: () => 0 }, remote("feature/x"), "", branch);
+  const create = checkout();
+  assert.equal(create.always, true);
+  assert.deepEqual(create.action, { kind: "track", branch: "feature/x", remote: "origin", stash: false });
+  assert.equal(create.button, "Create and Switch");
+  assert.deepEqual(checkout(local("manual", "feature/x")).action, { kind: "switch", branch: "manual" });
+  assert.equal(checkout(local("feature/x")).always, undefined);
+  const mismatch = checkout(local("feature/x", "feature/x", "fork"));
+  assert.equal(mismatch.always, true);
+  assert.equal(mismatch.focusCancel, true);
+  assert.equal(mismatch.action.kind, "switch");
+  assert.match(JSON.stringify(mismatch.body), /fork\/feature\/x/);
+  assert.equal(checkout(local("busy", "feature/x")).button, "Open worktree");
 });
 
 // Exercise the sidebar's actual grouping and visibility rules without mounting the app.

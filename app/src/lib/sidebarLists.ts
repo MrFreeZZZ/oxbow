@@ -1,4 +1,33 @@
-import type { RefInfo } from "./types";
+import type { HistoryRow, RefInfo } from "./types";
+
+export function sidebarRemoteBranches(remote: string, refs: RefInfo[], rows: ReadonlyMap<string, HistoryRow>) {
+  const byName = new Map<string, RefInfo>();
+  const byUpstream = new Map<string, RefInfo[]>();
+  for (const ref of refs) {
+    if (ref.kind !== "local") continue;
+    byName.set(ref.name, ref);
+    if (ref.tracking?.remote !== remote) continue;
+    const branch = ref.tracking.branch;
+    const matches = byUpstream.get(branch);
+    if (matches) matches.push(ref);
+    else byUpstream.set(branch, [ref]);
+  }
+  const all = refs
+    .filter(r => r.kind === "remote" && r.remote === remote)
+    .map(ref => {
+      const short = ref.name.slice(remote.length + 1);
+      const row = rows.get(ref.target);
+      // Only a configured upstream counts as tracking. A matching name is a fallback for checkout.
+      const sameName = byName.get(short);
+      const tracking = byUpstream.get(short);
+      const locals = tracking ?? (sameName ? [sameName] : []);
+      return { ref, short, locals, tracked: !!tracking, time: row?.time ?? ref.tipTime ?? 0, color: row?.graph.color ?? 0, author: row?.authorName ?? "" };
+    })
+    .sort((a, b) => b.time - a.time || a.ref.name.localeCompare(b.ref.name));
+  return { own: all.filter(b => !b.tracked), tracked: all.filter(b => b.tracked) };
+}
+
+export type RemoteBranchRow = ReturnType<typeof sidebarRemoteBranches>["own"][number];
 
 type SidebarRef = Pick<RefInfo, "name" | "kind">;
 
