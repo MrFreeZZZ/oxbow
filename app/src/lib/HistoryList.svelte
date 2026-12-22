@@ -30,7 +30,6 @@
 
   let {
     history,
-    headColor,
     selected,
     graphSelection,
     onSelect,
@@ -54,7 +53,6 @@
     onScroll,
   }: {
     history: History;
-    headColor: number;
     selected: string | null;
     graphSelection: string | null;
     onSelect: (id: string) => void;
@@ -967,7 +965,7 @@
           <div class={["day-divider", { pinned: scrollTop > start }]}>
             <span class="day-label">
               {label}
-              <LucideIcon name="calendar" size={14} color={lane(headColor)} />
+              <LucideIcon name="calendar" size={14} />
             </span>
           </div>
         </div>
