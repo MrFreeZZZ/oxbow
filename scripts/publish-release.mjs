@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { identity, platforms, verifyArtifact } from "./release.mjs";
+import { identity, platforms, verifyArtifact, verifyNotarization } from "./release.mjs";
 import { previewPattern, stablePattern } from "./versioning.mjs";
 
 export function previewDecision(current, next) {
@@ -63,6 +63,10 @@ function main() {
     let manifest = JSON.parse(readFileSync("release-assets/latest.json", "utf8"));
     const key = JSON.parse(readFileSync("app/src-tauri/tauri.conf.json", "utf8")).plugins.updater.pubkey;
     validatePublished(manifest, info, repository, "release-assets", key);
+    for (const platform of platforms[info.channel].filter(p => p.startsWith("darwin-"))) {
+      const record = JSON.parse(readFileSync(join("release-assets", "metadata", platform + ".json")));
+      verifyNotarization(record.apple, false, record.apple?.input);
+    }
     const release = optionalApi(repository, `releases/tags/${info.tag}`);
     // A missing ref returns 404 here; commits/<missing tag> returns 422 instead.
     const tag = optionalApi(repository, `git/ref/tags/${info.tag}`);
@@ -75,10 +79,24 @@ function main() {
     if (release && !release.draft) {
       if (info.channel !== "preview" || !release.prerelease) throw new Error("A published release cannot be overwritten");
       // Recover a retry that published the snapshot but failed before updating the index.
+      const verified = manifest.platforms["darwin-aarch64"];
       gh("release", "download", info.tag, "--repo", repository, "--dir", work);
       manifest = JSON.parse(readFileSync(join(work, "latest.json"), "utf8"));
       const snapshot = identity(info.channel, manifest.version, info.sha, info.tag);
       validatePublished(manifest, snapshot, repository, work, key);
+      // An older ad-hoc snapshot must never advance the index after notarization is enabled.
+      const filename = entry => decodeURIComponent(entry.url.split("/").at(-1));
+      const remote = filename(manifest.platforms["darwin-aarch64"]);
+      const local = filename(verified);
+      if (remote !== `Oxbow_${snapshot.version}_darwin-aarch64.app.tar.gz` || !local.endsWith(".app.tar.gz")) {
+        throw new Error("Unexpected Preview package URL");
+      }
+      for (const suffix of [".app.tar.gz", ".zip"]) {
+        const packagePath = name => name.replace(/\.app\.tar\.gz$/, suffix);
+        if (!readFileSync(join(work, packagePath(remote))).equals(readFileSync(join("release-assets", packagePath(local))))) {
+          throw new Error("Published Preview differs from the notarized packages");
+        }
+      }
       console.log("Reusing the previously published, verified Preview snapshot.");
     } else {
       if (readFileSync("release-notes.txt", "utf8") !== manifest.notes) throw new Error("Release notes do not match latest.json");

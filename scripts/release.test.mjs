@@ -16,6 +16,8 @@ const keyPacket = Buffer.concat([Buffer.from("Ed"), id, rawKey]);
 const key = Buffer.from(`untrusted comment: test\n${keyPacket.toString("base64")}\n`).toString("base64");
 const data = Buffer.from("Oxbow signed distribution fixture");
 const sha = "a".repeat(40);
+const apple = { identifier: "app.oxbow.desktop", team: "UYP5Z54C7X", input: "c".repeat(64),
+  submission: "3ebeb225-0f65-45c4-915c-84c58e84ee96", cdhash: "b".repeat(40) };
 
 function signature(bytes, version = "0.1.550") {
   const raw = sign(null, createHash("blake2b512").update(bytes).digest(), privateKey);
@@ -39,7 +41,7 @@ function fixture(t, channel = "preview") {
     for (const installer of installers) writeFileSync(join(directory, installer), data);
     writeFileSync(join(directory, filename), data);
     writeFileSync(join(directory, `${filename}.sig`), signature(data));
-    writeFileSync(join(directory, "metadata", `${platform}.json`), JSON.stringify({ ...info, platform, filename, installers, sha256: createHash("sha256").update(data).digest("hex"), zipSha256: mac ? createHash("sha256").update(data).digest("hex") : undefined }));
+    writeFileSync(join(directory, "metadata", `${platform}.json`), JSON.stringify({ ...info, platform, filename, installers, apple: mac ? apple : undefined, sha256: createHash("sha256").update(data).digest("hex"), zipSha256: mac ? createHash("sha256").update(data).digest("hex") : undefined }));
   }
   return { root, directory, info };
 }
@@ -220,7 +222,10 @@ test("Release stays a draft and uploads its manifest last", (t) => {
   const published = JSON.parse(readFileSync(join(remote, "latest.json")));
   validatePublished(published, f.info, "MrFreeZZZ/oxbow", remote, key);
   assert.equal(release.body, published.notes);
-  assert.ok(release.body.startsWith("## Oxbow 0.1.550\n\n### Download\n\n"));
+  assert.ok(release.body.startsWith("## Oxbow 0.1.550\n"));
+  assert.match(release.body, /notarized by Apple/);
+  assert.doesNotMatch(release.body, /xattr|ad-hoc/);
+  assert.ok(release.body.includes("\n\n### Download\n\n"));
   const links = [...release.body.matchAll(/\[([^\]]+)\]\(([^)]+)\)/g)];
   assert.equal(links.length, 5);
   const base = `https://github.com/MrFreeZZZ/oxbow/releases/download/${f.info.tag}/`;
@@ -647,7 +652,9 @@ test("signing rechecks the verified files before accessing credentials or creati
   const check = macCommand(f, "verify");
   assert.equal(check.status, 0, check.stderr);
   assert.match(macCommand(f, "pack", { TAURI_SIGNING_PRIVATE_KEY: "forbidden" }).stderr, /without updater credentials/);
-  assert.match(macCommand(f, "sign").stderr, /Missing updater credentials/);
+  assert.match(macCommand(f, "sign").stderr, /notarization receipt/);
+  writeFileSync(f.path, JSON.stringify({ ...f.receipt, apple }));
+  assert.match(macCommand(f, "sign", { TRANSFER_SHA256: apple.input }).stderr, /Missing updater credentials/);
   writeFileSync(join(f.directory, f.tar), "changed after preflight");
   const result = macCommand(f, "sign");
   assert.equal(result.status, 1);
@@ -669,7 +676,9 @@ if (process.platform === "linux") {
     for (const f of [preview, transfer(t, "darwin-x86_64", "release")]) {
       mkdirSync(join(f.root, "app/src-tauri"), { recursive: true });
       writeFileSync(join(f.root, "app/src-tauri/tauri.conf.json"), JSON.stringify({ plugins: { updater: { pubkey } } }));
+      writeFileSync(f.path, JSON.stringify({ ...f.receipt, apple }));
       const result = macCommand(f, "sign", {
+        TRANSFER_SHA256: apple.input,
         TAURI_SIGNING_PRIVATE_KEY: readFileSync(secret, "utf8").trim(), TAURI_SIGNING_PRIVATE_KEY_PASSWORD: password,
       });
       assert.equal(result.status, 0, result.stderr);
@@ -741,23 +750,60 @@ test("the selected executor owns both Mac targets and the other matrix never inc
   assert.throws(() => distributionPlan("release", "unknown"));
 });
 
-test("only exact artifact IDs and platforms from one attempt can reach the manifest", () => {
-  for (const channel of ["preview", "release"]) for (const executor of ["hosted", "local"]) {
-    const items = platforms[channel].map((platform, i) => ({
-      id: 501 + i, name: "distribution-2-" + platform, expired: false, workflow_run: { id: 91 },
-    }));
-    const ids = Object.fromEntries(items.map((item, i) => [platforms[channel][i], String(item.id)]));
-    const select = (list = items, claims = ids) => selectArtifacts(channel, executor, 91, 2, list, claims);
-    const past = { ...items[0], name: "distribution-1-darwin-aarch64", id: 31 };
-    assert.deepEqual(select([...items, past, { name: "mac-transfer-2" }]), items.map(item => item.id));
-    assert.throws(() => select(items.slice(1)));
-    assert.throws(() => select([...items, { ...items[0], id: 800 }]));
-    for (const change of [{ id: 300 }, { expired: true }, { workflow_run: { id: 92 } }]) {
-      assert.throws(() => select([{ ...items[0], ...change }, ...items.slice(1)]));
-    }
-    assert.throws(() => select(items, { ...ids, "darwin-aarch64": "31" }));
-    assert.throws(() => select(items, { ...ids, "darwin-aarch64": undefined }));
+test("only exact non-Mac artifacts of this attempt join the private Mac transfer", () => {
+  const targets = ["linux-x86_64", "windows-x86_64"];
+  const items = targets.map((platform, i) => ({
+    id: 501 + i, name: "distribution-2-" + platform, expired: false, workflow_run: { id: 91 },
+  }));
+  const ids = Object.fromEntries(items.map((item, i) => [targets[i], String(item.id)]));
+  const select = (list = items, claims = ids) => selectArtifacts("release", 91, 2, list, claims);
+  const mac = { ...items[0], name: "distribution-2-darwin-aarch64" };
+  const past = { ...mac, name: "distribution-1-darwin-aarch64", id: 31 };
+  assert.deepEqual(select([...items, past, { name: "mac-transfer-2" }]), items.map(item => item.id));
+  assert.deepEqual(selectArtifacts("preview", 91, 2, [], {}), []);
+  assert.throws(() => selectArtifacts("preview", 91, 2, [mac], {}));
+  assert.throws(() => select([...items, mac]));
+  assert.throws(() => select(items.slice(1)));
+  assert.throws(() => select([...items, { ...items[0], id: 800 }]));
+  for (const change of [{ id: 300 }, { expired: true }, { workflow_run: { id: 92 } }]) {
+    assert.throws(() => select([{ ...items[0], ...change }, ...items.slice(1)]));
   }
+  assert.throws(() => select(items, { ...ids, "linux-x86_64": "31" }));
+  assert.throws(() => select(items, { ...ids, "linux-x86_64": undefined }));
+});
+
+test("notarization binds the transfer, Apple team and pilot identity before updater signing", async t => {
+  const { verifyTransfer } = await import("./macos-package.mjs");
+  const f = transfer(t);
+  const verify = (pilot = false) => verifyTransfer(f.directory, f.info, f.platform, requestId, { input: apple.input, pilot });
+  assert.throws(verify, /notarization/);
+  for (const change of [{ team: "other" }, { input: "d".repeat(64) }, { submission: "" }, { cdhash: "" },
+    { identifier: "app.oxbow.pilot" }]) {
+    writeFileSync(f.path, JSON.stringify({ ...f.receipt, apple: { ...apple, ...change } }));
+    assert.throws(verify, /notarization/);
+  }
+  verify(true);
+  writeFileSync(f.path, JSON.stringify({ ...f.receipt, apple }));
+  verify();
+  assert.throws(() => verify(true), /notarization/);
+  assert.throws(() => verifyTransfer(f.directory, f.info, f.platform, requestId), /receipt/i);
+});
+
+test("neither missing evidence nor a pilot can reach the production manifest", t => {
+  const f = fixture(t, "release");
+  const path = join(f.directory, "metadata/darwin-x86_64.json");
+  const entry = JSON.parse(readFileSync(path));
+  for (const changed of [undefined, { ...apple, identifier: "app.oxbow.pilot" }, { ...apple, input: "e".repeat(64) }]) {
+    writeFileSync(path, JSON.stringify({ ...entry, apple: changed }));
+    assert.throws(() => manifest(f.directory, f.info, "MrFreeZZZ/oxbow", "", key), /notarization/);
+  }
+});
+
+test("recovery never advances the Preview index with a different archived ZIP", t => {
+  const f = publisher(t, "preview");
+  assert.equal(f.run({ FAIL_INDEX_ONCE: "1" }).status, 1);
+  writeFileSync(join(f.root, "remote-" + f.info.tag, "Oxbow_0.1.550_darwin-aarch64.zip"), "old");
+  assert.match(f.run().stderr, /differs from the notarized packages/);
 });
 
 test("a pilot requires a separate trusted updater key and an isolated bundle identifier", () => {
@@ -824,4 +870,25 @@ test("the pre-checkout guard enforces exact case for refs and controller modes",
   assert.equal(invoke({ ...release, RELEASE_TAG: "v2026.12.0", MODE: "preview" }), "enabled=false");
   assert.equal(invoke({ ...release, RELEASE_TAG: "v2026.12.0", GITHUB_REF: "refs/heads/Main" }), "rejected");
   assert.equal(invoke({ ...release, GITHUB_REF: "refs/tags/v2026.12.0", GITHUB_EVENT_NAME: "push", RELEASE_TAG: "v2026.12.0" }), "enabled=true");
+});
+
+test("pilot and hosted jobs cannot upload a signed Mac app or use production publication", () => {
+  const workflow = readFileSync(".github/workflows/distribution.yml", "utf8");
+  const mac = workflow.slice(workflow.indexOf("  macos-build:"), workflow.indexOf("  assemble:"));
+  assert.match(mac, /config-macos/);
+  assert.match(mac, /macos-package\.mjs pack/);
+  assert.doesNotMatch(mac, /secrets\.|TAURI_SIGNING|APPLE_SIGNING|release-assets/);
+  const assemble = workflow.slice(workflow.indexOf("  assemble:"));
+  assert.match(assemble, /PHASE: notarize/);
+  assert.ok(assemble.indexOf("*controller-run") < assemble.indexOf("TAURI_SIGNING_PRIVATE_KEY:"));
+  assert.match(assemble, /- id: bundle\s+if: inputs.pilot == false/);
+  const report = assemble.slice(assemble.indexOf("name: pilot-"), assemble.indexOf("- id: bundle"));
+  assert.deepEqual(report.match(/release-assets\/\S*/g), ["release-assets/metadata/", "release-assets/latest.json"]);
+  for (const channel of ["preview", "release"]) {
+    const source = readFileSync(`.github/workflows/${channel}.yml`, "utf8");
+    for (const job of ["distribute", "publish"]) {
+      const guard = source.split("  " + job + ":\n")[1].split("    permissions:")[0];
+      assert.match(guard, /inputs.pilot != true && vars.OXBOW_PUBLISH_NOTARIZED == 'true'/);
+    }
+  }
 });

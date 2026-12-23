@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   distribute:
-    if: ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && inputs.pilot != true
+    if: ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && inputs.pilot != true && vars.OXBOW_PUBLISH_NOTARIZED == 'true'
     permissions:
       contents: read
       actions: read
@@ -63,7 +63,7 @@ jobs:
     needs: distribute
     if: >-
       ${{ !cancelled() && !failure() && needs.distribute.result == 'success' &&
-      needs.distribute.outputs.verified_id != '' && inputs.pilot != true }}
+      needs.distribute.outputs.verified_id != '' && inputs.pilot != true && vars.OXBOW_PUBLISH_NOTARIZED == 'true' }}
     permissions:
       contents: write
     uses: ./.github/workflows/publish.yml

@@ -68,9 +68,9 @@ export function distributionPlan(channel, executor) {
     other: targets.filter(item => item.os !== "macos-latest") };
 }
 
-export function selectArtifacts(channel, executor, run, attempt, artifacts, claims) {
-  const { hosted, local, other } = distributionPlan(channel, executor);
-  const expected = [...hosted, ...local, ...other].map(item => item.platform);
+// Both Mac targets enter assembly directly from the pinned private signer.
+export function selectArtifacts(channel, run, attempt, artifacts, claims) {
+  const expected = platforms[channel].filter(name => !name.startsWith("darwin-"));
   const prefix = `distribution-${attempt}-`;
   const current = artifacts.filter(item => item.name.startsWith(prefix));
   requireValue(current.length === expected.length && Object.keys(claims).length === expected.length, "Unexpected artifact count");
@@ -117,20 +117,16 @@ export function mergePackages(download, destination, info, attempt) {
 
 function acceptedIds(env) {
   const needs = JSON.parse(env.BUILD_JOBS);
-  const executor = env.MAC_EXECUTOR;
-  const { hosted, local, other } = distributionPlan(env.CHANNEL, executor);
   const claims = {};
-  for (const [job, targets] of [["build", other], ["macos-build", hosted], ["macos-sign", local]]) {
-    const { result, outputs } = needs[job];
-    requireValue(result === (targets.length ? "success" : "skipped"), "Unexpected build job result");
-    for (const { platform } of targets) claims[platform] = outputs[platform];
-  }
+  const { other } = distributionPlan(env.CHANNEL, "hosted");
+  requireValue(needs.build.result === (other.length ? "success" : "skipped"), "Unexpected build job result");
+  for (const { platform } of other) claims[platform] = needs.build.outputs[platform];
   const run = Number(env.GITHUB_RUN_ID);
   const endpoint = `repos/${env.GITHUB_REPOSITORY}/actions/runs/${run}/artifacts?per_page=100`;
   const pages = JSON.parse(execFileSync("gh", ["api", "--paginate", "--slurp", endpoint], { encoding: "utf8" }));
   const items = pages.flatMap(page => page.artifacts);
   requireValue(items.length === pages[0].total_count, "Incomplete artifact listing");
-  return selectArtifacts(env.CHANNEL, executor, run, Number(env.GITHUB_RUN_ATTEMPT), items, claims).join(",");
+  return selectArtifacts(env.CHANNEL, run, Number(env.GITHUB_RUN_ATTEMPT), items, claims).join(",");
 }
 
 function updaterKey(pilot, pilotKey) {
@@ -186,8 +182,15 @@ export function collect(directory, destination, platform, info, key = publicKey(
   return recordPackage(destination, info, platform, filename, installers, data);
 }
 
-export function recordPackage(destination, info, platform, filename, installers, data) {
-  const entry = { ...info, platform, filename, installers, sha256: createHash("sha256").update(data).digest("hex") };
+export function verifyNotarization(apple, pilot, input) {
+  requireValue(apple?.team === "UYP5Z54C7X" && apple.identifier === (pilot ? "app.oxbow.pilot" : "app.oxbow.desktop") &&
+    /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(apple.submission) &&
+    /^[a-f0-9]{40}$/.test(apple.cdhash) && /^[a-f0-9]{64}$/.test(input) && apple.input === input,
+    "Missing or mismatched notarization receipt");
+}
+
+export function recordPackage(destination, info, platform, filename, installers, data, apple) {
+  const entry = { ...info, platform, filename, installers, apple, sha256: createHash("sha256").update(data).digest("hex") };
   if (platform.startsWith("darwin-")) entry.zipSha256 = createHash("sha256").update(readFileSync(join(destination, installers[0]))).digest("hex");
   writeFileSync(join(destination, "metadata", `${platform}.json`), `${JSON.stringify(entry, null, 2)}\n`);
   return entry;
@@ -203,7 +206,8 @@ export function zipMacPackage(source, zip, info, platform, allowModified = false
   } finally { rmSync(extracted, { recursive: true, force: true }); }
 }
 
-export function manifest(directory, info, repository, notes, key = publicKey()) {
+export function manifest(directory, info, repository, notes, key = publicKey(), pilot = false) {
+  let input;
   identity(info.channel, info.version, info.sha, info.tag);
   requireValue(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository), "Invalid GitHub repository");
   const entries = readdirSync(join(directory, "metadata")).map((file) => JSON.parse(readFileSync(join(directory, "metadata", file), "utf8")));
@@ -215,6 +219,8 @@ export function manifest(directory, info, repository, notes, key = publicKey()) 
     requireValue(entry.filename === basename(entry.filename) && !entry.filename.includes("\\"), "Invalid asset filename");
     const mac = entry.platform.startsWith("darwin-");
     if (mac) {
+      input ??= entry.apple?.input;
+      verifyNotarization(entry.apple, pilot, input);
       const prefix = `Oxbow_${info.version}_${entry.platform}`;
       requireValue(entry.filename === `${prefix}.app.tar.gz` && entry.installers.length === 1 && entry.installers[0] === `${prefix}.zip`, "Invalid Mac package names");
     }
@@ -376,11 +382,11 @@ function main() {
   } else if (command === "notes") {
     const info = environmentInfo();
     const description = info.channel === "preview"
-      ? "Preview build for macOS Apple Silicon, automatically published after checks."
+      ? "Preview build for macOS Apple Silicon."
       : downloadTable(info, process.env.GITHUB_REPOSITORY);
-    writeFileSync("release-notes.txt", `## Oxbow ${info.version}\n\n${description}\n\nBuilt from commit ${info.sha}.\n\n### macOS installation\n\nThe macOS build is ad-hoc signed and is not notarized. After extracting Oxbow.app, run \`xattr -cr Oxbow.app\` in its directory, then move it to Applications.\n\nOxbow is in active development. Please report issues with your operating system, build name, and steps to reproduce.\n`);
+    writeFileSync("release-notes.txt", `## Oxbow ${info.version}\n\nBuilt from commit ${info.sha}.\n\n### macOS installation\n\nExtract the ZIP and move Oxbow.app to Applications. The app is signed with Developer ID and notarized by Apple.\n\n${description}\n`);
   } else if (command === "manifest") {
-    manifest("release-assets", environmentInfo(), process.env.GITHUB_REPOSITORY, readFileSync("release-notes.txt", "utf8"));
+    manifest("release-assets", environmentInfo(), process.env.GITHUB_REPOSITORY, readFileSync("release-notes.txt", "utf8"), publicKey(), process.env.OXBOW_PILOT === "true");
   } else throw new Error("Unknown release command");
 }
 

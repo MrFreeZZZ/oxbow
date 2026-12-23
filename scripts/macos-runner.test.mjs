@@ -8,7 +8,7 @@ import test from "node:test";
 import { decide, prepare, runPhase, github, execute } from "./macos-runner.mjs";
 
 const sha = "a".repeat(40);
-const policy = "79bb54e5821114da86c371f9109316657bf53217";
+const policy = "28c1949496d57c1a4c09a7773a0a565c2e6bd748";
 const repository = { id: 1501045709, full_name: "MrFreeZZZ/oxbow-build" };
 const runner = { id: 2, name: "oxbow-mac", busy: false, status: "online",
   labels: ["self-hosted", "macOS", "ARM64", "oxbow-mac"].map(name => ({ name })) };
@@ -260,7 +260,9 @@ function archive(dir, env, change) {
     }
     const { channel, version, tag } = spec;
     files[platform + "/receipt.json"] = JSON.stringify({ requestId: change === "receipt" ? "123-1-package" : requestId,
-      channel, version, sha, tag, platform, hashes });
+      channel, version, sha, tag, platform, hashes,
+      apple: spec.transfer && change !== "unsigned" ? { input: change === "wrong-input" ? hash("wrong") : spec.transfer.sha256,
+        team: "UYP5Z54C7X", identifier: "app.oxbow.desktop", cdhash: sha, submission: "3ebeb225-0f65-45c4-915c-84c58e84ee96" } : undefined });
   }
   if (change === "escape") files["../outside"] = "bad";
   const bytes = execFileSync("python3", ["-c", `
@@ -466,4 +468,33 @@ test("a dispatch can temporarily show the workflow name before GitHub evaluates 
   assert.equal((await runPhase(f.env, f)).action, "hosted");
   assert.equal(f.now() - start, 120000);
   assert.ok(!f.calls.some(c => c.path.endsWith("/cancel")));
+});
+
+test("every build route requires the pinned signer and both notarized archives", async t => {
+  for (const channel of ["preview", "release"]) for (const change of [
+    "valid", "busy", "offline", "wrong-runner", "builder", "wrong-input", "unsigned", "failed", "partial", "wrong-policy",
+  ]) {
+    const env = { ...context("notarize", channel), RUNNER_TEMP: temp(t), FORCE_HOSTED: "true",
+      OXBOW_LOCAL_MAC: "off", MAC_NOTARY_RUNNER_ID: "9", MAC_NOTARY_WORKFLOW_ID: "87" };
+    env.MAC_RESOLVE = JSON.stringify({ ...JSON.parse(env.MAC_RESOLVE), transfer: { id: "77", sha256: hash("input") } });
+    env.MAC_DIGEST = hash(env.MAC_RESOLVE);
+    const f = fixture(env);
+    f.runners.push({ id: 9, name: "oxbow-signer", status: change === "offline" ? "offline" : "online",
+      busy: change === "busy", labels: ["self-hosted", "macOS", "ARM64", "oxbow-signer"].map(name => ({ name })) });
+    if (change !== "builder") Object.assign(f.run, { workflow_id: 87, path: ".github/workflows/notarize.yml" });
+    if (change === "wrong-policy") f.run.head_sha = sha;
+    f.finish(change === "failed" ? "failure" : "success");
+    Object.assign(f.job, { name: "Notarize", runner_id: change === "wrong-runner" ? 2 : 9,
+      steps: ["Authorize signed transfer", "Sign and notarize", "Upload notarized transfer"].map(name => ({ name, conclusion: "success" })) });
+    const { bytes, artifact } = archive(env.RUNNER_TEMP, env, change);
+    artifact.name = "macos-123-2-notarize";
+    f.hook = path => {
+      if (path === "/runs/42/artifacts") return { total_count: 1, artifacts: [artifact] };
+      if (path === "/artifacts/44/zip") return new Response(bytes);
+    };
+    const result = await runPhase(env, f);
+    const ok = change === "valid" || (channel === "preview" && change === "partial");
+    assert.equal(result.action, ok ? "accept" : "fail", channel + " " + change);
+    if (ok) assert.equal(f.calls.find(c => c.body?.inputs).path, "/workflows/87/dispatches");
+  }
 });

@@ -13,7 +13,7 @@ const source = "MrFreeZZZ/oxbow";
 const build = "MrFreeZZZ/oxbow-build";
 const buildId = 1501045709;
 const workflow = 458331536;
-const policy = "79bb54e5821114da86c371f9109316657bf53217";
+const policy = "28c1949496d57c1a4c09a7773a0a565c2e6bd748";
 const runnerId = 2;
 const grace = 120000;
 const poll = 15000;
@@ -26,19 +26,23 @@ function check(ok) {
   if (!ok) throw Error("Invalid Mac controller input or response");
 }
 
-export function prepare(channel, outputs, pilotKey) {
+export function prepare(channel, outputs, pilotKey, transfer) {
   const { sha, version, tag, epoch, base_release, commits_since_release } = outputs;
   const info = identity(channel, version, sha, tag);
   const all = JSON.parse(outputs.matrix).include.map(item => item.platform);
   check(isDeepStrictEqual(all, platforms[channel]));
   const matrix = all.filter(name => name.startsWith("darwin-"));
-  const resolve = JSON.stringify({ repository: source, ...info, epoch, base_release, commits_since_release, matrix, pilot_key: pilotKey });
+  const resolve = JSON.stringify({ repository: source, ...info, epoch, base_release, commits_since_release, matrix, pilot_key: pilotKey, transfer });
   return { resolve, digest: digest(resolve) };
 }
 
 function request(env) {
   const { GITHUB_REF: ref, GITHUB_EVENT_NAME: event, PHASE: phase, MAC_RESOLVE: resolve } = env;
   const spec = JSON.parse(resolve);
+  if (phase === "notarize") {
+    check(positive(Number(spec.transfer?.id)) && typeof spec.transfer.id === "string" && /^[1-9]\d*$/.test(spec.transfer.id) &&
+      /^[a-f0-9]{64}$/.test(spec.transfer.sha256));
+  } else check(!Object.hasOwn(spec, "transfer"));
   const { channel, version, sha, tag } = spec;
   identity(channel, version, sha, tag);
   check(spec.repository === source && digest(resolve) === env.MAC_DIGEST &&
@@ -54,7 +58,7 @@ function request(env) {
   check(ref === (fromPreview ? "refs/heads/preview" : manual ? "refs/heads/main" : "refs/tags/" + tag));
   check((manual && !spec.pilot_key) || env.GITHUB_SHA === sha);
   const id = [env.GITHUB_RUN_ID, env.GITHUB_RUN_ATTEMPT, phase].join("-");
-  check(/^[1-9]\d*-[1-9]\d*-(tests|package)$/.test(id));
+  check(/^[1-9]\d*-[1-9]\d*-(tests|package|notarize)$/.test(id));
   return { id, phase, resolve, spec };
 }
 
@@ -92,33 +96,37 @@ export function decide(state, observation, now) {
   return result("wait", kind);
 }
 
-async function mac(api, signal) {
+const builder = { workflow, file: "macos.yml", runnerId, runner: "oxbow-mac", job: "Mac" };
+
+async function mac(api, signal, target = builder) {
+  const { runnerId } = target;
   const { total_count, runners } = await api("/runners?per_page=100", undefined, signal);
   function eligible(item) {
     const labels = item.labels.map(label => label.name.toLowerCase());
-    return ["self-hosted", "macos", "arm64", "oxbow-mac"].every(label => labels.includes(label));
+    return ["self-hosted", "macos", "arm64", target.runner].every(label => labels.includes(label));
   }
-  const matches = runners.filter(item => item.id === runnerId || item.name === "oxbow-mac" || eligible(item));
+  const matches = runners.filter(item => item.id === runnerId || item.name === target.runner || eligible(item));
   const [runner] = matches;
-  check(total_count === runners.length && matches.length === 1 && runner.id === runnerId && runner.name === "oxbow-mac");
+  check(total_count === runners.length && matches.length === 1 && runner.id === runnerId && runner.name === target.runner);
   check(eligible(runner));
   return runner;
 }
 
-function trusted(run, requestId, id) {
+function trusted(run, requestId, id, target) {
   return positive(id) && run.id === id && run.run_attempt === 1 && run.display_title === requestId &&
-    run.workflow_id === workflow && run.path === ".github/workflows/macos.yml" && run.event === "workflow_dispatch" &&
+    run.workflow_id === target.workflow && run.path === ".github/workflows/" + target.file && run.event === "workflow_dispatch" &&
     run.head_branch === "main" && run.head_sha === policy &&
     [run.repository, run.head_repository].every(repo => repo?.id === buildId && repo.full_name === build);
 }
 
 async function observe(session, api, signal) {
+  const { target } = session;
   const get = path => api(path, undefined, signal);
   const failure = { kind: "failure" };
   if (!session.id && !session.dispatched) {
     // A lost POST response is ambiguous. Never dispatch a second time.
     const created = encodeURIComponent(">=" + new Date(session.sent - 60000).toISOString().slice(0, 19) + "Z");
-    const path = `/workflows/${workflow}/runs?branch=main&event=workflow_dispatch&created=${created}&per_page=100`;
+    const path = `/workflows/${target.workflow}/runs?branch=main&event=workflow_dispatch&created=${created}&per_page=100`;
     let match;
     const seen = new Set();
     for (let page = 1; ; page++) {
@@ -130,7 +138,7 @@ async function observe(session, api, signal) {
         if (!positive(item.id) || seen.has(item.id)) return failure;
         seen.add(item.id);
         if (item.display_title !== session.requestId) continue;
-        if (match || (session.candidate && session.candidate !== item.id) || !trusted(item, session.requestId, item.id)) return failure;
+        if (match || (session.candidate && session.candidate !== item.id) || !trusted(item, session.requestId, item.id, target)) return failure;
         // Remember a partial match across API failures. Until uniqueness is
         // proven we may neither cancel this ID nor treat the attempt as absent.
         session.candidate = item.id;
@@ -147,10 +155,10 @@ async function observe(session, api, signal) {
   // Before evaluating run-name GitHub may briefly return the workflow name.
   // Wait only on the dispatch response ID. An unverified title cannot authorize
   // a result, a jobs lookup or cancellation.
-  if (!session.id && run.status === "queued" && !run.conclusion && trusted(run, "Private macOS", id)) {
+  if (!session.id && run.status === "queued" && !run.conclusion && trusted(run, "Private macOS", id, target)) {
     return { kind: "queued" };
   }
-  if (!trusted(run, session.requestId, id)) {
+  if (!trusted(run, session.requestId, id, target)) {
     session.id = undefined; // Never cancel an unrelated run.
     return failure;
   }
@@ -160,13 +168,13 @@ async function observe(session, api, signal) {
   const { total_count, jobs } = await get(path + "/attempts/1/jobs?per_page=100");
   if (!total_count && !jobs.length && !run.conclusion && !session.job) return { kind: "queued" };
   const [job] = jobs;
-  if (total_count !== 1 || jobs.length !== 1 || job.name !== "Mac" || job.run_id !== session.id ||
+  if (total_count !== 1 || jobs.length !== 1 || job.name !== target.job || job.run_id !== session.id ||
     job.run_attempt !== 1 || job.head_sha !== policy || !positive(job.id) || (session.job && session.job !== job.id)) return failure;
   session.job = job.id;
   if (job.conclusion === "cancelled") return { kind: "cancelled" };
-  if (job.runner_id && job.runner_id !== runnerId) return failure;
+  if (job.runner_id && job.runner_id !== target.runnerId) return failure;
   if (!job.conclusion && !run.conclusion && ["queued", "waiting", "pending"].includes(job.status)) return { kind: "queued" };
-  if (job.runner_id !== runnerId) return failure;
+  if (job.runner_id !== target.runnerId) return failure;
   const errors = job.steps.filter(step => step.conclusion === "failure");
   // An always() cleanup can keep a failed guard in progress. Wait for its
   // conclusion before classifying it, so a failed cleanup cannot be hidden.
@@ -185,34 +193,42 @@ async function observe(session, api, signal) {
   if (job.status !== "in_progress" || job.conclusion || run.conclusion) return failure;
   const started = Date.parse(job.started_at);
   if (!Number.isFinite(started)) return failure;
-  const { status } = await mac(api, signal);
+  const { status } = await mac(api, signal, target);
   return { kind: status === "online" ? "running" : status === "offline" ? "offline" : "unknown", started };
 }
 
 export async function runPhase(env, options = {}) {
   const { now = Date.now, signal = new AbortController().signal, sleep = delay, api = github(env) } = options;
   const phase = env.PHASE;
+  const signing = phase === "notarize";
+  const target = signing ? { workflow: Number(env.MAC_NOTARY_WORKFLOW_ID), file: "notarize.yml",
+    runner: "oxbow-signer", runnerId: Number(env.MAC_NOTARY_RUNNER_ID), job: "Notarize" } : builder;
+  check(positive(target.workflow) && positive(target.runnerId));
+  if (signing) check(target.runnerId !== runnerId && target.workflow !== workflow);
   const initial = { phase };
-  const hosted = reason => decide(initial, { kind: "unavailable", reason }, now());
+  const unavailable = reason => signing ? { action: "fail", reason } : decide(initial, { kind: "unavailable", reason }, now());
   if (signal.aborted) return decide(initial, { kind: "cancelled" }, now());
   const mode = env.OXBOW_LOCAL_MAC;
-  if (env.FORCE_HOSTED === "true" || !["all", "preview"].includes(mode)) return hosted("hosted mode");
+  if (!signing && (env.FORCE_HOSTED === "true" || !["all", "preview"].includes(mode))) return unavailable("hosted mode");
   const req = request(env);
-  if (mode === "preview" && req.spec.channel !== "preview") return hosted("preview only");
+  if (!signing && mode === "preview" && req.spec.channel !== "preview") return unavailable("preview only");
   let runner;
-  try { runner = await mac(api, signal); }
-  catch { if (!signal.aborted) return hosted("runner lookup failed"); }
+  try { runner = await mac(api, signal, target); }
+  catch { if (!signal.aborted) return unavailable("runner lookup failed"); }
   if (signal.aborted) return decide(initial, { kind: "cancelled" }, now());
-  if (runner.status !== "online" || runner.busy !== false) return hosted("Mac busy or offline");
+  if (runner.status !== "online" || runner.busy !== false) return unavailable("Mac busy or offline");
 
   let state = decide(initial, { kind: "ready" }, now());
-  const required = phase === "tests" ? ["Test core and application"] :
-    ["Verify and package Apple Silicon", "Upload the complete unsigned transfer"];
+  const required = {
+    tests: ["Test core and application"],
+    package: ["Verify and package Apple Silicon", "Upload the complete unsigned transfer"],
+    notarize: ["Authorize signed transfer", "Sign and notarize", "Upload notarized transfer"],
+  }[phase];
   if (phase === "package" && req.spec.channel === "release") required.push("Verify and package Intel");
-  const session = { requestId: req.id, required, sent: state.sent };
+  const session = { target, requestId: req.id, required, sent: state.sent };
   const inputs = { request_id: req.id, phase, start_by: new Date(state.sent + grace).toISOString(), resolve: req.resolve };
   try {
-    const response = await api(`/workflows/${workflow}/dispatches`, { ref: "main", inputs }, signal);
+    const response = await api(`/workflows/${target.workflow}/dispatches`, { ref: "main", inputs }, signal);
     if (positive(response.workflow_run_id)) session.dispatched = response.workflow_run_id;
   } catch { /* Recover by exact request ID below. */ }
 
@@ -253,7 +269,8 @@ export async function runPhase(env, options = {}) {
     catch { /* The private workflow has its own deadline and cannot publish. */ }
   }
   if (signal.aborted) return { action: "cancel", reason: "parent cancelled" };
-  if (state.action === "accept" && phase === "package") {
+  if (signing && state.action === "hosted") return { action: "fail", reason: state.reason };
+  if (state.action === "accept" && (signing || phase === "package")) {
     try { await receive(req, session.id, api, env.RUNNER_TEMP, signal); }
     catch { return { action: signal.aborted ? "cancel" : "fail", reason: "transfer rejected" }; }
   }
@@ -369,7 +386,11 @@ async function receive(req, runId, api, temp, signal) {
     execFileSync("python3", ["-I", "-c", unpack, file, JSON.stringify(expected)],
       { cwd: dir, env: { PATH: process.env.PATH }, timeout: 60000, stdio: "ignore" });
     rmSync(file);
-    for (const platform of matrix) verifyTransfer(join(dir, platform), info, platform, req.id);
+    for (const platform of matrix) {
+      const expectedApple = req.phase === "notarize"
+        ? { input: req.spec.transfer.sha256, pilot: !!req.spec.pilot_key } : undefined;
+      verifyTransfer(join(dir, platform), info, platform, req.id.replace(/-notarize$/, "-package"), expectedApple);
+    }
     signal.throwIfAborted();
     renameSync(dir, join(root, name));
   } catch (error) {
@@ -396,7 +417,9 @@ if (import.meta.main) {
   try {
     const env = process.env;
     if (process.argv[2] === "prepare") {
-      const prepared = prepare(env.CHANNEL, JSON.parse(env.RESOLVED), env.OXBOW_PILOT === "true" ? publicKey() : undefined);
+      const transfer = env.PHASE === "notarize" ? { id: env.TRANSFER_ID, sha256: env.TRANSFER_SHA256?.replace(/^sha256:/, "") } : undefined;
+      const prepared = prepare(env.CHANNEL, JSON.parse(env.RESOLVED),
+        env.OXBOW_PILOT === "true" ? publicKey() : undefined, transfer);
       appendFileSync(env.GITHUB_OUTPUT, `resolve=${prepared.resolve}\ndigest=${prepared.digest}\n`);
     } else if (process.argv[2] === "run") {
       const controller = new AbortController();
