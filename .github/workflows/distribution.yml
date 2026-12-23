@@ -193,6 +193,7 @@ jobs:
         id: route
         env:
           MAC_APP_ID: ${{ vars.MAC_APP_ID }}
+          MAC_BUILD_RUNNER_ID: ${{ vars.MAC_BUILD_RUNNER_ID }}
           MAC_INSTALLATION_ID: ${{ vars.MAC_INSTALLATION_ID }}
           MAC_APP_PRIVATE_KEY: ${{ secrets.MAC_APP_PRIVATE_KEY }}
           OXBOW_LOCAL_MAC: ${{ vars.OXBOW_LOCAL_MAC }}

@@ -8,7 +8,7 @@ import test from "node:test";
 import { decide, prepare, runPhase, github, execute } from "./macos-runner.mjs";
 
 const sha = "a".repeat(40);
-const policy = "9110c5a16385201b6190b3dd34f170ccf313ef09";
+const policy = "098cc112f438b35fde076ea9e563da8ecd5e9b52";
 const repository = { id: 1501045709, full_name: "MrFreeZZZ/oxbow-build" };
 const runner = { id: 2, name: "oxbow-mac", busy: false, status: "online",
   labels: ["self-hosted", "macOS", "ARM64", "oxbow-mac"].map(name => ({ name })) };
@@ -130,6 +130,22 @@ test("untrusted refs, hosts, PRs and altered payloads cannot use the App", async
     { GITHUB_WORKFLOW_REF: "any" }, { RUNNER_OS: "macOS" }, { RUNNER_ENVIRONMENT: "self-hosted" },
     { GITHUB_SHA: policy }, { MAC_DIGEST: sha }, { PHASE: "shell" }]) {
     const f = fixture({ ...context(), ...change });
+    await assert.rejects(runPhase(f.env, f));
+    assert.equal(f.calls.length, 0);
+  }
+});
+
+test("a replacement builder must match its configured ID before dispatch and on the job", async () => {
+  for (const [registered, executing, action] of [[725, 725, "accept"], [2, 725, "hosted"], [725, 2, "fail"]]) {
+    const f = fixture({ ...context(), MAC_BUILD_RUNNER_ID: "725" });
+    f.runners[0].id = registered;
+    f.job.runner_id = executing;
+    f.finish();
+    assert.equal((await runPhase(f.env, f)).action, action);
+    if (action === "hosted") assert.ok(!f.calls.some(c => c.body));
+  }
+  for (const pin of ["0", "0725", "725e0", "-1", "9007199254740993"]) {
+    const f = fixture({ ...context(), MAC_BUILD_RUNNER_ID: pin });
     await assert.rejects(runPhase(f.env, f));
     assert.equal(f.calls.length, 0);
   }
@@ -496,6 +512,10 @@ test("every build route requires the pinned signer and both notarized archives",
     env.MAC_RESOLVE = JSON.stringify({ ...JSON.parse(env.MAC_RESOLVE), transfer: { id: "77", sha256: hash("input") } });
     env.MAC_DIGEST = hash(env.MAC_RESOLVE);
     const f = fixture(env);
+    if (change === "valid") {
+      await assert.rejects(runPhase({ ...env, MAC_BUILD_RUNNER_ID: env.MAC_NOTARY_RUNNER_ID }, f));
+      assert.deepEqual(f.calls, []);
+    }
     f.runners.push({ id: 9, name: "oxbow-signer", status: change === "offline" ? "offline" : "online",
       busy: change === "busy", labels: ["self-hosted", "macOS", "ARM64", "oxbow-signer"].map(name => ({ name })) });
     if (change !== "builder") Object.assign(f.run, { workflow_id: 87, path: ".github/workflows/notarize.yml" });

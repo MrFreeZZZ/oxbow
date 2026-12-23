@@ -13,8 +13,7 @@ const source = "MrFreeZZZ/oxbow";
 const build = "MrFreeZZZ/oxbow-build";
 const buildId = 1501045709;
 const workflow = 458331536;
-const policy = "9110c5a16385201b6190b3dd34f170ccf313ef09";
-const runnerId = 2;
+const policy = "098cc112f438b35fde076ea9e563da8ecd5e9b52";
 const grace = 120000;
 const poll = 15000;
 const workLimit = phase => phase === "tests" ? 3600000 : 7200000;
@@ -96,9 +95,7 @@ export function decide(state, observation, now) {
   return result("wait", kind);
 }
 
-const builder = { workflow, file: "macos.yml", runnerId, runner: "oxbow-mac", job: "Mac" };
-
-async function mac(api, signal, target = builder) {
+async function mac(api, signal, target) {
   const { runnerId } = target;
   const { total_count, runners } = await api("/runners?per_page=100", undefined, signal);
   function eligible(item) {
@@ -201,8 +198,13 @@ export async function runPhase(env, options = {}) {
   const { now = Date.now, signal = new AbortController().signal, sleep = delay, api = github(env) } = options;
   const phase = env.PHASE;
   const signing = phase === "notarize";
+  // Keep the original pin until the protected environment is migrated.
+  const buildPin = env.MAC_BUILD_RUNNER_ID || "2";
+  check(/^[1-9]\d*$/.test(buildPin) && positive(Number(buildPin)));
+  const runnerId = Number(buildPin);
   const target = signing ? { workflow: Number(env.MAC_NOTARY_WORKFLOW_ID), file: "notarize.yml",
-    runner: "oxbow-signer", runnerId: Number(env.MAC_NOTARY_RUNNER_ID), job: "Notarize" } : builder;
+    runner: "oxbow-signer", runnerId: Number(env.MAC_NOTARY_RUNNER_ID), job: "Notarize" } :
+    { workflow, file: "macos.yml", runnerId, runner: "oxbow-mac", job: "Mac" };
   check(positive(target.workflow) && positive(target.runnerId));
   let receiptKey;
   if (signing) {
