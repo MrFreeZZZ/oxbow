@@ -274,7 +274,7 @@ Choose a theme and background in **Settings → Appearance**. The screenshot bel
 
 Install Git and choose a package from the **Download** table in the [latest release](https://github.com/MrFreeZZZ/oxbow/releases/latest). Oxbow uses your existing Git credentials and SSH setup.
 
-- **macOS:** `.zip` for Apple Silicon (`aarch64`) or Intel (`x86_64`). The app uses ad-hoc signing and ships without notarization.
+- **macOS:** Open the `.dmg` for Apple Silicon (`aarch64`) or Intel (`x86_64`) and drag Oxbow to Applications. The app is signed with Developer ID and notarized by Apple. ZIP archives are also available under Assets.
 - **Linux x64:** `.AppImage` or `.deb`.
 - **Windows x64:** `-setup.exe`. The installer ships without an Authenticode signature.
 

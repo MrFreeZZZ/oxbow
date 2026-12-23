@@ -38,10 +38,13 @@ function fixture(t, channel = "preview") {
     const mac = platform.startsWith("darwin-"), linux = platform.startsWith("linux-");
     const filename = prefix + (mac ? ".app.tar.gz" : linux ? ".AppImage" : "-setup.exe");
     const installers = mac ? [`${prefix}.zip`] : linux ? [`${prefix}.deb`] : [];
+    if (mac && channel === "release") installers.push(prefix + ".dmg");
     for (const installer of installers) writeFileSync(join(directory, installer), data);
     writeFileSync(join(directory, filename), data);
     writeFileSync(join(directory, `${filename}.sig`), signature(data));
-    writeFileSync(join(directory, "metadata", `${platform}.json`), JSON.stringify({ ...info, platform, filename, installers, apple: mac ? apple : undefined, sha256: createHash("sha256").update(data).digest("hex"), zipSha256: mac ? createHash("sha256").update(data).digest("hex") : undefined }));
+    writeFileSync(join(directory, "metadata", `${platform}.json`), JSON.stringify({ ...info, platform, filename, installers, apple: mac ? apple : undefined, sha256: createHash("sha256").update(data).digest("hex"),
+      dmgSha256: mac && channel === "release" ? createHash("sha256").update(data).digest("hex") : undefined,
+      zipSha256: mac ? createHash("sha256").update(data).digest("hex") : undefined }));
   }
   return { root, directory, info };
 }
@@ -216,22 +219,24 @@ test("Release stays a draft and uploads its manifest last", (t) => {
   assert.equal(state.calls.filter((a) => a[1] === "upload").at(-1)[3], "release-assets/latest.json");
   assert.equal(state.releases.preview, undefined);
   const release = state.releases[f.info.tag];
-  assert.equal(release.assets.length, 8);
+  assert.equal(release.assets.length, 10);
+  assert.equal(release.assets.filter(a => a.name.endsWith(".zip")).length, 2);
+  assert.equal(release.assets.filter(a => a.name.endsWith(".dmg")).length, 2);
   assert.ok(release.assets.every(({ name }) => !name.endsWith(".sig")));
   const remote = join(f.root, `remote-${f.info.tag}`);
   const published = JSON.parse(readFileSync(join(remote, "latest.json")));
   validatePublished(published, f.info, "MrFreeZZZ/oxbow", remote, key);
   assert.equal(release.body, published.notes);
   assert.ok(release.body.startsWith("## Oxbow 0.1.550\n"));
-  assert.match(release.body, /notarized by Apple/);
+  assert.doesNotMatch(release.body, /macOS installation/);
   assert.doesNotMatch(release.body, /xattr|ad-hoc/);
   assert.ok(release.body.includes("\n\n### Download\n\n"));
   const links = [...release.body.matchAll(/\[([^\]]+)\]\(([^)]+)\)/g)];
   assert.equal(links.length, 5);
   const base = `https://github.com/MrFreeZZZ/oxbow/releases/download/${f.info.tag}/`;
   for (const [platform, label, suffix] of [
-    ["macOS (Apple Silicon)", "ZIP", "darwin-aarch64.zip"],
-    ["macOS (Intel)", "ZIP", "darwin-x86_64.zip"],
+    ["macOS (Apple Silicon)", "DMG", "darwin-aarch64.dmg"],
+    ["macOS (Intel)", "DMG", "darwin-x86_64.dmg"],
     ["Linux x64", "AppImage", "linux-x86_64.AppImage"],
     ["Linux x64 (Debian / Ubuntu)", "DEB", "linux-x86_64.deb"],
     ["Windows x64", "Setup (EXE)", "windows-x86_64-setup.exe"],
@@ -676,6 +681,11 @@ if (process.platform === "linux") {
     for (const f of [preview, transfer(t, "darwin-x86_64", "release")]) {
       mkdirSync(join(f.root, "app/src-tauri"), { recursive: true });
       writeFileSync(join(f.root, "app/src-tauri/tauri.conf.json"), JSON.stringify({ plugins: { updater: { pubkey } } }));
+      const dmg = f.zip.replace(/\.zip$/, ".dmg");
+      if (f.info.channel === "release") {
+        writeFileSync(join(f.directory, dmg), "image");
+        f.receipt.hashes[dmg] = createHash("sha256").update("image").digest("hex");
+      }
       writeFileSync(f.path, JSON.stringify({ ...f.receipt, apple }));
       const result = macCommand(f, "sign", {
         TRANSFER_SHA256: apple.input,
@@ -683,7 +693,14 @@ if (process.platform === "linux") {
       });
       assert.equal(result.status, 0, result.stderr);
       const output = join(f.root, "signed");
-      assert.deepEqual(readdirSync(output).sort(), [f.tar, f.zip, `${f.tar}.sig`, "metadata"].sort());
+      const files = [f.tar, f.zip, `${f.tar}.sig`, "metadata"];
+      if (f.info.channel === "release") {
+        files.push(dmg);
+        assert.equal(readFileSync(join(output, dmg), "utf8"), "image");
+        const meta = JSON.parse(readFileSync(join(output, "metadata", f.platform + ".json")));
+        assert.equal(meta.dmgSha256, f.receipt.hashes[dmg]);
+      }
+      assert.deepEqual(readdirSync(output).sort(), files.sort());
       assert.deepEqual(readFileSync(join(output, f.tar)), data);
       assert.deepEqual(readFileSync(join(output, f.zip)), readFileSync(join(f.directory, f.zip)));
       const sig = readFileSync(join(output, `${f.tar}.sig`), "utf8").trim();
@@ -892,5 +909,25 @@ test("pilot and hosted jobs cannot upload a signed Mac app or use production pub
       const guard = source.split("  " + job + ":\n")[1].split("    permissions:")[0];
       assert.match(guard, /inputs.pilot != true && vars.OXBOW_PUBLISH_NOTARIZED == 'true'/);
     }
+  }
+});
+
+test("Release requires both DMGs and binds their bytes to the installer metadata", t => {
+  for (const arch of ["aarch64", "x86_64"]) {
+    const { directory, info } = fixture(t, "release");
+    const path = join(directory, "metadata", "darwin-" + arch + ".json");
+    const entry = JSON.parse(readFileSync(path));
+    const check = () => manifest(directory, info, "MrFreeZZZ/oxbow", "", key);
+    check();
+    const [zip, dmg] = entry.installers;
+    for (const installers of [[zip], [dmg, zip], [zip, "other.dmg"]]) {
+      writeFileSync(path, JSON.stringify({ ...entry, installers }));
+      assert.throws(check, /Mac package names/);
+    }
+    writeFileSync(path, JSON.stringify(entry));
+    writeFileSync(join(directory, dmg), "tampered");
+    assert.throws(check, /DMG/);
+    unlinkSync(join(directory, dmg));
+    assert.throws(check, /ENOENT/);
   }
 });

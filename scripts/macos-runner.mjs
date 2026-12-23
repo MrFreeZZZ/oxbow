@@ -13,7 +13,7 @@ const source = "MrFreeZZZ/oxbow";
 const build = "MrFreeZZZ/oxbow-build";
 const buildId = 1501045709;
 const workflow = 458331536;
-const policy = "9a7fd3cf88846d9475882d650076511d71c02db8";
+const policy = "e627e3b30f54857fcdbbd73ded784c4692f56d3c";
 const runnerId = 2;
 const grace = 120000;
 const poll = 15000;
@@ -379,11 +379,13 @@ async function receive(req, runId, api, temp, signal, receiptKey) {
     origin.head_branch === "main" && origin.head_sha === policy);
   const { channel, version, tag, sha, matrix } = req.spec;
   const info = identity(channel, version, sha, tag);
-  check(positive(artifact.size_in_bytes) && artifact.size_in_bytes <= matrix.length * 513 * 1024 ** 2);
+  const withDmg = req.phase === "notarize" && channel === "release";
+  check(positive(artifact.size_in_bytes) && artifact.size_in_bytes <= matrix.length * (withDmg ? 769 : 513) * 1024 ** 2);
   const expected = {};
   for (const platform of matrix) {
     const prefix = platform + "/Oxbow_" + version + "_" + platform;
     expected[prefix + ".app.tar.gz"] = expected[prefix + ".zip"] = 256 * 1024 ** 2;
+    if (withDmg) expected[prefix + ".dmg"] = 256 * 1024 ** 2;
     expected[platform + "/receipt.json"] = 4096;
     if (req.phase === "notarize") expected[platform + "/receipt.sig"] = 88;
   }

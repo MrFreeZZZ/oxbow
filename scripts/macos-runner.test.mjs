@@ -8,7 +8,7 @@ import test from "node:test";
 import { decide, prepare, runPhase, github, execute } from "./macos-runner.mjs";
 
 const sha = "a".repeat(40);
-const policy = "9a7fd3cf88846d9475882d650076511d71c02db8";
+const policy = "e627e3b30f54857fcdbbd73ded784c4692f56d3c";
 const repository = { id: 1501045709, full_name: "MrFreeZZZ/oxbow-build" };
 const runner = { id: 2, name: "oxbow-mac", busy: false, status: "online",
   labels: ["self-hosted", "macOS", "ARM64", "oxbow-mac"].map(name => ({ name })) };
@@ -257,7 +257,9 @@ function archive(dir, env, change) {
     if (change === "partial" && platform === intel) continue;
     const prefix = "Oxbow_" + spec.version + "_" + platform;
     const hashes = {};
-    for (const name of [prefix + ".app.tar.gz", prefix + ".zip"]) {
+    const names = [prefix + ".app.tar.gz", prefix + ".zip"];
+    if (spec.transfer && spec.channel === "release" && change !== "missing-dmg") names.push(prefix + ".dmg");
+    for (const name of names) {
       files[platform + "/" + name] = name;
       hashes[name] = hash(name);
     }
@@ -274,6 +276,7 @@ function archive(dir, env, change) {
       const key = change === "forged" ? generateKeyPairSync("ed25519").privateKey : signer.privateKey;
       files[platform + "/receipt.sig"] = sign(null, Buffer.from(JSON.stringify(message)), key).toString("base64");
       if (change === "changed-receipt") files[receipt] += " ";
+      if (change === "changed-dmg") files[platform + "/" + prefix + ".dmg"] = "tampered";
       if (change === "changed-archive") files[platform + "/" + prefix + ".zip"] += "x";
     }
   }
@@ -486,7 +489,7 @@ test("a dispatch can temporarily show the workflow name before GitHub evaluates 
 test("every build route requires the pinned signer and both notarized archives", async t => {
   for (const channel of ["preview", "release"]) for (const change of [
     "valid", "busy", "offline", "wrong-runner", "builder", "wrong-input", "unsigned", "failed", "partial", "wrong-policy", "private-id",
-    "missing-proof", "other-run", "other-request", "forged", "changed-receipt", "changed-archive",
+    "missing-proof", "other-run", "other-request", "forged", "changed-receipt", "changed-archive", "missing-dmg", "changed-dmg",
   ]) {
     const env = { ...context("notarize", channel), RUNNER_TEMP: temp(t), FORCE_HOSTED: "true",
       OXBOW_LOCAL_MAC: "off", MAC_SIGNER_RECEIPT_KEY: receiptKey, MAC_NOTARY_RUNNER_ID: "9", MAC_NOTARY_WORKFLOW_ID: "87" };
@@ -507,7 +510,7 @@ test("every build route requires the pinned signer and both notarized archives",
       if (path === "/artifacts/44/zip") return new Response(bytes);
     };
     const result = await runPhase(env, f);
-    const ok = change === "valid" || (channel === "preview" && change === "partial");
+    const ok = change === "valid" || (channel === "preview" && ["partial", "missing-dmg"].includes(change));
     assert.equal(result.action, ok ? "accept" : "fail", channel + " " + change);
     if (ok) assert.equal(f.calls.find(c => c.body?.inputs).path, "/workflows/87/dispatches");
   }

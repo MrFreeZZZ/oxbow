@@ -101,6 +101,7 @@ export function mergePackages(download, destination, info, attempt) {
     const filename = prefix + (mac ? ".app.tar.gz" : linux ? ".AppImage" : "-setup.exe");
     const names = [filename, filename + ".sig"];
     if (mac || linux) names.push(prefix + (mac ? ".zip" : ".deb"));
+    if (mac && info.channel === "release") names.push(prefix + ".dmg");
     const entries = readdirSync(root, { withFileTypes: true });
     requireValue(entries.length === names.length + 1 && entries.every(item => item.name === "metadata"
       ? item.isDirectory() : item.isFile() && names.includes(item.name)), "Unexpected package files");
@@ -196,6 +197,9 @@ export function verifyNotarization(apple, pilot, input) {
 export function recordPackage(destination, info, platform, filename, installers, data, apple) {
   const entry = { ...info, platform, filename, installers, apple, sha256: createHash("sha256").update(data).digest("hex") };
   if (platform.startsWith("darwin-")) entry.zipSha256 = createHash("sha256").update(readFileSync(join(destination, installers[0]))).digest("hex");
+  if (platform.startsWith("darwin-") && installers.length === 2) {
+    entry.dmgSha256 = createHash("sha256").update(readFileSync(join(destination, installers[1]))).digest("hex");
+  }
   writeFileSync(join(destination, "metadata", `${platform}.json`), `${JSON.stringify(entry, null, 2)}\n`);
   return entry;
 }
@@ -226,13 +230,19 @@ export function manifest(directory, info, repository, notes, key = publicKey(), 
       input ??= entry.apple?.input;
       verifyNotarization(entry.apple, pilot, input);
       const prefix = `Oxbow_${info.version}_${entry.platform}`;
-      requireValue(entry.filename === `${prefix}.app.tar.gz` && entry.installers.length === 1 && entry.installers[0] === `${prefix}.zip`, "Invalid Mac package names");
+      const installers = [prefix + ".zip"];
+      if (info.channel === "release") installers.push(prefix + ".dmg");
+      requireValue(entry.filename === prefix + ".app.tar.gz" && isDeepStrictEqual(entry.installers, installers), "Invalid Mac package names");
     }
     for (const installer of entry.installers) {
       requireValue(installer === basename(installer) && !installer.includes("\\"), "Invalid installer filename");
       const bytes = readFileSync(join(directory, installer));
       requireValue(bytes.length > 0, "Empty installer");
-      if (mac) requireValue(createHash("sha256").update(bytes).digest("hex") === entry.zipSha256, "ZIP changed after collection");
+      if (mac) {
+        const dmg = installer.endsWith(".dmg");
+        requireValue(createHash("sha256").update(bytes).digest("hex") === (dmg ? entry.dmgSha256 : entry.zipSha256),
+          (dmg ? "DMG" : "ZIP") + " changed after collection");
+      }
     }
     const file = join(directory, entry.filename);
     const signature = readFileSync(`${file}.sig`, "utf8").trim();
@@ -332,8 +342,8 @@ function downloadTable(info, repository) {
 
 | Platform | Package |
 | --- | --- |
-| macOS (Apple Silicon) | [ZIP](${base}darwin-aarch64.zip) |
-| macOS (Intel) | [ZIP](${base}darwin-x86_64.zip) |
+| macOS (Apple Silicon) | [DMG](${base}darwin-aarch64.dmg) |
+| macOS (Intel) | [DMG](${base}darwin-x86_64.dmg) |
 | Linux x64 | [AppImage](${base}linux-x86_64.AppImage) |
 | Linux x64 (Debian / Ubuntu) | [DEB](${base}linux-x86_64.deb) |
 | Windows x64 | [Setup (EXE)](${base}windows-x86_64-setup.exe) |`;
@@ -388,7 +398,7 @@ function main() {
     const description = info.channel === "preview"
       ? "Preview build for macOS Apple Silicon."
       : downloadTable(info, process.env.GITHUB_REPOSITORY);
-    writeFileSync("release-notes.txt", `## Oxbow ${info.version}\n\nBuilt from commit ${info.sha}.\n\n### macOS installation\n\nExtract the ZIP and move Oxbow.app to Applications. The app is signed with Developer ID and notarized by Apple.\n\n${description}\n`);
+    writeFileSync("release-notes.txt", `## Oxbow ${info.version}\n\nBuilt from commit ${info.sha}.\n\n${description}\n`);
   } else if (command === "manifest") {
     manifest("release-assets", environmentInfo(), process.env.GITHUB_REPOSITORY, readFileSync("release-notes.txt", "utf8"), publicKey(), process.env.OXBOW_PILOT === "true");
   } else throw new Error("Unknown release command");

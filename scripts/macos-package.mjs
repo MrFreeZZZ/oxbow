@@ -28,7 +28,7 @@ function readRegular(path, limit) {
   } finally { closeSync(fd); }
 }
 
-function archives(directory, spec) {
+function archives(directory, spec, dmg) {
   const { tar, zip } = spec;
   const data = readRegular(join(directory, tar), maxArchive);
   const installer = readRegular(join(directory, zip), maxArchive);
@@ -36,7 +36,9 @@ function archives(directory, spec) {
     [tar]: createHash("sha256").update(data).digest("hex"),
     [zip]: createHash("sha256").update(installer).digest("hex"),
   };
-  return { data, installer, receipt: { ...spec.receipt, hashes } };
+  const image = dmg ? readRegular(join(directory, dmg), maxArchive) : undefined;
+  if (image) hashes[dmg] = createHash("sha256").update(image).digest("hex");
+  return { data, installer, image, receipt: { ...spec.receipt, hashes } };
 }
 
 function pack(directory, info, platform, requestId) {
@@ -61,21 +63,23 @@ export function verifyTransfer(directory, info, platform, requestId, notarized) 
   if (!lstatSync(directory).isDirectory() || realpathSync(directory) !== directory) throw new Error("Invalid transfer directory");
   const entries = readdirSync(directory, { withFileTypes: true });
   const names = [spec.tar, spec.zip, "receipt.json"];
+  const dmg = notarized && info.channel === "release" ? spec.zip.replace(/\.zip$/, ".dmg") : undefined;
+  if (dmg) names.push(dmg);
   if (entries.length !== names.length || entries.some((file) => !file.isFile() || !names.includes(file.name))) {
     throw new Error("Unexpected Mac transfer files");
   }
   const receipt = JSON.parse(readRegular(join(directory, "receipt.json"), 4096));
-  const result = archives(directory, spec);
+  const result = archives(directory, spec, dmg);
   if (notarized) {
     verifyNotarization(receipt.apple, notarized.pilot, notarized.input);
     result.receipt.apple = receipt.apple;
   }
   if (!isDeepStrictEqual(receipt, result.receipt)) throw new Error("Mac receipt does not match the request or archive hashes");
-  return { apple: receipt.apple, tar: spec.tar, zip: spec.zip, data: result.data, installer: result.installer };
+  return { apple: receipt.apple, dmg, image: result.image, tar: spec.tar, zip: spec.zip, data: result.data, installer: result.installer };
 }
 
 function sign(directory, destination, info, platform, requestId) {
-  const { tar, zip, data, installer, apple } = verifyTransfer(directory, info, platform, requestId,
+  const { tar, zip, data, installer, dmg, image, apple } = verifyTransfer(directory, info, platform, requestId,
     { input: process.env.TRANSFER_SHA256?.replace(/^sha256:/, ""), pilot: process.env.OXBOW_PILOT === "true" });
   if (!process.env.TAURI_SIGNING_PRIVATE_KEY || !process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD) throw new Error("Missing updater credentials");
   const key = publicKey();
@@ -87,7 +91,8 @@ function sign(directory, destination, info, platform, requestId) {
   verifyArtifact(data, readFileSync(`${path}.sig`, "utf8"), key, info.version);
   writeFileSync(join(destination, zip), installer, { flag: "wx" });
   mkdirSync(join(destination, "metadata"));
-  recordPackage(destination, info, platform, tar, [zip], data, apple);
+  if (dmg) writeFileSync(join(destination, dmg), image, { flag: "wx" });
+  recordPackage(destination, info, platform, tar, dmg ? [zip, dmg] : [zip], data, apple);
 }
 
 if (import.meta.main) {
