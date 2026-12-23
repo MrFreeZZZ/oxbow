@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, constants, copyFileSync, mkdirSync, mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import { previewPattern, stablePattern, resolvePublished } from "./versioning.mjs";
 
@@ -68,9 +69,9 @@ export function distributionPlan(channel, executor) {
     other: targets.filter(item => item.os !== "macos-latest") };
 }
 
-export function selectArtifacts(channel, executor, run, attempt, artifacts, claims) {
-  const { hosted, local, other } = distributionPlan(channel, executor);
-  const expected = [...hosted, ...local, ...other].map(item => item.platform);
+// Both Mac targets enter assembly directly from the pinned private signer.
+export function selectArtifacts(channel, run, attempt, artifacts, claims) {
+  const expected = platforms[channel].filter(name => !name.startsWith("darwin-"));
   const prefix = `distribution-${attempt}-`;
   const current = artifacts.filter(item => item.name.startsWith(prefix));
   requireValue(current.length === expected.length && Object.keys(claims).length === expected.length, "Unexpected artifact count");
@@ -100,6 +101,7 @@ export function mergePackages(download, destination, info, attempt) {
     const filename = prefix + (mac ? ".app.tar.gz" : linux ? ".AppImage" : "-setup.exe");
     const names = [filename, filename + ".sig"];
     if (mac || linux) names.push(prefix + (mac ? ".zip" : ".deb"));
+    if (mac && info.channel === "release") names.push(prefix + ".dmg");
     const entries = readdirSync(root, { withFileTypes: true });
     requireValue(entries.length === names.length + 1 && entries.every(item => item.name === "metadata"
       ? item.isDirectory() : item.isFile() && names.includes(item.name)), "Unexpected package files");
@@ -117,20 +119,16 @@ export function mergePackages(download, destination, info, attempt) {
 
 function acceptedIds(env) {
   const needs = JSON.parse(env.BUILD_JOBS);
-  const executor = env.MAC_EXECUTOR;
-  const { hosted, local, other } = distributionPlan(env.CHANNEL, executor);
   const claims = {};
-  for (const [job, targets] of [["build", other], ["macos-build", hosted], ["macos-sign", local]]) {
-    const { result, outputs } = needs[job];
-    requireValue(result === (targets.length ? "success" : "skipped"), "Unexpected build job result");
-    for (const { platform } of targets) claims[platform] = outputs[platform];
-  }
+  const { other } = distributionPlan(env.CHANNEL, "hosted");
+  requireValue(needs.build.result === (other.length ? "success" : "skipped"), "Unexpected build job result");
+  for (const { platform } of other) claims[platform] = needs.build.outputs[platform];
   const run = Number(env.GITHUB_RUN_ID);
   const endpoint = `repos/${env.GITHUB_REPOSITORY}/actions/runs/${run}/artifacts?per_page=100`;
   const pages = JSON.parse(execFileSync("gh", ["api", "--paginate", "--slurp", endpoint], { encoding: "utf8" }));
   const items = pages.flatMap(page => page.artifacts);
   requireValue(items.length === pages[0].total_count, "Incomplete artifact listing");
-  return selectArtifacts(env.CHANNEL, executor, run, Number(env.GITHUB_RUN_ATTEMPT), items, claims).join(",");
+  return selectArtifacts(env.CHANNEL, run, Number(env.GITHUB_RUN_ATTEMPT), items, claims).join(",");
 }
 
 function updaterKey(pilot, pilotKey) {
@@ -186,9 +184,22 @@ export function collect(directory, destination, platform, info, key = publicKey(
   return recordPackage(destination, info, platform, filename, installers, data);
 }
 
-export function recordPackage(destination, info, platform, filename, installers, data) {
-  const entry = { ...info, platform, filename, installers, sha256: createHash("sha256").update(data).digest("hex") };
+export function verifyNotarization(apple, pilot, input) {
+  // Both pilot and production artifacts include metadata. Reject private fields before signing.
+  const cdhash = apple?.cdhash;
+  const identifier = pilot ? "app.oxbow.pilot" : "app.oxbow.desktop";
+  requireValue(typeof cdhash === "string" && /^[a-f0-9]{40}$/.test(cdhash) &&
+    typeof input === "string" && /^[a-f0-9]{64}$/.test(input) &&
+    isDeepStrictEqual(apple, { status: "Accepted", team: "UYP5Z54C7X", identifier, cdhash, input }),
+    "Missing or mismatched notarization receipt");
+}
+
+export function recordPackage(destination, info, platform, filename, installers, data, apple) {
+  const entry = { ...info, platform, filename, installers, apple, sha256: createHash("sha256").update(data).digest("hex") };
   if (platform.startsWith("darwin-")) entry.zipSha256 = createHash("sha256").update(readFileSync(join(destination, installers[0]))).digest("hex");
+  if (platform.startsWith("darwin-") && installers.length === 2) {
+    entry.dmgSha256 = createHash("sha256").update(readFileSync(join(destination, installers[1]))).digest("hex");
+  }
   writeFileSync(join(destination, "metadata", `${platform}.json`), `${JSON.stringify(entry, null, 2)}\n`);
   return entry;
 }
@@ -203,7 +214,8 @@ export function zipMacPackage(source, zip, info, platform, allowModified = false
   } finally { rmSync(extracted, { recursive: true, force: true }); }
 }
 
-export function manifest(directory, info, repository, notes, key = publicKey()) {
+export function manifest(directory, info, repository, notes, key = publicKey(), pilot = false) {
+  let input;
   identity(info.channel, info.version, info.sha, info.tag);
   requireValue(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository), "Invalid GitHub repository");
   const entries = readdirSync(join(directory, "metadata")).map((file) => JSON.parse(readFileSync(join(directory, "metadata", file), "utf8")));
@@ -215,14 +227,22 @@ export function manifest(directory, info, repository, notes, key = publicKey()) 
     requireValue(entry.filename === basename(entry.filename) && !entry.filename.includes("\\"), "Invalid asset filename");
     const mac = entry.platform.startsWith("darwin-");
     if (mac) {
+      input ??= entry.apple?.input;
+      verifyNotarization(entry.apple, pilot, input);
       const prefix = `Oxbow_${info.version}_${entry.platform}`;
-      requireValue(entry.filename === `${prefix}.app.tar.gz` && entry.installers.length === 1 && entry.installers[0] === `${prefix}.zip`, "Invalid Mac package names");
+      const installers = [prefix + ".zip"];
+      if (info.channel === "release") installers.push(prefix + ".dmg");
+      requireValue(entry.filename === prefix + ".app.tar.gz" && isDeepStrictEqual(entry.installers, installers), "Invalid Mac package names");
     }
     for (const installer of entry.installers) {
       requireValue(installer === basename(installer) && !installer.includes("\\"), "Invalid installer filename");
       const bytes = readFileSync(join(directory, installer));
       requireValue(bytes.length > 0, "Empty installer");
-      if (mac) requireValue(createHash("sha256").update(bytes).digest("hex") === entry.zipSha256, "ZIP changed after collection");
+      if (mac) {
+        const dmg = installer.endsWith(".dmg");
+        requireValue(createHash("sha256").update(bytes).digest("hex") === (dmg ? entry.dmgSha256 : entry.zipSha256),
+          (dmg ? "DMG" : "ZIP") + " changed after collection");
+      }
     }
     const file = join(directory, entry.filename);
     const signature = readFileSync(`${file}.sig`, "utf8").trim();
@@ -322,8 +342,8 @@ function downloadTable(info, repository) {
 
 | Platform | Package |
 | --- | --- |
-| macOS (Apple Silicon) | [ZIP](${base}darwin-aarch64.zip) |
-| macOS (Intel) | [ZIP](${base}darwin-x86_64.zip) |
+| macOS (Apple Silicon) | [DMG](${base}darwin-aarch64.dmg) |
+| macOS (Intel) | [DMG](${base}darwin-x86_64.dmg) |
 | Linux x64 | [AppImage](${base}linux-x86_64.AppImage) |
 | Linux x64 (Debian / Ubuntu) | [DEB](${base}linux-x86_64.deb) |
 | Windows x64 | [Setup (EXE)](${base}windows-x86_64-setup.exe) |`;
@@ -376,11 +396,11 @@ function main() {
   } else if (command === "notes") {
     const info = environmentInfo();
     const description = info.channel === "preview"
-      ? "Preview build for macOS Apple Silicon, automatically published after checks."
+      ? "Preview build for macOS Apple Silicon."
       : downloadTable(info, process.env.GITHUB_REPOSITORY);
-    writeFileSync("release-notes.txt", `## Oxbow ${info.version}\n\n${description}\n\nBuilt from commit ${info.sha}.\n\n### macOS installation\n\nThe macOS build is ad-hoc signed and is not notarized. After extracting Oxbow.app, run \`xattr -cr Oxbow.app\` in its directory, then move it to Applications.\n\nOxbow is in active development. Please report issues with your operating system, build name, and steps to reproduce.\n`);
+    writeFileSync("release-notes.txt", `## Oxbow ${info.version}\n\nBuilt from commit ${info.sha}.\n\n${description}\n`);
   } else if (command === "manifest") {
-    manifest("release-assets", environmentInfo(), process.env.GITHUB_REPOSITORY, readFileSync("release-notes.txt", "utf8"));
+    manifest("release-assets", environmentInfo(), process.env.GITHUB_REPOSITORY, readFileSync("release-notes.txt", "utf8"), publicKey(), process.env.OXBOW_PILOT === "true");
   } else throw new Error("Unknown release command");
 }
 

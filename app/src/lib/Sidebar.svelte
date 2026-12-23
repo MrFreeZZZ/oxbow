@@ -4,7 +4,7 @@
   import Spinner from "./Spinner.svelte";
   import { badge, runListHint } from "./ci/summary";
   import SidebarSection from "./SidebarSection.svelte";
-  import { SIDEBAR_INITIAL_LIMIT, nextSidebarLimit, sameSidebarRef, shownSidebarRefs } from "./sidebarLists";
+  import { SIDEBAR_INITIAL_LIMIT, nextSidebarLimit, sameSidebarRef, shownSidebarRefs, sidebarRemoteBranches, type RemoteBranchRow } from "./sidebarLists";
   import { useRepoScope } from "./repoScope";
   import { compareHead, compareRef } from "./compareRefs";
   import { shortcut } from "./keys";
@@ -25,7 +25,7 @@
     newBranchRequest as newBranchRequestInRepo,
     renameRequest as renameRequestInRepo,
     switchRequest as switchRequestInRepo,
-    trackRequest,
+    remoteCheckoutRequest,
     upstreamOf,
     type BranchContext,
   } from "./branches";
@@ -169,6 +169,7 @@
   /** The open right-click menu and the ref it belongs to. */
   let menu = $state<{ x: number; y: number; label: string; ref: string; entries: MenuEntry[]; belowAnchor?: boolean } | null>(null);
   let collapsedRemotes = $state<Record<string, boolean>>({});
+  let expandedTracked = $state<Record<string, boolean>>({});
 
   // The ref clicked last, while its commit is still the selected one.
   let clicked = $state<RefInfo | null>(null);
@@ -238,27 +239,8 @@
     })),
   );
 
-  /** Per remote, its branches that no local branch tracks, newest first, and how many are tracked. */
   const remoteBranches = $derived(
-    new Map(
-      history.remotes.map((remote) => {
-        // A remote branch some local branch tracks, or one with the same name, is "tracked locally".
-        const tracked = new Set(
-          history.refs
-            .filter((r) => r.kind === "local")
-            .flatMap((r) => [`${remote}/${r.name}`, ...(r.tracking?.remote === remote ? [`${remote}/${r.tracking.branch}`] : [])]),
-        );
-        const all = history.refs.filter((r) => r.kind === "remote" && r.remote === remote);
-        const own = all
-          .filter((r) => !tracked.has(r.name))
-          .map((r) => {
-            const row = rowOf.get(r.target);
-            return { ref: r, time: row?.time ?? 0, color: row?.graph.color ?? 0, author: row?.authorName ?? "" };
-          })
-          .sort((a, b) => b.time - a.time || a.ref.name.localeCompare(b.ref.name));
-        return [remote, { own, tracked: all.filter((r) => tracked.has(r.name)).map((r) => r.name) }];
-      }),
-    ),
+    new Map(history.remotes.map(remote => [remote, sidebarRemoteBranches(remote, history.refs, rowOf)])),
   );
 
   const firstName = (name: string) => name.split(/\s+/)[0] ?? name;
@@ -511,26 +493,48 @@
     ]);
   }
 
-  /** The right-click menu of a remote branch nobody tracks locally. */
-  function remoteMenu(event: MouseEvent, ref: RefInfo, author: string) {
-    const short = ref.name.slice((ref.remote ?? "").length + 1);
-    const taken = history.refs.some((r) => r.kind === "local" && r.name === short);
-    const entries: MenuEntry[] = [{ kind: "header", label: `${ref.name}${author ? ` · ${author}` : ""}` }];
-    if (!taken) entries.push({ kind: "item", label: "Check Out as Local Branch", icon: menuIcons.checkout, run: () => run(trackRequest(ctx, ref, author)) });
-    else entries.push({ kind: "note", label: `A local branch ${short} already exists, so it can’t be checked out under that name.` });
+  function checkoutRemote(row: RemoteBranchRow, local?: RefInfo) {
+    if (local?.name === history.head.branch) return;
+    if (reads && reads.tracking.phase !== "ready") {
+      confirm.say("Branch tracking information is unavailable. Refresh and try again.", "warn");
+      return;
+    }
+    run(remoteCheckoutRequest(scope, ctx, row.ref, row.author, local));
+  }
+
+  function checkoutItems(row: RemoteBranchRow): MenuEntry[] {
+    if (!row.locals.length) {
+      return [{ kind: "item", label: "Check Out as Local Branch", icon: menuIcons.checkout, run: () => checkoutRemote(row) }];
+    }
+    return row.locals.map(local => ({
+      kind: "item", label: `Check Out ${local.name}`, icon: menuIcons.checkout,
+      off: local.name === history.head.branch, run: () => checkoutRemote(row, local),
+    }));
+  }
+
+  function doubleClickRemote(event: MouseEvent, row: RemoteBranchRow) {
+    if (row.locals.length > 1) open(event, "Check out local branch", row.ref.name, checkoutItems(row));
+    else checkoutRemote(row, row.locals[0]);
+  }
+
+  function remoteMenu(event: MouseEvent, row: RemoteBranchRow) {
+    const { ref, short, author } = row;
+    const entries: MenuEntry[] = [{ kind: "header", label: `${ref.name}${author ? ` · ${author}` : ""}` }, ...checkoutItems(row)];
     entries.push(compareItem("remote", ref.name));
     entries.push({ kind: "item", label: "Copy Name", icon: menuIcons.copy, run: () => copy(ref.name) }, browseItem(ref));
     const sharing = mergeItems(ref);
     const project = github.gitlab.find((p) => p.remote === ref.remote);
-    if (project && !taken && short !== "HEAD" && short !== history.trunk) {
+    if (project && !row.locals.length && short !== "HEAD" && short !== history.trunk) {
       const mr = github.mergeRequestOf(short);
       sharing.push(mr
         ? { kind: "item", label: `Merge Request !${mr.number}`, icon: menuIcons.pullRequest, run: () => onPullRequest(short, null, "gitlab") }
         : { kind: "item", label: "Create Merge Request…", icon: menuIcons.pullRequest, run: () => run(branchMergeRequest(ctx, ref, project)) });
     }
     if (sharing.length) entries.push({ kind: "sep" }, ...sharing);
-    entries.push({ kind: "sep" });
-    entries.push({ kind: "item", label: `Delete on ${ref.remote}…`, icon: menuIcons.drop, danger: true, run: () => run(api.remoteDeletionCheck(ref.name).then((lost) => deleteRemoteRequest(ctx, ref, author, lost))) });
+    if (!row.tracked) {
+      entries.push({ kind: "sep" });
+      entries.push({ kind: "item", label: `Delete on ${ref.remote}…`, icon: menuIcons.drop, danger: true, run: () => run(api.remoteDeletionCheck(ref.name).then((lost) => deleteRemoteRequest(ctx, ref, author, lost))) });
+    }
     open(event, "Remote branch menu", ref.name, entries);
   }
 
@@ -762,13 +766,13 @@
     open(event, "Submodules menu", "submodules-heading", entries);
   }
 
-  /** Select the ref's latest commit. A click on another local branch may start a double-click. */
+  /** Select the ref's latest commit. Keep branch rows in place for a possible second click. */
   function focus(r: RefInfo) {
     clicked = r;
-    const local = r.kind === "local";
+    const branch = r.kind === "local" || r.kind === "remote";
     onPick(r.target, undefined, {
-      keepSidebarOpen: local,
-      openFileList: !local || r.name === history.head.branch,
+      keepSidebarOpen: branch,
+      openFileList: !branch || (r.kind === "local" && r.name === history.head.branch),
     });
   }
 
@@ -827,6 +831,30 @@
       {/if}
     </div>
   {/if}
+{/snippet}
+
+{#snippet remoteRows(key: string, rows: RemoteBranchRow[])}
+  {const leads = $derived(sharedLeads(rows.map(rb => rb.short)))}
+  {#each shown(key, rows) as rb (rb.ref.name)}
+    <button
+      class={["item nested", { "menu-open": menu?.ref === rb.ref.name || lens.pointedRef === rb.ref.name }]}
+      data-ref={rb.ref.name}
+      data-ref-kind={rb.ref.kind}
+      style:--ring={lane(rb.color)}
+      style:background={sameSidebarRef(rb.ref, focused) || lens.pointedRef === rb.ref.name ? tint(rb.color, "head") : undefined}
+      data-tooltip="{rb.ref.name}{rb.locals.length ? ` · Local: ${rb.locals.map(l => l.name).join(", ")}` : ''}{rb.author ? ` · ${rb.author}` : ''}{rb.time ? ` · ${shortTime(rb.time)}` : ''}"
+      onclick={() => focus(rb.ref)}
+      ondblclick={(e) => doubleClickRemote(e, rb)}
+      oncontextmenu={(e) => remoteMenu(e, rb)}
+    >
+      <LucideIcon name="git-branch" size={14} />
+      {@render refName(rb.short, leads.get(rb.short) ?? 0)}
+      <!-- The name matters more than who moved it: only the time stays, and the row's
+           tooltip has the author. -->
+      <span class="meta when">{rb.time ? shortTime(rb.time) : firstName(rb.author)}</span>
+    </button>
+  {/each}
+  {@render more(key, rows)}
 {/snippet}
 
 <nav aria-label="Sidebar">
@@ -1158,7 +1186,6 @@
       <SidebarSection label="Remotes" setting="oxbow.sidebar.remotesCollapsed">
         {#each history.remotes as remote (remote)}
           {const lists = $derived(remoteBranches.get(remote)!)}
-          {const leads = $derived(sharedLeads(lists.own.map((rb) => rb.ref.name.slice(remote.length + 1))))}
           {const count = $derived(lists.own.length + lists.tracked.length)}
           {const expandedRemote = $derived(!collapsedRemotes[remote])}
           <button class="item" oncontextmenu={(e) => serverMenu(e, remote)} onclick={() => (collapsedRemotes[remote] = expandedRemote)} aria-expanded={expandedRemote} data-tooltip="{expandedRemote ? 'Hide' : 'Show'} the branches on {remote}">
@@ -1168,28 +1195,18 @@
             <span class="sidebar-count">{count} {count === 1 ? "branch" : "branches"}</span>
           </button>
           {#if expandedRemote}
-            {#each shown(`remote:${remote}`, lists.own) as rb (rb.ref.name)}
-              {const short = $derived(rb.ref.name.slice(remote.length + 1))}
-              <button
-                class={["item nested", { "menu-open": menu?.ref === rb.ref.name || lens.pointedRef === rb.ref.name }]}
-                data-ref={rb.ref.name}
-                data-ref-kind={rb.ref.kind}
-                style:--ring={lane(rb.color)}
-                style:background={sameSidebarRef(rb.ref, focused) || lens.pointedRef === rb.ref.name ? tint(rb.color, "head") : undefined}
-                data-tooltip="{rb.ref.name}{rb.author ? ` · ${rb.author}` : ''}{rb.time ? ` · ${shortTime(rb.time)}` : ''}"
-                onclick={() => focus(rb.ref)}
-                oncontextmenu={(e) => remoteMenu(e, rb.ref, rb.author)}
-              >
-                <LucideIcon name="git-branch" size={14} />
-                {@render refName(short, leads.get(short) ?? 0)}
-                <!-- The name matters more than who moved it: only the time stays, and the row's
-                     tooltip has the author. -->
-                <span class="meta when">{rb.time ? shortTime(rb.time) : firstName(rb.author)}</span>
-              </button>
-            {/each}
-            {@render more(`remote:${remote}`, lists.own)}
+            {@render remoteRows(`remote:${remote}`, lists.own)}
             {#if lists.tracked.length}
-              <div class="tracked" data-tooltip={lists.tracked.join(", ")}><span>Tracked locally</span><span class="sidebar-count">{lists.tracked.length}</span></div>
+              {const expanded = $derived(expandedTracked[remote] === true)}
+              <button class="item nested tracked" aria-expanded={expanded}
+                onclick={() => (expandedTracked = { ...expandedTracked, [remote]: !expanded })}>
+                <LucideIcon name={expanded ? "chevron-down" : "chevron-right"} size={14} />
+                <span class="grow">Tracked locally</span>
+                <span class="sidebar-count">{lists.tracked.length}</span>
+              </button>
+              {#if expanded}
+                {@render remoteRows(`tracked:${remote}`, lists.tracked)}
+              {/if}
             {/if}
           {/if}
         {/each}
@@ -1533,13 +1550,12 @@
     background: var(--field);
     color: var(--text2);
   }
-  .tracked {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 4px 18px 0 52px;
-    font-size: var(--text-caption);
+  .tracked .grow {
     color: var(--text2);
+    font-size: var(--text-small);
+  }
+  .tracked:hover {
+    background: var(--side-sel);
   }
   .more-actions {
     display: flex;

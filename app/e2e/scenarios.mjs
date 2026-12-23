@@ -4187,7 +4187,8 @@ export const SCENARIOS = [
       write(dir, ".git/hooks/post-checkout", "#!/bin/sh\nsleep 0.18\n");
       fs.chmodSync(hook, 0o755);
       await app.js(async (page) => {
-        await page.click("Current Branch Only");
+        // The narrow graph shows just the icon for Current Branch Only.
+        (await page.until(() => page.all(".graph-header .focus-toggle")[0], "Current Branch Only")).click();
         const header = document.querySelector(".graph-header");
         const graph = document.querySelector(".history .viewport");
         const head = (branch) => document.querySelector(`.local-branch[data-ref="${branch}"] .head`)?.textContent === "HEAD";
@@ -4226,6 +4227,7 @@ export const SCENARIOS = [
               const box = row.getBoundingClientRect();
               row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left + 12, clientY: box.top + 8 }));
               await page.click(via === "remote" ? "Check Out as Local Branch" : "Check Out");
+              if (via === "remote") await page.answer("Create and Switch");
             }
             await page.until(() => (via === "tag" ? page.button("Check out a branch")?.textContent.includes(`Detached at ${branch}`) : head(branch)) &&
               page.all(".history-clean").length, `${branch} checked out`);
@@ -4237,6 +4239,44 @@ export const SCENARIOS = [
           }
         }
       });
+    },
+  },
+  {
+    name: "double click a remote branch to switch or create a tracking branch",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/remote-branches`);
+      const origin = path.join(ctx.dir, "origin.git");
+      git(dir, "init", "--bare", origin);
+      git(dir, "remote", "add", "origin", origin);
+      git(dir, "push", "origin", "main:docs", "HEAD~1:refs/heads/feature/retry");
+      git(dir, "branch", "--track", "manual", "origin/docs");
+      const app = await ctx.start(dir);
+      const remote = (page, name) => page.all(`nav [data-ref-kind="remote"][data-ref="origin/${name}"] .ref-name`)[0];
+      await app.js(async (page) => {
+        await window.__TAURI_INTERNALS__.invoke("plugin:window|set_size", {
+          label: "main", value: { Logical: { width: 1024, height: 820 } },
+        });
+        await page.until(() => document.querySelector(".window.narrow"), "narrow window");
+        await page.click("Show sidebar");
+        await page.until(() => getComputedStyle(document.querySelector('nav[aria-label="Sidebar"]')).transform === "none", "sidebar");
+        if (page.all('nav [data-ref="origin/docs"]').length) throw new Error("Tracked locally should start collapsed");
+      });
+      await app.doubleTap(remote, "feature/retry");
+      await app.js(page => page.answer("Cancel"));
+      assert.equal(git(dir, "branch", "--list", "feature/retry"), "");
+      assert.equal(git(dir, "branch", "--show-current"), "main");
+      await app.doubleTap(remote, "feature/retry");
+      await app.js(async page => {
+        await page.answer("Create and Switch");
+        await page.until(() => page.all('.local-branch[data-ref="feature/retry"] .head').length, "new local HEAD");
+        await page.click("Tracked locally");
+      });
+      assert.equal(git(dir, "rev-parse", "--abbrev-ref", "@{upstream}"), "origin/feature/retry");
+      assert.equal(git(dir, "rev-parse", "HEAD"), git(dir, "rev-parse", "refs/remotes/origin/feature/retry"));
+      await app.doubleTap(remote, "docs");
+      await app.js(page => page.until(() => page.all('.local-branch[data-ref="manual"] .head').length, "tracking branch HEAD"));
+      assert.equal(git(dir, "branch", "--show-current"), "manual");
+      assert.equal(git(dir, "branch", "--list", "docs"), "");
     },
   },
   {

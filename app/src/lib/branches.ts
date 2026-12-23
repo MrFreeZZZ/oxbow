@@ -153,6 +153,31 @@ export function switchRequest(scope: RepoScope, ctx: BranchContext, branch: stri
   };
 }
 
+/** Switch through the normal checkout flow, or create a tracking branch with explicit consent. */
+export function remoteCheckoutRequest(scope: RepoScope, ctx: BranchContext, ref: RefInfo, author: string, existing?: RefInfo): Request {
+  const remote = ref.remote!;
+  const branch = ref.name.slice(remote.length + 1);
+  if (!existing) {
+    return { ...trackRequest(ctx, ref, author), always: true, title: `Create and switch to ${branch}?`, button: "Create and Switch" };
+  }
+  const request = switchRequest(scope, ctx, existing.name);
+  const t = existing.tracking;
+  if (!t || (t.remote === remote && t.branch === branch)) return request;
+  const upstream = t.remote === "." ? t.branch : `${t.remote}/${t.branch}`;
+  const explanation: Part[] = [
+    "The local branch ", { code: existing.name }, " tracks ", { code: upstream }, " instead of ", { code: ref.name },
+    ". Switching will keep its current upstream.",
+  ];
+  // Keep the original choices for other worktrees and commits on a detached HEAD.
+  const simple = request.action?.kind === "switch" && !request.alt;
+  return {
+    ...request, always: true, focusCancel: true,
+    title: simple ? "Switch to the local branch?" : request.title,
+    button: simple ? "Switch to Local" : request.button,
+    body: simple ? [...explanation, comeAlong(ctx)] : [...explanation, " ", ...request.body],
+  };
+}
+
 /** Check out a remote branch (`origin/x`) as a local branch that tracks it. */
 export function trackRequest(ctx: BranchContext, ref: RefInfo, author: string): Request {
   const remote = ref.remote!;
