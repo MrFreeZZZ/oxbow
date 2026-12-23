@@ -444,6 +444,7 @@ jobs:
       SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
       PHASE: notarize
       MAC_NOTARY_WORKFLOW_ID: ${{ vars.MAC_NOTARY_WORKFLOW_ID }}
+      MAC_SIGNER_RECEIPT_KEY: ${{ vars.MAC_SIGNER_RECEIPT_KEY }}
       MAC_NOTARY_RUNNER_ID: ${{ vars.MAC_NOTARY_RUNNER_ID }}
       TRANSFER_ID: ${{ needs.package-route.outputs.transfer || needs.macos-build.outputs.transfer }}
       TRANSFER_SHA256: ${{ needs.package-route.outputs.digest || needs.macos-build.outputs.digest }}

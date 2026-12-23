@@ -1,7 +1,7 @@
 // The Ubuntu controller owns the only decision for one public attempt and phase.
 import { execFileSync } from "node:child_process";
-import { createHash, sign } from "node:crypto";
-import { appendFileSync, createWriteStream, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { createHash, createPublicKey, sign, verify } from "node:crypto";
+import { appendFileSync, createWriteStream, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
@@ -13,7 +13,7 @@ const source = "MrFreeZZZ/oxbow";
 const build = "MrFreeZZZ/oxbow-build";
 const buildId = 1501045709;
 const workflow = 458331536;
-const policy = "56d38a7642768ffe58c7b0b316ee85a63cf216ce";
+const policy = "9a7fd3cf88846d9475882d650076511d71c02db8";
 const runnerId = 2;
 const grace = 120000;
 const poll = 15000;
@@ -204,7 +204,14 @@ export async function runPhase(env, options = {}) {
   const target = signing ? { workflow: Number(env.MAC_NOTARY_WORKFLOW_ID), file: "notarize.yml",
     runner: "oxbow-signer", runnerId: Number(env.MAC_NOTARY_RUNNER_ID), job: "Notarize" } : builder;
   check(positive(target.workflow) && positive(target.runnerId));
-  if (signing) check(target.runnerId !== runnerId && target.workflow !== workflow);
+  let receiptKey;
+  if (signing) {
+    check(target.runnerId !== runnerId && target.workflow !== workflow);
+    const key = Buffer.from(env.MAC_SIGNER_RECEIPT_KEY, "base64");
+    receiptKey = createPublicKey({ key, format: "der", type: "spki" });
+    check(receiptKey.asymmetricKeyType === "ed25519" &&
+      receiptKey.export({ format: "der", type: "spki" }).toString("base64") === env.MAC_SIGNER_RECEIPT_KEY);
+  }
   const initial = { phase };
   const unavailable = reason => signing ? { action: "fail", reason } : decide(initial, { kind: "unavailable", reason }, now());
   if (signal.aborted) return decide(initial, { kind: "cancelled" }, now());
@@ -222,7 +229,7 @@ export async function runPhase(env, options = {}) {
   const required = {
     tests: ["Test core and application"],
     package: ["Verify and package Apple Silicon", "Upload the complete unsigned transfer"],
-    notarize: ["Authorize signed transfer", "Sign and notarize", "Upload notarized transfer"],
+    notarize: ["Require isolated bridge account", "Request verified signature from local service", "Upload notarized transfer"],
   }[phase];
   if (phase === "package" && req.spec.channel === "release") required.push("Verify and package Intel");
   const session = { target, requestId: req.id, required, sent: state.sent };
@@ -271,7 +278,7 @@ export async function runPhase(env, options = {}) {
   if (signal.aborted) return { action: "cancel", reason: "parent cancelled" };
   if (signing && state.action === "hosted") return { action: "fail", reason: state.reason };
   if (state.action === "accept" && (signing || phase === "package")) {
-    try { await receive(req, session.id, api, env.RUNNER_TEMP, signal); }
+    try { await receive(req, session.id, api, env.RUNNER_TEMP, signal, receiptKey); }
     catch { return { action: signal.aborted ? "cancel" : "fail", reason: "transfer rejected" }; }
   }
   return { ...state, runId: session.id };
@@ -350,7 +357,19 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
         raise ValueError("Missing transfer entry")
 `;
 
-async function receive(req, runId, api, temp, signal) {
+// The private runner transports the archives. Only the Mac service can attest
+// the receipt for this exact public request and private workflow run.
+function verifyReceipt(dir, req, runId, key) {
+  const file = join(dir, "receipt.sig");
+  const encoded = readFileSync(file, "utf8");
+  const signature = Buffer.from(encoded, "base64");
+  const hash = digest(readFileSync(join(dir, "receipt.json")));
+  const message = Buffer.from(JSON.stringify([req.id, String(runId), digest(req.resolve), hash]));
+  check(signature.length === 64 && signature.toString("base64") === encoded && verify(null, message, key, signature));
+  unlinkSync(file);
+}
+
+async function receive(req, runId, api, temp, signal, receiptKey) {
   const { total_count, artifacts } = await api("/runs/" + runId + "/artifacts", undefined, signal);
   const [artifact] = artifacts;
   const name = "macos-" + req.id;
@@ -366,6 +385,7 @@ async function receive(req, runId, api, temp, signal) {
     const prefix = platform + "/Oxbow_" + version + "_" + platform;
     expected[prefix + ".app.tar.gz"] = expected[prefix + ".zip"] = 256 * 1024 ** 2;
     expected[platform + "/receipt.json"] = 4096;
+    if (req.phase === "notarize") expected[platform + "/receipt.sig"] = 88;
   }
   const root = realpathSync(temp);
   const dir = mkdtempSync(join(root, "mac-transfer-"));
@@ -389,6 +409,7 @@ async function receive(req, runId, api, temp, signal) {
     for (const platform of matrix) {
       const expectedApple = req.phase === "notarize"
         ? { input: req.spec.transfer.sha256, pilot: !!req.spec.pilot_key } : undefined;
+      if (expectedApple) verifyReceipt(join(dir, platform), req, runId, receiptKey);
       verifyTransfer(join(dir, platform), info, platform, req.id.replace(/-notarize$/, "-package"), expectedApple);
     }
     signal.throwIfAborted();

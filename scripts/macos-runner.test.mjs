@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash, generateKeyPairSync, verify } from "node:crypto";
+import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import test from "node:test";
 import { decide, prepare, runPhase, github, execute } from "./macos-runner.mjs";
 
 const sha = "a".repeat(40);
-const policy = "56d38a7642768ffe58c7b0b316ee85a63cf216ce";
+const policy = "9a7fd3cf88846d9475882d650076511d71c02db8";
 const repository = { id: 1501045709, full_name: "MrFreeZZZ/oxbow-build" };
 const runner = { id: 2, name: "oxbow-mac", busy: false, status: "online",
   labels: ["self-hosted", "macOS", "ARM64", "oxbow-mac"].map(name => ({ name })) };
@@ -246,6 +246,9 @@ test("installation JWT, scope, refresh, masking and redirect isolation", async (
   assert.equal(count, 2);
 });
 
+const signer = generateKeyPairSync("ed25519");
+const receiptKey = signer.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+
 function archive(dir, env, change) {
   const spec = JSON.parse(env.MAC_RESOLVE);
   const files = {};
@@ -264,6 +267,15 @@ function archive(dir, env, change) {
       apple: spec.transfer && change !== "unsigned" ? { input: change === "wrong-input" ? hash("wrong") : spec.transfer.sha256,
         team: "UYP5Z54C7X", identifier: "app.oxbow.desktop", cdhash: sha, status: "Accepted",
         ...(change === "private-id" && { submission: "00000000-0000-4000-8000-000000000000" }) } : undefined });
+    if (spec.transfer && change !== "missing-proof") {
+      const receipt = platform + "/receipt.json";
+      const message = ["123-2-notarize", change === "other-run" ? "43" : "42",
+        change === "other-request" ? sha : env.MAC_DIGEST, hash(files[receipt])];
+      const key = change === "forged" ? generateKeyPairSync("ed25519").privateKey : signer.privateKey;
+      files[platform + "/receipt.sig"] = sign(null, Buffer.from(JSON.stringify(message)), key).toString("base64");
+      if (change === "changed-receipt") files[receipt] += " ";
+      if (change === "changed-archive") files[platform + "/" + prefix + ".zip"] += "x";
+    }
   }
   if (change === "escape") files["../outside"] = "bad";
   const bytes = execFileSync("python3", ["-c", `
@@ -474,9 +486,10 @@ test("a dispatch can temporarily show the workflow name before GitHub evaluates 
 test("every build route requires the pinned signer and both notarized archives", async t => {
   for (const channel of ["preview", "release"]) for (const change of [
     "valid", "busy", "offline", "wrong-runner", "builder", "wrong-input", "unsigned", "failed", "partial", "wrong-policy", "private-id",
+    "missing-proof", "other-run", "other-request", "forged", "changed-receipt", "changed-archive",
   ]) {
     const env = { ...context("notarize", channel), RUNNER_TEMP: temp(t), FORCE_HOSTED: "true",
-      OXBOW_LOCAL_MAC: "off", MAC_NOTARY_RUNNER_ID: "9", MAC_NOTARY_WORKFLOW_ID: "87" };
+      OXBOW_LOCAL_MAC: "off", MAC_SIGNER_RECEIPT_KEY: receiptKey, MAC_NOTARY_RUNNER_ID: "9", MAC_NOTARY_WORKFLOW_ID: "87" };
     env.MAC_RESOLVE = JSON.stringify({ ...JSON.parse(env.MAC_RESOLVE), transfer: { id: "77", sha256: hash("input") } });
     env.MAC_DIGEST = hash(env.MAC_RESOLVE);
     const f = fixture(env);
@@ -486,7 +499,7 @@ test("every build route requires the pinned signer and both notarized archives",
     if (change === "wrong-policy") f.run.head_sha = sha;
     f.finish(change === "failed" ? "failure" : "success");
     Object.assign(f.job, { name: "Notarize", runner_id: change === "wrong-runner" ? 2 : 9,
-      steps: ["Authorize signed transfer", "Sign and notarize", "Upload notarized transfer"].map(name => ({ name, conclusion: "success" })) });
+      steps: ["Require isolated bridge account", "Request verified signature from local service", "Upload notarized transfer"].map(name => ({ name, conclusion: "success" })) });
     const { bytes, artifact } = archive(env.RUNNER_TEMP, env, change);
     artifact.name = "macos-123-2-notarize";
     f.hook = path => {
@@ -497,5 +510,15 @@ test("every build route requires the pinned signer and both notarized archives",
     const ok = change === "valid" || (channel === "preview" && change === "partial");
     assert.equal(result.action, ok ? "accept" : "fail", channel + " " + change);
     if (ok) assert.equal(f.calls.find(c => c.body?.inputs).path, "/workflows/87/dispatches");
+  }
+});
+
+test("missing or malformed service keys prevent dispatch", async () => {
+  for (const key of [undefined, "", receiptKey + "!"]) {
+    const env = { ...context("notarize", "preview"), MAC_NOTARY_RUNNER_ID: "9", MAC_NOTARY_WORKFLOW_ID: "87",
+      MAC_SIGNER_RECEIPT_KEY: key };
+    const f = fixture(env);
+    await assert.rejects(runPhase(env, f));
+    assert.deepEqual(f.calls, []);
   }
 });
