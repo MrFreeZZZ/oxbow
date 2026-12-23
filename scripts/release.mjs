@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, constants, copyFileSync, mkdirSync, mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import { previewPattern, stablePattern, resolvePublished } from "./versioning.mjs";
 
@@ -183,9 +184,12 @@ export function collect(directory, destination, platform, info, key = publicKey(
 }
 
 export function verifyNotarization(apple, pilot, input) {
-  requireValue(apple?.team === "UYP5Z54C7X" && apple.identifier === (pilot ? "app.oxbow.pilot" : "app.oxbow.desktop") &&
-    /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(apple.submission) &&
-    /^[a-f0-9]{40}$/.test(apple.cdhash) && /^[a-f0-9]{64}$/.test(input) && apple.input === input,
+  // Both pilot and production artifacts include metadata. Reject private fields before signing.
+  const cdhash = apple?.cdhash;
+  const identifier = pilot ? "app.oxbow.pilot" : "app.oxbow.desktop";
+  requireValue(typeof cdhash === "string" && /^[a-f0-9]{40}$/.test(cdhash) &&
+    typeof input === "string" && /^[a-f0-9]{64}$/.test(input) &&
+    isDeepStrictEqual(apple, { status: "Accepted", team: "UYP5Z54C7X", identifier, cdhash, input }),
     "Missing or mismatched notarization receipt");
 }
 

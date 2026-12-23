@@ -8,7 +8,7 @@ import test from "node:test";
 import { decide, prepare, runPhase, github, execute } from "./macos-runner.mjs";
 
 const sha = "a".repeat(40);
-const policy = "28c1949496d57c1a4c09a7773a0a565c2e6bd748";
+const policy = "56d38a7642768ffe58c7b0b316ee85a63cf216ce";
 const repository = { id: 1501045709, full_name: "MrFreeZZZ/oxbow-build" };
 const runner = { id: 2, name: "oxbow-mac", busy: false, status: "online",
   labels: ["self-hosted", "macOS", "ARM64", "oxbow-mac"].map(name => ({ name })) };
@@ -262,7 +262,8 @@ function archive(dir, env, change) {
     files[platform + "/receipt.json"] = JSON.stringify({ requestId: change === "receipt" ? "123-1-package" : requestId,
       channel, version, sha, tag, platform, hashes,
       apple: spec.transfer && change !== "unsigned" ? { input: change === "wrong-input" ? hash("wrong") : spec.transfer.sha256,
-        team: "UYP5Z54C7X", identifier: "app.oxbow.desktop", cdhash: sha, submission: "3ebeb225-0f65-45c4-915c-84c58e84ee96" } : undefined });
+        team: "UYP5Z54C7X", identifier: "app.oxbow.desktop", cdhash: sha, status: "Accepted",
+        ...(change === "private-id" && { submission: "00000000-0000-4000-8000-000000000000" }) } : undefined });
   }
   if (change === "escape") files["../outside"] = "bad";
   const bytes = execFileSync("python3", ["-c", `
@@ -472,7 +473,7 @@ test("a dispatch can temporarily show the workflow name before GitHub evaluates 
 
 test("every build route requires the pinned signer and both notarized archives", async t => {
   for (const channel of ["preview", "release"]) for (const change of [
-    "valid", "busy", "offline", "wrong-runner", "builder", "wrong-input", "unsigned", "failed", "partial", "wrong-policy",
+    "valid", "busy", "offline", "wrong-runner", "builder", "wrong-input", "unsigned", "failed", "partial", "wrong-policy", "private-id",
   ]) {
     const env = { ...context("notarize", channel), RUNNER_TEMP: temp(t), FORCE_HOSTED: "true",
       OXBOW_LOCAL_MAC: "off", MAC_NOTARY_RUNNER_ID: "9", MAC_NOTARY_WORKFLOW_ID: "87" };

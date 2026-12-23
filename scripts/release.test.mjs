@@ -17,7 +17,7 @@ const key = Buffer.from(`untrusted comment: test\n${keyPacket.toString("base64")
 const data = Buffer.from("Oxbow signed distribution fixture");
 const sha = "a".repeat(40);
 const apple = { identifier: "app.oxbow.desktop", team: "UYP5Z54C7X", input: "c".repeat(64),
-  submission: "3ebeb225-0f65-45c4-915c-84c58e84ee96", cdhash: "b".repeat(40) };
+  status: "Accepted", cdhash: "b".repeat(40) };
 
 function signature(bytes, version = "0.1.550") {
   const raw = sign(null, createHash("blake2b512").update(bytes).digest(), privateKey);
@@ -777,7 +777,8 @@ test("notarization binds the transfer, Apple team and pilot identity before upda
   const f = transfer(t);
   const verify = (pilot = false) => verifyTransfer(f.directory, f.info, f.platform, requestId, { input: apple.input, pilot });
   assert.throws(verify, /notarization/);
-  for (const change of [{ team: "other" }, { input: "d".repeat(64) }, { submission: "" }, { cdhash: "" },
+  for (const change of [{ team: "other" }, { input: "d".repeat(64) }, { status: "Invalid" }, { cdhash: "" },
+    { submission: "00000000-0000-4000-8000-000000000000" }, { privateLog: "internal" },
     { identifier: "app.oxbow.pilot" }]) {
     writeFileSync(f.path, JSON.stringify({ ...f.receipt, apple: { ...apple, ...change } }));
     assert.throws(verify, /notarization/);
@@ -793,7 +794,8 @@ test("neither missing evidence nor a pilot can reach the production manifest", t
   const f = fixture(t, "release");
   const path = join(f.directory, "metadata/darwin-x86_64.json");
   const entry = JSON.parse(readFileSync(path));
-  for (const changed of [undefined, { ...apple, identifier: "app.oxbow.pilot" }, { ...apple, input: "e".repeat(64) }]) {
+  for (const changed of [undefined, { ...apple, identifier: "app.oxbow.pilot" }, { ...apple, input: "e".repeat(64) },
+    { ...apple, submission: "00000000-0000-4000-8000-000000000000" }]) {
     writeFileSync(path, JSON.stringify({ ...entry, apple: changed }));
     assert.throws(() => manifest(f.directory, f.info, "MrFreeZZZ/oxbow", "", key), /notarization/);
   }
