@@ -169,7 +169,7 @@ function checkVersions(root, pages, errors) {
   }
   for (const [file, { text }] of pages) {
     if (file !== 'docs/project-context.md' && !file.startsWith('docs/superpowers/')) continue;
-    for (const [, name, version] of text.matchAll(/\b(TypeScript|svelte-check|Zod|ureq|keyring|windows-sys) (\d+\.\d+\.\d+)/g)) {
+    for (const [, name, version] of text.matchAll(/\b(TypeScript|svelte-check|Zod|ureq|keyring|keyring-core|windows-sys) (\d+\.\d+\.\d+)/g)) {
       if (version !== pins[name]) errors.push(file + ': ' + name + ' ' + version + ', expected ' + (pins[name] ?? 'no pin'));
     }
   }

@@ -7,14 +7,21 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(target_os = "macos")]
+use apple_native_keyring_store::keychain::Store as NativeStore;
+use keyring_core as keyring;
 use oxbow_core::github::{self, Client, DeviceCode, DevicePoll, Publish};
 use oxbow_core::{ActionEvent, OutputLine};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
+#[cfg(windows)]
+use windows_native_keyring_store::Store as NativeStore;
+#[cfg(target_os = "linux")]
+use zbus_secret_service_keyring_store::Store as NativeStore;
 
 use crate::CommandResult;
 use crate::session::RepoRequest;
@@ -134,7 +141,12 @@ pub(crate) fn write_entry(file: &Path, key: &str, value: Option<Value>) -> Comma
 }
 
 pub(crate) fn entry(service: &str, item: &str) -> CommandResult<keyring::Entry> {
-    keyring::Entry::new(service, item).map_err(|err| keychain_error(&err))
+    // Keep the same native stores and service/item pairs as keyring 4.
+    static STORE: LazyLock<keyring::Result<Arc<keyring::CredentialStore>>> = LazyLock::new(|| Ok(NativeStore::new()?));
+    let store = STORE
+        .as_ref()
+        .map_err(|_| keychain_error(&keyring::Error::NoDefaultStore))?;
+    keyring::Entry::new_in_store(store, service, item).map_err(|err| keychain_error(&err))
 }
 
 /// Where tokens are kept, by item: the computer's credential store, or a map in tests.
