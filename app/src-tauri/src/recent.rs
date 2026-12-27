@@ -151,6 +151,7 @@ pub(crate) async fn recent_repos(app: AppHandle) -> CommandResult<Vec<RecentRepo
 
 pub(crate) fn recent_with_status(app: AppHandle) -> CommandResult<Vec<RecentRepo>> {
     let list = try_read_recent(&app)?;
+    let mut gone = oxbow_core::GoneFolders::default();
     let known: Vec<PathBuf> = list.iter().map(|r| PathBuf::from(&r.path)).collect();
     Ok(list
         .into_iter()
@@ -161,7 +162,7 @@ pub(crate) fn recent_with_status(app: AppHandle) -> CommandResult<Vec<RecentRepo
                 .map_or_else(|| r.path.clone(), |n| n.to_string_lossy().into_owned());
             r.missing = !path.is_dir();
             if r.missing {
-                r.gone = oxbow_core::gone_folder(path, &known);
+                r.gone = gone.get(path, &known);
             }
             r
         })

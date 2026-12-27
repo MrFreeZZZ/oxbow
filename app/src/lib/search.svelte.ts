@@ -25,7 +25,7 @@ export const SINCE: { since: Since; label: string; git: string | null }[] = [
 
 const PREFIXES: Record<string, Mode> = { msg: "message", message: "message", code: "code", author: "author", path: "file", file: "file", sha: "sha" };
 const RECENT_KEY = "oxbow.search.recent";
-const HEX = /^[0-9a-f]{4,40}$/i;
+const HEX = /^[0-9a-f]{4,64}$/i;
 
 export interface Recent {
   mode: Mode;

@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { commandForCopy, commandsForCopy, patchLines, stdinPaths, visiblePath } from "../src/lib/term.ts";
+import { tokens, outputParts, commandForCopy, commandsForCopy, patchLines, stdinPaths, visiblePath } from "../src/lib/term.ts";
 import type { GitCommand } from "../src/lib/types.ts";
 
 test("the Stage preview escapes control characters and Copy preserves the full pathspec input", () => {
@@ -127,4 +127,15 @@ test("patch preview keeps the first hunk and counts omitted lines, including a b
     { kind: "ctx", text: "GIT binary patch" },
     { kind: "ctx", text: "literal 9" },
   ]);
+});
+
+test("SHA display accepts 7–64 hex digits and leaves paths and masks intact", () => {
+  for (const width of [6, 7, 40, 41, 63, 64, 65]) {
+    const id = "1".repeat(width);
+    const valid = width >= 7 && width <= 64;
+    assert.equal(tokens("git show " + id).at(-1)?.color === "var(--term-sha)", valid);
+    const parts = outputParts(`${id}..${id} src/${id} ${id}/file ••••••`);
+    assert.equal(parts.filter(p => p.kind === "sha").length, valid ? 2 : 0);
+    assert.equal(parts.at(-1)?.kind, "mask");
+  }
 });

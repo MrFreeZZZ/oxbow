@@ -4,8 +4,6 @@
 //! Stack, Reset past them, a rebase); Revert undoes such a commit instead. Their commits not
 //! pushed yet stay editable, as on any branch.
 
-use gix::bstr::ByteSlice;
-
 use crate::action::Action;
 use crate::cli::GitCommand;
 use crate::error::{Error, Result};
@@ -74,44 +72,84 @@ fn no_rewrite(branch: &str) -> Error {
 impl Repo {
     /// The setting as written, `None` when it isn't set.
     pub fn protected_setting(&self) -> Option<String> {
-        let repo = self.local();
-        let config = repo.config_snapshot();
-        config
-            .string(PROTECTED_KEY)
-            .map(|value| value.to_str_lossy().into_owned())
+        self.effective_value(PROTECTED_KEY).ok().flatten()
     }
 
     /// The protected branches: the setting's names and patterns, or without it `main`, `master`
     /// and the production branch chosen in Settings.
     pub fn protected_branches(&self) -> Vec<String> {
-        if let Some(value) = self.protected_setting() {
-            return parse(&value);
+        self.display_repo(None)
+            .and_then(|repo| self.protection(Some(&repo)))
+            .unwrap_or_else(|_| vec!["*".into()])
+    }
+
+    pub(crate) fn protection(&self, display: Option<&gix::Repository>) -> Result<Vec<String>> {
+        let settings = if display.is_none() {
+            Some(crate::config::selected_config(
+                self.workdir(),
+                r"^oxbow\.(protectedbranches|productionbranch)$",
+            )?)
+        } else {
+            None
+        };
+        let setting = |key: &str| {
+            if let Some(values) = &settings {
+                Ok(values.split_terminator('\0').rev().find_map(|row| {
+                    let (name, value) = row.split_once('\n').unwrap_or((row, ""));
+                    name.eq_ignore_ascii_case(key).then(|| value.to_owned())
+                }))
+            } else {
+                self.display_setting(display.expect("display settings"), key)
+            }
+        };
+        if let Some(value) = setting(PROTECTED_KEY)? {
+            return Ok(parse(&value));
         }
         let mut out = vec!["main".to_owned(), "master".to_owned()];
-        let production = self.production_setting().and_then(|full| {
-            if let Some(name) = full.strip_prefix("refs/heads/") {
-                return Some(name.to_owned());
+        if let Some(full) = setting(crate::history::PRODUCTION_KEY)? {
+            let full = full.trim();
+            let name = if let Some(rest) = full.strip_prefix("refs/remotes/") {
+                self.checked_remotes()?
+                    .into_iter()
+                    .filter_map(|remote| rest.strip_prefix(&format!("{remote}/")))
+                    .min_by_key(|name| name.len())
+            } else {
+                full.strip_prefix("refs/heads/")
+            };
+            if let Some(name) = name
+                && !out.iter().any(|other| other == name)
+            {
+                out.push(name.to_owned());
             }
-            let rest = full.strip_prefix("refs/remotes/")?;
-            let remote = self
-                .remotes()
-                .into_iter()
-                .filter(|r| rest.starts_with(&format!("{r}/")))
-                .max_by_key(String::len)?;
-            Some(rest[remote.len() + 1..].to_owned())
-        });
-        if let Some(name) = production
-            && !out.contains(&name)
-        {
-            out.push(name);
         }
-        out
+        Ok(out)
     }
 
     /// Refuse `action` when it would force push a protected branch or rewrite pushed commits of
     /// one. Everything else passes.
     pub(crate) fn check_protected(&self, action: &Action) -> Result<()> {
-        let protected = self.protected_branches();
+        if !matches!(
+            action,
+            Action::Push { force: true, .. }
+                | Action::ReplayAndPush { .. }
+                | Action::PushBranches { .. }
+                | Action::Commit { amend: true, .. }
+                | Action::Reword { .. }
+                | Action::Fix {
+                    fix: Fix::AddToLast { .. } | Fix::UndoLast { .. },
+                    ..
+                }
+                | Action::AddToCommit { .. }
+                | Action::Reset { .. }
+                | Action::Merge {
+                    method: MergeMethod::Rebase,
+                    ..
+                }
+                | Action::EditStack { .. }
+        ) {
+            return Ok(());
+        }
+        let protected = self.protection(None)?;
         if protected.is_empty() {
             return Ok(());
         }
@@ -182,12 +220,10 @@ impl Repo {
     /// Whether some commit of `tip` that `keep` doesn't have is on a remote-tracking branch;
     /// without `keep`, any commit of `tip`.
     pub(crate) fn drops_pushed(&self, tip: &str, keep: Option<&str>) -> Result<bool> {
-        if self.remotes().is_empty() {
+        if self.checked_remotes()?.is_empty() {
             return Ok(false);
         }
-        let Some(tip) = self.rev(tip) else {
-            return Ok(false);
-        };
+        let tip = self.rev(tip).ok_or_else(|| Error::UnknownCommit(tip.to_owned()))?;
         let count = |unpushed: bool| -> Result<usize> {
             let mut args = vec!["rev-list".to_owned(), "--count".to_owned()];
             if unpushed {
@@ -197,7 +233,11 @@ impl Repo {
             if let Some(keep) = keep {
                 args.push(format!("^{keep}"));
             }
-            Ok(self.run(&GitCommand::new(args))?.stdout.trim().parse().unwrap_or(0))
+            self.run(&GitCommand::new(args))?
+                .stdout
+                .trim()
+                .parse()
+                .map_err(Error::git)
         };
         Ok(count(false)? > count(true)?)
     }

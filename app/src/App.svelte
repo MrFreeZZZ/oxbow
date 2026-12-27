@@ -2402,7 +2402,19 @@
           }
         : undefined;
     // Submodule commits nobody else has would leave the pushed commits pointing at nothing.
-    const unpushedSubs = kind === "push" && history?.submodules.length ? await api.unpushedSubmodules().catch(() => []) : [];
+    let unpushedSubs: Awaited<ReturnType<typeof api.unpushedSubmodules>> = [];
+    if (kind === "push") {
+      try {
+        unpushedSubs = await api.unpushedSubmodules();
+      } catch (error) {
+        if (queuedId !== undefined && activity.queuedReady(queuedId)) activity.unqueue(queuedId);
+        if (repo === opened && scope.isActive()) {
+          if (afterCommit) confirm.say(`Committed locally. Push stopped. ${String(error)}`);
+          else confirm.fail(error);
+        }
+        return;
+      }
+    }
     if (queuedId !== undefined) {
       if (!activity.queuedReady(queuedId)) return;
       activity.unqueue(queuedId);

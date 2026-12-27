@@ -782,32 +782,82 @@ fn abort_changes_back_to_the_starting_branch_when_the_index_lock_keeps_the_stash
 
 #[test]
 fn staged_changes_the_revert_moved_from_under_stay_in_the_stash() {
+    check_revert_restore(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn revert_keeps_staged_changes_when_pop_is_refused() {
+    if !support::in_child(|_| {}) {
+        return;
+    }
+    check_revert_restore(true);
+}
+
+fn check_revert_restore(refuse_pop: bool) {
     let mut fx = Fixture::new();
     fx.commit("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n", "Root");
+    fx.write("a.txt", "earlier change");
+    fx.git(&["stash", "push", "-m", "earlier"]);
+    let earlier = fx.git(&["rev-parse", "refs/stash"]);
     let bad = fx.commit("a.txt", "1\nX\n3\n4\n5\n6\n7\n8\n", "Break 2");
-    // A staged edit three lines below: its patch has the reverted line as context.
     fx.write("a.txt", "1\nX\n3\n4\nY\n6\n7\n8\n");
     fx.git(&["add", "a.txt"]);
+    #[cfg(unix)]
+    if refuse_pop {
+        use std::os::unix::fs::PermissionsExt;
+        let wrapper = fx.path().join(".git/no-pop");
+        let git = oxbow_core::config::find_on_path("git").unwrap();
+        std::fs::write(
+            &wrapper,
+            format!(
+                r#"#!/bin/sh
+case " $* " in
+  *" stash pop --index "*) exit 1 ;;
+esac
+exec '{}' "$@"
+"#,
+                git.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        oxbow_core::config::set_git_program(Some(wrapper));
+    }
     let repo = Repo::open(fx.path()).unwrap();
     let action = fix(
         &repo,
         Fix::RevertPushed {
-            commit: bad,
+            commit: bad.clone(),
             push: false,
         },
     );
-    let err = repo.perform(&action).unwrap_err();
-    assert!(matches!(err, Error::StashKept), "{err:?}");
-    assert_eq!(
-        repo.explain_failure(&action, &err).kind,
-        oxbow_core::FailureKind::StashKept
-    );
-    // The revert is made; the edit waits in the stash, still staged there.
+    let outcome = repo.perform(&action);
     assert_eq!(fx.git(&["log", "-1", "--format=%s"]), "Revert \"Break 2\"");
-    assert_eq!(read(&fx, "a.txt").unwrap(), "1\n2\n3\n4\n5\n6\n7\n8\n");
-    assert_eq!(fx.git(&["status", "--porcelain"]), "");
-    assert_eq!(fx.git(&["stash", "list"]).lines().count(), 1);
-    assert_eq!(fx.git(&["show", "stash@{0}^2:a.txt"]), "1\nX\n3\n4\nY\n6\n7\n8");
+    assert_eq!(fx.git(&["rev-parse", "HEAD^"]), bad);
+    assert_eq!(fx.git(&["show", "HEAD:a.txt"]), "1\n2\n3\n4\n5\n6\n7\n8");
+    assert_eq!(fx.git(&["ls-files", "-u"]), "");
+    let entries = fx.git(&["stash", "list", "--format=%H"]);
+    match outcome {
+        Ok(_) => {
+            assert!(!refuse_pop);
+            assert_eq!(fx.git(&["show", ":a.txt"]), "1\n2\n3\n4\nY\n6\n7\n8");
+            assert_eq!(read(&fx, "a.txt").unwrap(), "1\n2\n3\n4\nY\n6\n7\n8\n");
+            assert_eq!(fx.git(&["status", "--porcelain"]), "M  a.txt");
+            assert_eq!(entries, earlier);
+        }
+        Err(err) => {
+            assert!(matches!(err, Error::StashKept), "{err:?}");
+            assert_eq!(
+                repo.explain_failure(&action, &err).kind,
+                oxbow_core::FailureKind::StashKept
+            );
+            assert_eq!(fx.git(&["status", "--porcelain"]), "");
+            assert_eq!(entries.lines().count(), 2);
+            assert_eq!(entries.lines().nth(1), Some(earlier.as_str()));
+            assert_eq!(fx.git(&["show", "stash@{0}^2:a.txt"]), "1\nX\n3\n4\nY\n6\n7\n8");
+        }
+    }
 }
 
 #[test]

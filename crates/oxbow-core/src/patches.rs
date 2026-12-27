@@ -389,7 +389,7 @@ pub(crate) fn mail_id(mail: &[u8]) -> Option<String> {
 
 /// A shortened SHA or the display name of a ref.
 fn short_name(rev: &str) -> &str {
-    if rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
         &rev[..7]
     } else {
         branch_label(rev.strip_prefix("refs/tags/").unwrap_or(rev))

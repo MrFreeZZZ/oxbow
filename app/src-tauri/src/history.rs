@@ -56,7 +56,7 @@ fn read_history<T>(
     in_lane(cancel, || {
         // The first page already has a freshly opened repository. Refresh config on
         // subsequent reads, then check Stop again before starting the walk.
-        let repo = if refresh { repo.reopen().unwrap_or(repo) } else { repo };
+        let repo = if refresh { repo.reopen()? } else { repo };
         check_cancel(cancel)?;
         let result = work(&repo)?;
         Ok((repo, result))
@@ -1621,6 +1621,47 @@ mod tests {
                 Err(Error::Cancelled)
             ));
         });
+    }
+
+    #[test]
+    fn failed_history_refresh_never_reuses_the_old_handle_and_recovers_after_repair() {
+        let dir = private_temp_folder("oxbow-refresh-history-").unwrap();
+        run_in(dir.path(), &GitCommand::new(["init", "-q", "-b", "main"]), None).unwrap();
+        let repo = Repo::open(dir.path()).unwrap();
+        repo.run(&GitCommand::new([
+            "-c",
+            "user.name=Tester",
+            "-c",
+            "user.email=t@example.org",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "Root",
+        ]))
+        .unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let options = HistoryOptions::default();
+        let mut cache = oxbow_core::HistoryCache::default();
+        let (repo, first) = read_history(repo, false, &cancel, |r| r.history_with(&options, &mut cache, None)).unwrap();
+        assert!(first.head.commit.is_some());
+
+        let path = dir.path().join(".git/config");
+        let original = std::fs::read(&path).unwrap();
+        let mut invalid = original.clone();
+        invalid.extend_from_slice(b"\n[core]\n repositoryFormatVersion = 1\n[extensions]\n unknownOxbowTest = true\n");
+        std::fs::write(&path, invalid).unwrap();
+        let result = read_history(repo.clone(), true, &cancel, |_| -> oxbow_core::Result<()> {
+            panic!("used the previous repository after a failed reopen")
+        });
+        assert!(matches!(result, Err(Error::Command { code: Some(128), .. })));
+        read_history(repo.clone(), false, &cancel, |_| Ok(())).unwrap();
+        std::fs::write(path, original).unwrap();
+        let (_, restored) = read_history(repo, true, &cancel, |r| {
+            r.history_with(&options, &mut cache, Some(&first.key))
+        })
+        .unwrap();
+        assert_eq!(restored.head, first.head);
+        assert!(restored.problems.is_empty());
     }
 
     #[test]

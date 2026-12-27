@@ -89,7 +89,7 @@
       <div class="summary">
         {#if sources.length > 1}
           <div class="segmented" role="radiogroup" aria-label="Changed in this operation">
-            {#each sources as option}
+            {#each sources as option (option)}
               <button role="radio" aria-checked={option === source} onclick={() => selected = option}>{labels[option]}</button>
             {/each}
           </div>
@@ -98,7 +98,7 @@
         {/if}
         {#if source === "commit"}
           {#if recorded}
-            {#if recorded.from === "4b825dc642cb6eb9a060e54bf8d69288fbee4904"}
+            {#if recorded.rootCommit}
               <span>Empty tree</span>
             {:else}
               <span>Parent · <span class="mono" data-tooltip={recorded.from}>{shortId(recorded.from)}</span></span>

@@ -133,6 +133,7 @@ function applySheet(ctx: BranchContext, stash: StashInfo, pop: boolean, keepInde
 
 /** Delete a stash; the toast offers to put it back. */
 export function dropRequest(ctx: BranchContext, stash: StashInfo): Request {
+  const dropId = crypto.randomUUID();
   const name = stashName(stash);
   return {
     title: `Drop ${name}?`,
@@ -149,13 +150,13 @@ export function dropRequest(ctx: BranchContext, stash: StashInfo): Request {
     note: "Right after, Undo on the message puts it back.",
     status: `Dropping ${name}…`,
     done: `Dropped “${stash.title}”.`,
-    undo: () => restoreRequest(stash),
-    action: { kind: "stashDrop", index: stash.index, id: stash.id },
+    undo: () => restoreRequest(stash, false, dropId),
+    action: { kind: "stashDrop", dropId, index: stash.index, id: stash.id },
   };
 }
 
 /** Put a dropped stash back. */
-export function restoreRequest(stash: Pick<StashInfo, "title" | "id" | "message">, recovery = false): Request {
+export function restoreRequest(stash: Pick<StashInfo, "title" | "id" | "message">, recovery = false, dropId?: string): Request {
   return {
     title: "Put the stash back?",
     body: ["Stores ", { quote: stash.title }, " in the stash list again, as ", { code: "stash@{0}" }, "."],
@@ -163,7 +164,7 @@ export function restoreRequest(stash: Pick<StashInfo, "title" | "id" | "message"
     button: "Put Back",
     status: "Putting the stash back…",
     done: `“${stash.title}” is back in the stash list.`,
-    action: { kind: "stashStore", recovery, id: stash.id, message: stash.message },
+    action: { kind: "stashStore", recovery, dropId, id: stash.id, message: stash.message },
   };
 }
 

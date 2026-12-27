@@ -816,3 +816,21 @@ fn a_locked_worktree_says_why_it_is_kept() {
     let gone = gone_folder(&path, &[fx.path().to_path_buf()]).unwrap();
     assert_eq!(gone.worktree.unwrap().locked.as_deref(), Some("on the USB drive"));
 }
+
+#[test]
+fn missing_worktrees_share_main_branch_only_within_one_refresh() {
+    let (fx, path, _) = linked();
+    let second = path.with_file_name("other-worktree");
+    fx_git(&fx, &["worktree", "add", "-b", "other", second.to_str().unwrap()]);
+    std::fs::rename(&path, path.with_file_name("moved-one")).unwrap();
+    std::fs::rename(&second, path.with_file_name("moved-two")).unwrap();
+    let known = [fx.path().to_owned()];
+    let mut refresh = oxbow_core::GoneFolders::default();
+    let branch = |path: &Path, batch: &mut oxbow_core::GoneFolders| {
+        batch.get(path, &known).unwrap().worktree.unwrap().main_branch.unwrap()
+    };
+    assert_eq!(branch(&path, &mut refresh), "main");
+    fx_git(&fx, &["switch", "-c", "next"]);
+    assert_eq!(branch(&second, &mut refresh), "main");
+    assert_eq!(branch(&second, &mut Default::default()), "next");
+}

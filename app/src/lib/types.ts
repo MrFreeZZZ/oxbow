@@ -487,6 +487,7 @@ export interface CompareFile extends FileChange {
 }
 
 export interface Comparison {
+  rootCommit?: boolean;
   baseId: string;
   targetId: string;
   mergeBase: CompareCommit | null;
@@ -767,8 +768,8 @@ export type Action = (
   | { kind: "stashApplyFiles"; head: HeadInfo; index: number; id: string; paths: string[] }
   | { kind: "stashTakeVersion"; head: HeadInfo; index: number; id: string; path: string }
   | { kind: "stashRename"; index: number; id: string; message: string }
-  | { kind: "stashDrop"; index: number; id: string }
-  | { kind: "stashStore"; id: string; message: string; recovery?: boolean }
+  | { kind: "stashDrop"; dropId: string; index: number; id: string }
+  | { kind: "stashStore"; dropId?: string; id: string; message: string; recovery?: boolean }
   | { kind: "stashBranch"; index: number; id: string; name: string }
   | { kind: "addRemote"; name: string; url: string }
   | { kind: "setRemoteUrl"; name: string; url: string }

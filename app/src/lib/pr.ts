@@ -6,9 +6,9 @@ import type { RepoScope } from "./repoScope";
 
 import type { Part, Request } from "./confirm.svelte";
 import type { BranchContext } from "./branches";
-import { shortId } from "./format";
-import { GITHUB, GITLAB, type Words } from "./forge";
-import { glabCreate } from "./mrForm";
+import { shortId } from "./format.ts";
+import { GITHUB, GITLAB, type Words } from "./forge.ts";
+import { glabCreate } from "./mrForm.ts";
 import type { Action, Failure, GitLabCreate, MergeMethodName, Plan, PullCall, PullRequest, PullSummary } from "./types";
 
 /** "Squash and Merge" as the start of a sentence: "Squash and merge". */
@@ -142,7 +142,7 @@ export async function mergeRequest(scope: RepoScope, ctx: BranchContext, place: 
   const deleteLocal = deleteBranch && local?.target === pr.headSha;
   const landed: Action = { kind: "pullRequestMerged", remote: place.remote, base: pr.base, branch: pr.head };
   const cleanup: { action: Action; failed: (err: unknown) => string }[] = [];
-  if (deleteBranch && !fromFork && !pr.settings.deleteBranchOnMerge)
+  if (deleteBranch && !lab && !fromFork && !pr.settings.deleteBranchOnMerge)
     cleanup.push({
       action: { kind: "deleteRemoteBranch", remote: place.remote, branch: pr.head, expect: pr.headSha },
       failed: (err) => `${pr.head} stays on ${place.remote}: ${firstLine(err)}`,
@@ -156,7 +156,7 @@ export async function mergeRequest(scope: RepoScope, ctx: BranchContext, place: 
   const [curls, plan, ...cleanupPlans] = await Promise.all([
     preview(scope, w, calls),
     scope.api.planAction(landed),
-    ...cleanup.map((c) => scope.api.planAction(c.action).catch((err: unknown) => String(err))),
+    ...cleanup.map((c) => scope.api.planAction(c.action).catch((err: unknown) => c.failed((err as Failure)?.output ?? err))),
   ]);
   const skipped = cleanupPlans.filter((p): p is string => typeof p === "string");
   const steps = cleanup.filter((_, i) => typeof cleanupPlans[i] !== "string");
@@ -167,8 +167,8 @@ export async function mergeRequest(scope: RepoScope, ctx: BranchContext, place: 
   body.push(method === "squash" ? " as one commit" : method === "merge" && !ff ? " with a merge commit" : "", ", then your ", chip(ctx, pr.base), " catches up here, unless it has commits of its own.");
   if (deleteBranch && pr.settings.deleteBranchOnMerge) body.push(` ${w.name} deletes its branch there itself.`);
   if (deleteBranch && local && !deleteLocal) body.push(` The local branch stays: it has commits ${w.name} doesn’t.`);
-  for (const why of skipped) body.push(` The local branch stays: ${why.replace(/^(error|fatal): /, "")}.`);
-  const flags = lab ? `${method === "squash" ? " --squash" : ""}${deleteBranch ? " --remove-source-branch" : ""}` : ` --${method}${deleteBranch ? " --delete-branch" : ""}`;
+  for (const why of skipped) body.push(` ${why}.`);
+  const flags = lab ? `${method === "squash" ? " --squash" : ""}${deleteBranch ? " --remove-source-branch" : ""}` : ` --${method}${deleteBranch && !fromFork && !skipped.length ? " --delete-branch" : ""}`;
   const button = lab ? methodsOf(pr).find((m) => m.id === method)!.button : METHODS.find((m) => m.id === method)!.button;
   return {
     title: `${sentence(button)} ${n}?`,
@@ -183,7 +183,7 @@ export async function mergeRequest(scope: RepoScope, ctx: BranchContext, place: 
       run: async () => {
         await send(scope, w, calls);
         await perform(scope, landed);
-        const notes: string[] = [];
+        const notes = [...skipped];
         for (const step of steps) {
           try {
             await scope.api.performAction(step.action);

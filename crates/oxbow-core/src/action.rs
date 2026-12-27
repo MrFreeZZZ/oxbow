@@ -403,11 +403,15 @@ pub enum Action {
     },
     /// Delete `stash@{index}`.
     StashDrop {
+        #[serde(default)]
+        drop_id: Option<String>,
         index: usize,
         id: String,
     },
     /// Put a dropped stash back, e.g. to undo a drop or pop.
     StashStore {
+        #[serde(default)]
+        drop_id: Option<String>,
         id: String,
         message: String,
         /// Validate a Deep Recovery candidate. Undo already knows it was a stash.

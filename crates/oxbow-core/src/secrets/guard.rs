@@ -441,10 +441,6 @@ mod tests {
             if crate::cli::run_in(dir.path(), &GitCommand::new(["init", "-q", "-b", "main", option]), None).is_err() {
                 continue; // Older Git.
             }
-            if option == "--object-format=sha256" {
-                assert!(matches!(Repo::open(dir.path()), Err(Error::Sha256 { .. })));
-                continue;
-            }
             let repo = Repo::open(dir.path()).unwrap();
             git(&repo, &["config", "user.name", "Test"]);
             git(&repo, &["config", "user.email", "test@example.org"]);
@@ -459,14 +455,21 @@ mod tests {
             #[cfg(unix)]
             {
                 use std::os::unix::ffi::OsStrExt;
+                // APFS rejects invalid UTF-8 filenames. Reftable keeps raw names inside
+                // the table, so the byte-preservation check still runs there on macOS.
+                let name: &[u8] = if cfg!(target_os = "macos") && !repo.uses_reftable() {
+                    "topic-β".as_bytes()
+                } else {
+                    b"topic-\xff"
+                };
                 let status = std::process::Command::new("git")
                     .current_dir(dir.path())
                     .args(["branch", "-m"])
-                    .arg(std::ffi::OsStr::from_bytes(b"topic-\xff"))
+                    .arg(std::ffi::OsStr::from_bytes(name))
                     .status()
                     .unwrap();
                 assert!(status.success());
-                assert_eq!(repo.secret_head().unwrap().0.unwrap(), b"refs/heads/topic-\xff");
+                assert_eq!(repo.secret_head().unwrap().0.unwrap(), [b"refs/heads/", name].concat());
                 assert_eq!(repo.staged_secrets().unwrap().len(), 1);
             }
             git(&repo, &["checkout", "--detach", "-q"]);

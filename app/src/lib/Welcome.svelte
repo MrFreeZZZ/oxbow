@@ -156,7 +156,7 @@
   async function dropFolder(path: string) {
     const plan = await api
       .planNewRepo({ path, branch: "main", readme: false, gitignore: null, license: null, commit: false })
-      .catch(() => null);
+      .catch((err) => { scope.confirm.fail(err); return null; });
     if (plan?.repository) onOpenPath(plan.repository);
     else if (plan?.exists) start.newRepo(path);
   }
@@ -283,7 +283,7 @@
               {#if s}<span class="branch" style:background={tint(s.color, "label")} style:color={plate(s.color)} data-tooltip={s.branch ?? s.commit ?? "No commits"}>{s.branch ?? (s.commit ? "Detached HEAD" : "No commits")}</span>{/if}
               <span class={["status", { warn: state.warn }]} data-tooltip={state.text}>
                 {#if state.warn}<LucideIcon name="triangle-alert" size={11} />{/if}
-                {#each state.parts ?? [state.text] as part, index}
+                {#each state.parts ?? [state.text] as part, index (index)}
                   {#if index}{" · "}{/if}
                   {#if typeof part === "string"}{part}{:else}<BranchTrackingCounts {...part} separated />{/if}
                 {/each}

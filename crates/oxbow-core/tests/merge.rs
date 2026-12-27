@@ -62,6 +62,21 @@ fn operation_files(fx: &Fixture) -> std::collections::BTreeMap<std::path::PathBu
         "rebase-apply",
         "sequencer",
     ] {
+        if matches!(name, "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "REBASE_HEAD" | "ORIG_HEAD") {
+            let check = std::process::Command::new("git")
+                .current_dir(fx.path())
+                .args(["rev-parse", "--verify", "--quiet", name])
+                .output()
+                .unwrap();
+            match check.status.code() {
+                Some(0) => {
+                    out.insert(name.into(), check.stdout);
+                }
+                Some(1) => {}
+                _ => panic!("cannot read {name}"),
+            }
+            continue;
+        }
         let path = fx.path().join(".git").join(name);
         if path.is_file() {
             out.insert(name.into(), std::fs::read(path).unwrap());
@@ -1123,7 +1138,7 @@ fn conflict_syntax_skips_unusable_text_or_non_file_stages() {
     let repo = Repo::open(fx.path()).unwrap();
     fx.write("small", "short\n");
     let small = fx.git(&["hash-object", "-w", "small"]);
-    let mut cases = vec![("120000", small.clone()), ("160000", "a".repeat(40))];
+    let mut cases = vec![("120000", small.clone()), ("160000", "a".repeat(small.len()))];
     for data in [
         b"binary\0text\n".to_vec(),
         b"invalid\xff\n".to_vec(),

@@ -123,31 +123,7 @@ fn replacing_a_tag_detects_moved_refs_and_can_be_undone() {
 
     let remote_commit = server.commit("file", "second\n", "Second");
     server.git(&["tag", "-f", "v1", &remote_commit]);
-    let preview_with_occupied_ref = preview();
-    let Action::UseRemoteTag { temporary, .. } = &preview_with_occupied_ref else {
-        unreachable!()
-    };
-    let temporary = format!("refs/oxbow/tag-fetch/{temporary}");
-    let other = "refs/heads/leave-alone";
-    let head = client.git(&["rev-parse", "HEAD"]);
-    client.git(&["update-ref", other, &head]);
-    client.git(&["symbolic-ref", &temporary, other]);
     let prior = client.git(&["rev-parse", "refs/tags/v1"]);
-    let mut ran = Vec::new();
-    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let collision = repo.perform_with(&preview_with_occupied_ref, &mut |event| ran.push(event), &cancel);
-    assert!(collision.is_err(), "the symbolic temporary ref must block the fetch");
-    assert!(ran.is_empty(), "{ran:?}");
-    assert_eq!(client.git(&["rev-parse", "HEAD"]), head);
-    assert_eq!(client.git(&["rev-parse", other]), head);
-    assert_eq!(client.git(&["symbolic-ref", &temporary]), other);
-    assert_eq!(client.git(&["rev-parse", "refs/tags/v1"]), prior);
-    assert_eq!(
-        std::fs::read_to_string(client.path().join(".git/FETCH_HEAD")).unwrap(),
-        "unchanged\n"
-    );
-    assert!(repo.operation_log().unwrap().is_empty());
-    client.git(&["symbolic-ref", "--delete", &temporary]);
     #[cfg(unix)]
     {
         let key = server.path().parent().unwrap().join("tag-signing");
@@ -176,7 +152,7 @@ fn replacing_a_tag_detects_moved_refs_and_can_be_undone() {
     let result = repo.perform_with(
         &paused,
         &mut |event| {
-            if matches!(event, oxbow_core::ActionEvent::Line(line) if line.text.contains("refs/oxbow/tag-fetch/")) {
+            if matches!(event, oxbow_core::ActionEvent::Command { display } if display.contains(" fetch ")) {
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
             }
         },
@@ -204,7 +180,7 @@ fn replacing_a_tag_detects_moved_refs_and_can_be_undone() {
         .iter()
         .filter(|command| command.display.starts_with("git update-ref --no-deref"))
         .collect();
-    assert_eq!(updates.len(), 2);
+    assert_eq!(updates.len(), 1);
     assert!(updates.iter().all(|command| command.role.is_none()));
     assert_eq!(client.git(&["rev-parse", "refs/tags/v1"]), expected);
     let remote_tag = server.git(&["cat-file", "tag", "refs/tags/v1"]);
@@ -248,14 +224,30 @@ fn refreshing_tags_without_a_fetch_target_never_starts_ls_remote() {
 
 #[test]
 fn invalid_remote_tag_comparisons_are_rejected_by_the_plan() {
-    let fx = Fixture::new();
+    let mut fx = Fixture::new();
+    let local = fx.commit("a", "first", "First");
+    let remote = fx.commit("a", "second", "Second");
     let repo = Repo::open(fx.path()).unwrap();
-    let local = "a".repeat(40);
-    let remote = "b".repeat(40);
     let checked = "fc98575a-03db-4308-bc21-e091a833681b";
+    repo.plan(&Action::UseRemoteTag {
+        name: "valid".into(),
+        remote: "origin".into(),
+        target: "cached endpoint".into(),
+        local_id: local.clone(),
+        remote_id: remote.clone(),
+        temporary: checked.into(),
+    })
+    .unwrap();
+    let wrong = if local.len() == 64 {
+        local[..40].to_owned()
+    } else {
+        format!("{local}{}", "a".repeat(24))
+    };
     for (name, left, right, temporary) in [
         ("bad:name", local.as_str(), remote.as_str(), checked),
         ("valid", "000", remote.as_str(), checked),
+        ("valid", wrong.as_str(), remote.as_str(), checked),
+        ("valid", local.as_str(), wrong.as_str(), checked),
         ("valid", local.as_str(), local.as_str(), checked),
         ("valid", local.as_str(), remote.as_str(), "invalid"),
         (
@@ -284,8 +276,8 @@ fn invalid_remote_tag_comparisons_are_rejected_by_the_plan() {
 
 #[test]
 fn pushing_to_another_endpoint_does_not_change_the_fetch_endpoint_tag_cache() {
-    let server = Fixture::new();
-    let push_server = Fixture::new();
+    let mut server = Fixture::new();
+    let mut push_server = Fixture::new();
     let mut client = Fixture::new();
     client.commit("file", "first\n", "First");
     client.git(&["tag", "local"]);
@@ -306,6 +298,106 @@ fn pushing_to_another_endpoint_does_not_change_the_fetch_endpoint_tag_cache() {
     .unwrap();
     let history = repo.history(&HistoryOptions::default()).unwrap();
     assert_eq!(history.local_tags, ["local"]);
-    assert!(server.path().join(".git/refs/tags/local").symlink_metadata().is_err());
-    assert!(push_server.path().join(".git/refs/tags/local").is_file());
+    assert!(server.git(&["for-each-ref", "refs/tags/local"]).is_empty());
+    assert!(!push_server.git(&["for-each-ref", "refs/tags/local"]).is_empty());
+}
+
+#[test]
+fn an_occupied_tag_fetch_name_and_its_target_survive_even_on_cancel() {
+    let mut server = Fixture::new();
+    server.git(&["config", "receive.denyCurrentBranch", "updateInstead"]);
+    let mut client = Fixture::new();
+    client.commit("file", "first\n", "First");
+    client.git(&["remote", "add", "origin", server.path().to_str().unwrap()]);
+    client.git(&["push", "origin", "main"]);
+    client.git(&["tag", "-am", "One", "v1"]);
+    server.git(&["tag", "-am", "Two", "v1"]);
+    client.write(".git/FETCH_HEAD", "unchanged\n");
+    let repo = Repo::open(client.path()).unwrap();
+    let preview = || {
+        repo.refresh_remote_tags("origin").unwrap();
+        let history = serde_json::to_value(repo.history(&HistoryOptions::default()).unwrap()).unwrap();
+        let comparison = &history["tagComparison"];
+        let difference = &comparison["differences"][0];
+        serde_json::from_value::<Action>(serde_json::json!({
+            "kind": "useRemoteTag", "name": "v1", "remote": "origin",
+            "target": comparison["target"], "localId": difference["localId"], "remoteId": difference["remoteId"],
+            "temporary": "fc98575a-03db-4308-bc21-e091a833681b",
+        }))
+        .unwrap()
+    };
+    let preview_with_occupied_ref = preview();
+    let Action::UseRemoteTag { temporary, .. } = &preview_with_occupied_ref else {
+        unreachable!()
+    };
+    let temporary = format!("refs/oxbow/tag-fetch/{temporary}");
+    let other = "refs/heads/leave-alone";
+    let head = client.git(&["rev-parse", "HEAD"]);
+    client.git(&["update-ref", other, &head]);
+    client.git(&["symbolic-ref", &temporary, other]);
+    let prior = client.git(&["rev-parse", "refs/tags/v1"]);
+    let mut ran = Vec::new();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let collision = repo.perform_with(&preview_with_occupied_ref, &mut |event| ran.push(event), &cancel);
+    assert!(collision.is_err(), "the symbolic temporary ref must block the fetch");
+    assert!(ran.is_empty(), "{ran:?}");
+    assert_eq!(client.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(client.git(&["rev-parse", other]), head);
+    assert_eq!(client.git(&["symbolic-ref", &temporary]), other);
+    assert_eq!(client.git(&["rev-parse", "refs/tags/v1"]), prior);
+    assert_eq!(
+        std::fs::read_to_string(client.path().join(".git/FETCH_HEAD")).unwrap(),
+        "unchanged\n"
+    );
+    assert!(repo.operation_log().unwrap().is_empty());
+    client.git(&["symbolic-ref", "--delete", &temporary]);
+    for stop in [false, true] {
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let result = repo.perform_with(
+            &preview_with_occupied_ref,
+            &mut |event| {
+                if matches!(event, oxbow_core::ActionEvent::Command { display } if display.contains(" fetch ")) {
+                    client.git(&["symbolic-ref", &temporary, other]);
+                    cancel.store(stop, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+            &cancel,
+        );
+        assert!(result.is_err());
+        assert_eq!(client.git(&["symbolic-ref", &temporary]), other);
+        assert_eq!(client.git(&["rev-parse", other]), head);
+        assert_eq!(client.git(&["rev-parse", "refs/tags/v1"]), prior);
+        assert!(repo.operation_log().unwrap().is_empty());
+        client.git(&["symbolic-ref", "--delete", &temporary]);
+    }
+
+    let absent = "refs/heads/absent";
+    client.git(&["symbolic-ref", &temporary, absent]);
+    assert!(repo.perform(&preview_with_occupied_ref).is_err());
+    assert_eq!(client.git(&["symbolic-ref", &temporary]), absent);
+    assert!(client.git(&["for-each-ref", absent]).is_empty());
+    client.git(&["symbolic-ref", "--delete", &temporary]);
+    client.git(&["update-ref", &temporary, &head]);
+    assert!(repo.perform(&preview_with_occupied_ref).is_err());
+    assert_eq!(client.git(&["rev-parse", &temporary]), head);
+    client.git(&["update-ref", "-d", &temporary, &head]);
+    let mut created = false;
+    let result = repo.perform_with(
+        &preview_with_occupied_ref,
+        &mut |event| {
+            if matches!(event, oxbow_core::ActionEvent::Command { display } if display.contains(" fetch ")) {
+                client.git(&["update-ref", &temporary, &head]);
+                created = true;
+            }
+        },
+        &Default::default(),
+    );
+    assert!(created && result.is_err());
+    assert_eq!(client.git(&["rev-parse", &temporary]), head);
+    assert_eq!(client.git(&["rev-parse", "refs/tags/v1"]), prior);
+    assert_eq!(
+        std::fs::read(client.path().join(".git/FETCH_HEAD")).unwrap(),
+        b"unchanged\n"
+    );
+    assert!(repo.operation_log().unwrap().is_empty());
 }

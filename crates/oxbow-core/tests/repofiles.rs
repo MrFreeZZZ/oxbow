@@ -295,7 +295,7 @@ fn blame_ignore_revs_needs_full_hashes() {
     let text = format!(
         "# formatting\n{id}\n{}\n{}  # gone\nnot-a-hash\n",
         &id[..7],
-        "e5b8d2c61a0f4937b8e2d1c6a5f0b93e7d4c2a18"
+        "e".repeat(id.len())
     );
     let check = repo
         .check_repo_file(RepoFileKind::BlameIgnoreRevs, false, &text, true)

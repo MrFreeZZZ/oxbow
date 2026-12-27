@@ -84,10 +84,26 @@ pub struct FileAt {
 }
 
 impl Repo {
+    fn browse_revision<'a>(&self, rev: &'a str) -> Result<std::borrow::Cow<'a, str>> {
+        if !self.uses_reftable() || self.is_full_oid(rev) {
+            return Ok(rev.into());
+        }
+        let tree = format!("{rev}^{{tree}}");
+        let out = self
+            .run(&crate::cli::GitCommand::new([
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &tree,
+            ]))
+            .map_err(|_| Error::UnknownCommit(rev.to_owned()))?;
+        Ok(out.stdout.trim().to_owned().into())
+    }
+
     /// The folder `dir` ("" for the top) of `rev`'s tree: folders first, then files, by name.
     pub fn tree_at(&self, rev: &str, dir: &str) -> Result<Vec<TreeItem>> {
         let repo = self.local();
-        let mut tree = tree_of(&repo, rev)?;
+        let mut tree = tree_of(&repo, &self.browse_revision(rev)?)?;
         if !dir.is_empty() {
             let entry = tree
                 .peel_to_entry_by_path(dir)
@@ -130,7 +146,7 @@ impl Repo {
     /// Every file of `rev`'s tree, sorted by path, for finding one by name.
     pub fn files_at(&self, rev: &str) -> Result<Vec<String>> {
         let repo = self.local();
-        let tree = tree_of(&repo, rev)?;
+        let tree = tree_of(&repo, &self.browse_revision(rev)?)?;
         paths_of(&tree)
     }
 
@@ -162,7 +178,7 @@ impl Repo {
         // Keep enough room to reuse a blob shared by several paths, without retaining a scan's
         // worth of decoded blobs.
         repo.object_cache_size(SEARCH_CACHE_BYTES);
-        let tree = tree_of(&repo, rev)?;
+        let tree = tree_of(&repo, &self.browse_revision(rev)?)?;
 
         struct Frame<'repo> {
             tree: gix::Tree<'repo>,
@@ -270,7 +286,7 @@ impl Repo {
     /// The file `path` as `rev` has it: its text when it is text and not too big to show.
     pub fn file_at(&self, rev: &str, path: &str) -> Result<FileAt> {
         let repo = self.local();
-        let (id, kind) = blob_of(&repo, rev, path)?;
+        let (id, kind) = blob_of(&repo, &self.browse_revision(rev)?, path)?;
         let size = repo.find_header(id).map_err(Error::git)?.size();
         if size > MAX_TEXT {
             return Ok(FileAt {
@@ -298,7 +314,7 @@ impl Repo {
     /// Whether the file in this commit contains binary data, without returning its contents.
     pub fn file_is_binary(&self, rev: &str, path: &str) -> Result<bool> {
         let repo = self.local();
-        let (id, kind) = blob_of(&repo, rev, path)?;
+        let (id, kind) = blob_of(&repo, &self.browse_revision(rev)?, path)?;
         if kind == EntryKind::Link {
             return Ok(false);
         }
@@ -312,7 +328,7 @@ impl Repo {
     /// Save As: the file `path` as `rev` has it, written to `to`, byte for byte.
     pub fn save_file_at(&self, rev: &str, path: &str, to: &Path) -> Result<()> {
         let repo = self.local();
-        let (id, _) = blob_of(&repo, rev, path)?;
+        let (id, _) = blob_of(&repo, &self.browse_revision(rev)?, path)?;
         let data = repo.find_object(id).map_err(Error::git)?.detach().data;
         std::fs::write(to, data).map_err(|err| Error::Git(format!("Couldn’t write {}: {err}", to.display())))
     }

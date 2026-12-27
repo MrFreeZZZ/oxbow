@@ -301,8 +301,8 @@ fn a_merged_pull_request_comes_home() {
     assert_eq!(
         shown(&repo, &local),
         [
-            "git switch main".to_owned(),
-            format!("git update-ref -d refs/heads/feature {tip}"),
+            "git switch --no-guess main".to_owned(),
+            "git update-ref --no-deref --stdin -m 'oxbow: delete merged branch'".to_owned(),
             "git config --remove-section branch.feature".to_owned(),
         ]
     );
@@ -420,20 +420,141 @@ fn a_branch_in_another_worktree_stays() {
     repo.perform(&landed).unwrap();
     assert_eq!(me.git(&["rev-parse", "origin/main"]), squashed);
 
+    assert_eq!(me.git(&["rev-parse", "feature"]), tip);
+}
+
+#[test]
+fn deleting_a_merged_branch_rechecks_occupancy_after_preview() {
+    let (_remote, _url, mut me) = hosted();
+    me.git(&["switch", "-q", "-c", "feature"]);
+    let tip = me.commit("b.txt", "two\n", "Two");
+    me.git(&["push", "-q", "-u", "origin", "feature"]);
+    me.git(&["switch", "-q", "main"]);
+    let place = tempfile::tempdir().unwrap();
+    let elsewhere = place.path().join("feature");
+    let repo = Repo::open(me.path()).unwrap();
     let local = Action::DeleteMergedBranch {
         base: "main".into(),
         branch: "feature".into(),
         sha: tip.clone(),
     };
+    repo.plan(&local).unwrap();
+    me.git(&["worktree", "add", "-q", elsewhere.to_str().unwrap(), "feature"]);
+    let head = me.git(&["rev-parse", "HEAD"]);
     let error = repo.plan(&local).unwrap_err().to_string();
     assert!(error.contains("feature is checked out in"), "{error}");
     assert!(repo.perform(&local).is_err());
     assert_eq!(me.git(&["rev-parse", "feature"]), tip);
 
+    assert_eq!(me.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(me.git(&["-C", elsewhere.to_str().unwrap(), "rev-parse", "HEAD"]), tip);
+    assert_eq!(me.git(&["config", "branch.feature.remote"]), "origin");
     // Gone from there, it can go.
     me.git(&["worktree", "remove", elsewhere.to_str().unwrap()]);
     repo.perform(&local).unwrap();
     assert!(me.git(&["branch", "--list", "feature"]).is_empty());
+}
+
+#[test]
+fn worktree_metadata_files_do_not_block_safe_deletions() {
+    let mut fx = Fixture::new();
+    let sha = fx.commit("a", "first", "Root");
+    fx.git(&["branch", "free"]);
+    let linked = fx.path().with_file_name("linked");
+    let relative = support::git_at_least(2, 48);
+    if relative {
+        fx.git(&["config", "worktree.useRelativePaths", "true"]);
+    }
+    fx.git(&["worktree", "add", "-qb", "taken", linked.to_str().unwrap()]);
+    let records = fx.path().join(".git/worktrees");
+    let record = records.join("linked");
+    if relative {
+        let gitdir = std::fs::read_to_string(record.join("gitdir")).unwrap();
+        assert!(std::path::Path::new(gitdir.trim()).is_relative(), "{gitdir}");
+    }
+    std::fs::write(records.join(".DS_Store"), b"noise").unwrap();
+    let repo = Repo::open(fx.path()).unwrap();
+    let delete = |branch: &str| Action::DeleteMergedBranch {
+        branch: branch.into(),
+        base: "main".into(),
+        sha: sha.clone(),
+    };
+    let free = delete("free");
+    repo.plan(&free).unwrap();
+    let side = Repo::open(&linked).unwrap();
+    side.plan(&free).unwrap();
+    assert!(side.plan(&delete("main")).is_err());
+    let error = repo.plan(&delete("taken")).unwrap_err().to_string();
+    assert!(error.contains("taken is checked out in"), "{error}");
+    let marker = record.join("BISECT_START");
+    std::fs::write(&marker, "free\n").unwrap();
+    let error = repo.plan(&free).unwrap_err().to_string();
+    let folder = linked.canonicalize().unwrap();
+    assert!(
+        error.contains(&format!("free is being bisected in {}", folder.display())),
+        "{error}"
+    );
+    std::fs::remove_file(&marker).unwrap();
+    std::fs::create_dir(&marker).unwrap();
+    assert!(repo.plan(&free).is_err());
+    std::fs::remove_dir(&marker).unwrap();
+    let extra = records.join("unlisted");
+    std::fs::create_dir(&extra).unwrap();
+    assert!(repo.plan(&free).is_err());
+    std::fs::remove_dir(extra).unwrap();
+    assert_eq!(fx.git(&["rev-parse", "free"]), sha);
+    repo.perform(&free).unwrap();
+    assert!(fx.git(&["branch", "--list", "free"]).is_empty());
+    assert_eq!(fx.git(&["rev-parse", "taken"]), sha);
+    let entry = repo.operation_log().unwrap().remove(0);
+    assert!(!entry.failed);
+    repo.perform(&Action::Restore {
+        id: entry.id,
+        after: false,
+    })
+    .unwrap();
+    assert_eq!(fx.git(&["rev-parse", "free"]), sha);
+    assert_eq!(fx.git(&["rev-parse", "taken"]), sha);
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_worktree_paths_with_newlines_cannot_hide_a_checkout() {
+    let mut fx = Fixture::new();
+    let sha = fx.commit("a", "first", "Root");
+    fx.git(&["branch", "free"]);
+    let linked = fx.path().with_file_name("linked\nother");
+    fx.git(&["worktree", "add", "-qb", "taken", linked.to_str().unwrap()]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let delete = |branch: &str| Action::DeleteMergedBranch {
+        branch: branch.into(),
+        base: "main".into(),
+        sha: sha.clone(),
+    };
+    assert!(repo.plan(&delete("taken")).is_err());
+    if support::git_at_least(2, 36) {
+        repo.plan(&delete("free")).unwrap();
+    } else {
+        assert!(repo.plan(&delete("free")).is_err());
+    }
+    assert_eq!(fx.git(&["rev-parse", "taken"]), sha);
+}
+
+#[test]
+fn merged_branch_checks_preserve_the_immediate_symbolic_target() {
+    let mut fx = Fixture::new();
+    let sha = fx.commit("a", "first", "Root");
+    fx.git(&["symbolic-ref", "refs/heads/alias", "refs/heads/main"]);
+    fx.git(&["symbolic-ref", "refs/heads/outer", "refs/heads/alias"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let action = Action::DeleteMergedBranch {
+        branch: "outer".into(),
+        base: "main".into(),
+        sha: sha.clone(),
+    };
+    let error = repo.plan(&action).unwrap_err().to_string();
+    assert!(error.contains("now points to refs/heads/alias."), "{error}");
+    assert_eq!(fx.git(&["rev-parse", "outer"]), sha);
 }
 
 /// Commits pushed or made after the merge keep the branch, here and on the remote.
@@ -790,4 +911,154 @@ fn checks_after_first_page_are_visible_and_comment_limits_are_reported() {
             .count(),
         10
     );
+}
+
+#[test]
+fn deleting_a_merged_branch_never_follows_a_replacement_symref() {
+    let mut fx = Fixture::new();
+    let tip = fx.commit("a", "base", "Root");
+    fx.git(&["branch", "feature"]);
+    fx.git(&["config", "branch.feature.remote", "origin"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let action = Action::DeleteMergedBranch {
+        base: "main".into(),
+        branch: "feature".into(),
+        sha: tip.clone(),
+    };
+    repo.plan(&action).unwrap();
+    let mut changed = false;
+    let result = repo.perform_with(
+        &action,
+        &mut |event| {
+            if let oxbow_core::ActionEvent::Command { display } = event
+                && display.contains("update-ref")
+            {
+                fx.git(&["symbolic-ref", "refs/heads/feature", "refs/heads/main"]);
+                changed = true;
+            }
+        },
+        &std::sync::Arc::default(),
+    );
+    assert!(changed);
+    assert!(result.is_err());
+    assert_eq!(fx.git(&["symbolic-ref", "refs/heads/feature"]), "refs/heads/main");
+    assert_eq!(fx.git(&["rev-parse", "refs/heads/main"]), tip);
+    assert_eq!(fx.git(&["config", "branch.feature.remote"]), "origin");
+    assert!(repo.plan(&action).is_err());
+    assert!(repo.perform(&action).is_err());
+}
+
+#[test]
+fn deletion_rejects_the_wrong_object_format_before_switching() {
+    let mut fx = Fixture::new();
+    let tip = fx.commit("a", "base", "Root");
+    fx.git(&["switch", "-c", "feature"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let wrong = if tip.len() == 40 {
+        format!("{tip}{}", "b".repeat(24))
+    } else {
+        tip[..40].to_owned()
+    };
+    for sha in [
+        wrong,
+        "0".repeat(tip.len()),
+        "z".repeat(tip.len()),
+        "main".into(),
+        String::new(),
+        tip[..7].to_owned(),
+    ] {
+        for action in [
+            Action::DeleteMergedBranch {
+                branch: "feature".into(),
+                base: "main".into(),
+                sha: sha.clone(),
+            },
+            Action::DeleteRemoteBranch {
+                branch: "feature".into(),
+                remote: "origin".into(),
+                expect: Some(sha.clone()),
+            },
+        ] {
+            assert!(repo.plan(&action).is_err());
+            let mut ran = vec![];
+            assert!(
+                repo.perform_with(&action, &mut |event| ran.push(event), &Default::default())
+                    .is_err()
+            );
+            assert!(ran.is_empty(), "{ran:?}");
+            assert_eq!(fx.git(&["symbolic-ref", "HEAD"]), "refs/heads/feature");
+            assert_eq!(fx.git(&["rev-parse", "feature"]), tip);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn stop_during_a_reference_transaction_respects_the_commit_decision() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    for phase in ["prepared", "committed"] {
+        let mut fx = Fixture::new();
+        let tip = fx.commit("a", "base", "Root");
+        fx.git(&["branch", "feature"]);
+        let repo = Repo::open(fx.path()).unwrap();
+        let action = Action::DeleteMergedBranch {
+            base: "main".into(),
+            branch: "feature".into(),
+            sha: tip.clone(),
+        };
+        // Block inside Git with the lock held, or after the decision. No timer
+        // controls the ordering: the hook cannot return until Stop is requested.
+        let hook = ".git/hooks/reference-transaction";
+        fx.write(
+            hook,
+            &format!(
+                r#"#!/bin/sh
+grep -q ' refs/heads/feature$' || exit 0
+echo "$1" >> .git/phases
+if test "$1" = {phase}; then
+  touch .git/ready
+  i=0
+  while ! test -f .git/resume; do
+    i=$((i+1))
+    test "$i" -lt 3000 || exit 1
+    sleep 0.01
+  done
+  # A delayed hook can still complete normally after Stop.
+  sleep 0.1
+fi
+"#
+            ),
+        );
+        std::fs::set_permissions(fx.path().join(hook), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let path = fx.path().join(".git");
+        let result = thread::scope(|scope| {
+            scope.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while !path.join("ready").exists() {
+                    assert!(Instant::now() < deadline, "Git never reached {phase}");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                cancel.store(true, Ordering::SeqCst);
+                std::fs::write(path.join("resume"), "").unwrap();
+            });
+            repo.perform_with(&action, &mut |_| {}, &cancel)
+        });
+        let phases = std::fs::read_to_string(fx.path().join(".git/phases")).unwrap();
+        if phase == "prepared" {
+            assert!(matches!(result, Err(oxbow_core::Error::Cancelled)), "{result:?}");
+            assert!(phases.contains("aborted"), "{phases}");
+            assert_eq!(fx.git(&["rev-parse", "refs/heads/feature"]), tip);
+            fx.git(&["update-ref", "-d", "refs/heads/feature", &tip]);
+        } else {
+            result.unwrap();
+            assert!(fx.git(&["branch", "--list", "feature"]).is_empty());
+            assert!(!repo.operation_log().unwrap()[0].failed);
+        }
+        fx.git(&["update-ref", "refs/heads/feature", &tip]);
+    }
 }

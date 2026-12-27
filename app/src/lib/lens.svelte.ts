@@ -56,8 +56,15 @@ export class Lens {
       const row = known.row(ref.target) ?? null;
       return { kind: "ref", name: ref.name, ref: ref.kind, row, color: ref.kind === "tag" ? (row?.graph.color ?? 0) : known.colorOf(ref.name) };
     }
-    if (/^[0-9a-f]{7,40}$/.test(name)) {
-      const row = known.row(name) ?? known.rows.find((r) => r.id.startsWith(name));
+    if (/^[0-9a-f]{7,64}$/.test(name)) {
+      const exact = known.row(name);
+      if (exact) return { kind: "commit", text: name, row: exact };
+      let row: HistoryRow | undefined;
+      for (const candidate of known.rows) {
+        if (!candidate.id.startsWith(name)) continue;
+        if (row) return null;
+        row = candidate;
+      }
       if (row) return { kind: "commit", text: name, row };
     }
     return null;

@@ -141,12 +141,14 @@ fn a_dropped_stash_can_be_put_back() {
     let (_fx, repo) = stashed();
     let stash = repo.stashes().unwrap()[0].clone();
     repo.perform(&Action::StashDrop {
+        drop_id: Some("test-drop".into()),
         index: 0,
         id: stash.id.clone(),
     })
     .unwrap();
     assert!(repo.stashes().unwrap().is_empty());
     repo.perform(&Action::StashStore {
+        drop_id: Some("test-drop".into()),
         recovery: false,
         id: stash.id.clone(),
         message: stash.message.clone(),
@@ -157,6 +159,66 @@ fn a_dropped_stash_can_be_put_back() {
         (back.id.as_str(), back.title.as_str()),
         (stash.id.as_str(), "Shout two")
     );
+}
+
+#[test]
+fn put_back_restores_one_occurrence_and_rejects_replay_under_a_new_stash() {
+    for identical in [false, true] {
+        let (mut fx, repo) = stashed();
+        let a = repo.stashes().unwrap().remove(0);
+        fx.write("a.txt", "independent");
+        fx.git(&["stash", "push", "-m", "B"]);
+        let message = if identical { a.message.as_str() } else { "A2" };
+        fx.git(&["stash", "store", "-m", message, &a.id]);
+        let before = repo.stashes().unwrap();
+        let token = Some("duplicate".into());
+        repo.perform(&Action::StashDrop {
+            drop_id: token.clone(),
+            index: 0,
+            id: a.id.clone(),
+        })
+        .unwrap();
+        let put = Action::StashStore {
+            drop_id: token,
+            recovery: false,
+            id: a.id.clone(),
+            message: message.into(),
+        };
+        assert_eq!(repo.stashes().unwrap().len(), 2);
+        repo.perform(&put).unwrap();
+        assert_eq!(repo.stashes().unwrap(), before);
+        fx.write("a.txt", "new stash");
+        fx.git(&["stash", "push", "-m", "B"]);
+        let after = repo.stashes().unwrap();
+        assert!(repo.perform(&put).is_err());
+        assert_eq!(repo.stashes().unwrap(), after);
+    }
+}
+
+#[test]
+fn external_return_after_preview_does_not_duplicate_a_stash() {
+    let (mut fx, repo) = stashed();
+    let a = repo.stashes().unwrap().remove(0);
+    let token = Some("one".into());
+    repo.perform(&Action::StashDrop {
+        drop_id: token.clone(),
+        index: 0,
+        id: a.id.clone(),
+    })
+    .unwrap();
+    let put = Action::StashStore {
+        drop_id: token,
+        recovery: false,
+        id: a.id.clone(),
+        message: a.message.clone(),
+    };
+    repo.plan(&put).unwrap();
+    fx.git(&["stash", "store", "-m", &a.message, &a.id]);
+    fx.write("a.txt", "independent");
+    fx.git(&["stash", "push", "-m", "B"]);
+    let after = repo.stashes().unwrap();
+    assert!(repo.perform(&put).is_err());
+    assert_eq!(repo.stashes().unwrap(), after);
 }
 
 #[test]
@@ -172,7 +234,11 @@ fn an_action_on_a_stash_that_moved_is_refused() {
     })
     .unwrap();
     // stash@{0} is the new one now.
-    let drop = Action::StashDrop { index: 0, id: old };
+    let drop = Action::StashDrop {
+        drop_id: Some("test-drop".into()),
+        index: 0,
+        id: old,
+    };
     assert!(repo.perform(&drop).is_err());
     assert_eq!(repo.stashes().unwrap().len(), 2);
 }
@@ -1085,7 +1151,14 @@ fn a_failed_write_mid_rename_keeps_all_original_stash_entries() {
             {
                 stores += 1;
                 if stores == 2 {
-                    fx.write(".git/refs/stash.lock", "busy");
+                    fx.write(
+                        if fx.path().join(".git/reftable").is_dir() {
+                            ".git/reftable/tables.list.lock"
+                        } else {
+                            ".git/refs/stash.lock"
+                        },
+                        "busy",
+                    );
                 }
             }
         },
@@ -1907,4 +1980,89 @@ fn picked_files_check_every_path_across_command_line_batches() {
     }
     fx.write(names.last().unwrap(), "local\n");
     assert!(repo.plan(&action).unwrap_err().to_string().contains("untracked file"));
+}
+
+#[test]
+fn put_back_and_recovery_require_full_local_stash_ids_before_any_write() {
+    let (mut fx, repo) = stashed();
+    let a = repo.stashes().unwrap().remove(0);
+    let token = Some("full-id".into());
+    repo.perform(&Action::StashDrop {
+        drop_id: token.clone(),
+        index: 0,
+        id: a.id.clone(),
+    })
+    .unwrap();
+    fx.write("a.txt", "index");
+    fx.git(&["add", "a.txt"]);
+    fx.write("a.txt", "work");
+    let index = fx.git(&["write-tree"]);
+    let store = |id: &str, recovery| Action::StashStore {
+        id: id.into(),
+        message: a.message.clone(),
+        drop_id: if recovery { None } else { token.clone() },
+        recovery,
+    };
+    for recovery in [true, false] {
+        repo.plan(&store(&a.id, recovery)).unwrap();
+        let other = if a.id.len() == 64 {
+            a.id[..40].to_string()
+        } else {
+            format!("{}{}", a.id, "0".repeat(24))
+        };
+        for bad in [
+            other,
+            "z".repeat(a.id.len()),
+            "0".repeat(a.id.len()),
+            a.id[..7].to_string(),
+        ] {
+            let action = store(&bad, recovery);
+            let mut ran = Vec::new();
+            assert!(repo.plan(&action).unwrap_err().to_string().contains("stash commit ID"));
+            assert!(
+                repo.perform_with(&action, &mut |event| ran.push(event), &Default::default())
+                    .is_err()
+            );
+            assert!(ran.is_empty(), "{ran:?}");
+            assert!(repo.stashes().unwrap().is_empty());
+            assert_eq!(fx.git(&["write-tree"]), index);
+            assert_eq!(read(&fx, "a.txt"), "work");
+        }
+    }
+    repo.perform(&store(&a.id, false)).unwrap();
+    assert!(repo.plan(&store(&a.id.to_uppercase(), true)).is_err());
+    assert_eq!(repo.stashes().unwrap(), [a]);
+    assert_eq!(fx.git(&["write-tree"]), index);
+    assert_eq!(read(&fx, "a.txt"), "work");
+}
+
+#[test]
+fn another_object_with_the_same_message_does_not_consume_put_back() {
+    let (mut fx, repo) = stashed();
+    let a = repo.stashes().unwrap().remove(0);
+    let token = Some("independent".into());
+    repo.perform(&Action::StashDrop {
+        drop_id: token.clone(),
+        index: 0,
+        id: a.id.clone(),
+    })
+    .unwrap();
+    fx.write("a.txt", "different");
+    fx.git(&["stash", "push", "-m", "Shout two"]);
+    let b = repo.stashes().unwrap().remove(0);
+    assert_eq!(a.message, b.message);
+    assert_ne!(a.id, b.id);
+    let put = Action::StashStore {
+        id: a.id.clone(),
+        message: a.message.clone(),
+        drop_id: token,
+        recovery: false,
+    };
+    repo.perform(&put).unwrap();
+    let back = repo.stashes().unwrap();
+    assert_eq!(back[0], a);
+    assert_eq!(back[1].id, b.id);
+    fx.git(&["stash", "drop"]);
+    assert!(repo.perform(&put).is_err());
+    assert_eq!(repo.stashes().unwrap(), [b]);
 }

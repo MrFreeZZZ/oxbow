@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { scannerPatch, buildRevision, compare, commitPairsStart, jobs, pairedCommits, phases, schedule, selectSeries, stats, waitForMainWindow } from './commit-perf.mjs';
+import { fixture, scannerPatch, buildRevision, compare, commitPairsStart, jobs, pairedCommits, phases, schedule, selectSeries, stats, waitForMainWindow } from './commit-perf.mjs';
 
 test('patch bytes match a full-index staged scan, including invalid UTF-8', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'oxbow-patch-'));
@@ -67,11 +67,36 @@ test('late success remains a timeout', () => {
 });
 
 test('Commit requires new HEAD, correct parent, tree and unique subject', () => {
-  const actual = { sha: 'b'.repeat(40), parent: 'a'.repeat(40), tree: 't', subject: 'C' };
-  const expected = { previous: actual.parent, tree: 't', subject: 'C' };
-  verifyCommit(expected, actual);
-  for (const bad of [{ sha: actual.parent }, { parent: 'old' }, { tree: 'wrong' }, { subject: 'stale' }]) {
-    assert.throws(() => verifyCommit(expected, { ...actual, ...bad }));
+  for (const [hash, width] of [['sha1', 40], ['sha256', 64]]) {
+    const actual = { sha: 'b'.repeat(width), parent: 'a'.repeat(width), tree: 't', subject: 'C' };
+    const expected = { hash, previous: actual.parent, tree: 't', subject: 'C' };
+    verifyCommit(expected, actual);
+    for (const bad of [{ sha: actual.parent }, { sha: 'c'.repeat(104 - width) }, { sha: 'a'.repeat(7) },
+      { sha: 'g'.repeat(width) }, { parent: 'old' }, { tree: 'wrong' }, { subject: 'stale' }]) {
+      assert.throws(() => verifyCommit(expected, { ...actual, ...bad }));
+    }
+  }
+});
+
+test('benchmark fixtures use the requested object format', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'oxbow-perf-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const hash of ['sha1', 'sha256']) {
+    const cwd = join(dir, hash);
+    fixture(cwd, { name: 'small', edits: 1 }, hash);
+    const git = (...args) => execFileSync('git', args, {
+      cwd, encoding: 'utf8', env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+    }).trim();
+    assert.equal(git('rev-parse', '--show-object-format'), hash);
+    for (const subject of ['One', 'Two']) {
+      const previous = git('rev-parse', 'HEAD');
+      writeFileSync(join(cwd, 'a.txt'), subject);
+      git('add', 'a.txt');
+      const tree = git('write-tree');
+      git('commit', '-qm', subject);
+      const [sha, parent, actualTree, actualSubject] = git('show', '-s', '--format=%H%n%P%n%T%n%s').split('\n');
+      verifyCommit({ hash, previous, tree, subject }, { sha, parent, tree: actualTree, subject: actualSubject });
+    }
   }
 });
 

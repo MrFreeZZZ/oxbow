@@ -158,6 +158,7 @@ fn operation_changes_are_frozen_and_distinct_from_the_restore_preview() {
     let tip = fx.git(&["rev-parse", "HEAD"]);
     fx.write("later", "only now\n");
     let commit = repo.operation_changes(&log[0].id, OperationSource::Commit).unwrap();
+    assert!(!commit.root_commit);
     assert_eq!((&commit.from, &commit.target_id), (&root, &tip));
     assert_eq!(commit.files.len(), 1);
     assert_eq!(commit.files[0].file.path, "config");
@@ -212,6 +213,12 @@ fn operation_changes_from_an_unborn_head_start_at_the_empty_tree() {
     })
     .unwrap();
     let id = repo.operation_log_tip().unwrap().unwrap();
+    let repo = Repo::open(fx.path()).unwrap();
+    assert!(
+        repo.operation_changes(&id, OperationSource::Commit)
+            .unwrap()
+            .root_commit
+    );
     for source in [OperationSource::Head, OperationSource::Commit] {
         let changes = repo.operation_changes(&id, source).unwrap();
         assert_eq!(changes.target_id, fx.git(&["rev-parse", "HEAD"]));
@@ -219,6 +226,113 @@ fn operation_changes_from_an_unborn_head_start_at_the_empty_tree() {
         assert_eq!(changes.files[0].file.path, "first");
         assert_eq!(changes.files[0].file.status, oxbow_core::FileStatus::Added);
     }
+}
+
+#[test]
+fn empty_tree_branch_undo_and_redo_keep_successful_log_entries() {
+    let mut fx = Fixture::new();
+    fx.git(&["commit", "--allow-empty", "-qm", "Root"]);
+    let tip = fx.git(&["rev-parse", "HEAD"]);
+    let empty = fx.git(&["write-tree"]);
+    fx.git(&["branch", "topic"]);
+    fx.write(".git/info/exclude", "private\n");
+    fx.write("private", "untouched\n");
+    let repo = Repo::open(fx.path()).unwrap();
+    repo.perform(&Action::DeleteMergedBranch {
+        branch: "topic".into(),
+        base: "main".into(),
+        sha: tip.clone(),
+    })
+    .unwrap();
+    assert!(fx.git(&["branch", "--list", "topic"]).is_empty());
+
+    // Redo is the undo of the newest Undo entry.
+    for (n, present) in [true, false, true, false].into_iter().enumerate() {
+        let step = repo.operation_log().unwrap().remove(0);
+        assert_eq!(step.before.worktree, empty);
+        assert_eq!(step.before.index.as_ref(), Some(&empty));
+        let plan = repo.plan_restore(&step.id, false).unwrap();
+        undo_last(&repo);
+        assert!(plan.iter().any(|c| c.args[0] == "read-tree"));
+        assert!(!plan.iter().any(|c| c.args[0] == "restore"));
+        let log = repo.operation_log().unwrap();
+        assert_eq!(log.len(), n + 2);
+        assert_eq!(log[0].kind, "undo");
+        assert_eq!(log[1].id, step.id);
+        assert!(log.iter().all(|e| !e.failed));
+        if present {
+            assert_eq!(fx.git(&["rev-parse", "refs/heads/topic"]), tip);
+        } else {
+            assert!(fx.git(&["branch", "--list", "topic"]).is_empty());
+        }
+        assert_eq!(fx.git(&["rev-parse", "HEAD"]), tip);
+        assert_eq!(fx.git(&["write-tree"]), empty);
+        assert!(fx.git(&["status", "--porcelain"]).is_empty());
+        assert_eq!(read(&fx, "private").as_deref(), Some("untouched\n"));
+    }
+}
+
+#[test]
+fn empty_tree_on_just_one_side_still_restores_the_worktree() {
+    for deleted in [true, false] {
+        let mut fx = Fixture::new();
+        fx.commit("file", "base\n", "Root");
+        if deleted {
+            std::fs::remove_file(fx.path().join("file")).unwrap();
+        } else {
+            fx.git(&["rm", "--cached", "file"]);
+            fx.write("file", "unstaged\n");
+        }
+        let index = fx.git(&["write-tree"]);
+        let contents = read(&fx, "file");
+        let repo = Repo::open(fx.path()).unwrap();
+        repo.perform(&Action::Stage {
+            paths: vec!["file".into()],
+        })
+        .unwrap();
+        let staged = fx.git(&["write-tree"]);
+        fx.write("file", "later\n");
+        let step = repo.operation_log().unwrap().remove(0);
+        let empty = fx.git(&["hash-object", "-t", "tree", "--stdin"]);
+        assert_eq!(step.before.worktree == empty, deleted);
+        assert_eq!(index == empty, !deleted);
+        assert!(
+            repo.plan_restore(&step.id, false)
+                .unwrap()
+                .iter()
+                .any(|c| c.args[0] == "restore")
+        );
+        undo_last(&repo);
+        assert_eq!(fx.git(&["write-tree"]), index);
+        assert_eq!(read(&fx, "file"), contents);
+        undo_last(&repo);
+        assert_eq!(fx.git(&["write-tree"]), staged);
+        assert_eq!(read(&fx, "file").as_deref(), Some("later\n"));
+        assert!(repo.operation_log().unwrap().iter().all(|e| !e.failed));
+    }
+}
+
+#[test]
+fn empty_tree_restore_still_cleans_files_and_redo_recovers_them() {
+    let mut fx = Fixture::new();
+    fx.git(&["commit", "--allow-empty", "-qm", "Root"]);
+    fx.git(&["branch", "topic"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    repo.perform(&Action::DeleteMergedBranch {
+        branch: "topic".into(),
+        base: "main".into(),
+        sha: fx.git(&["rev-parse", "HEAD"]),
+    })
+    .unwrap();
+    fx.write("later", "staged\n");
+    fx.git(&["add", "later"]);
+    fx.write("later", "working\n");
+    undo_last(&repo);
+    assert!(fx.git(&["ls-files"]).is_empty());
+    assert!(!fx.path().join("later").exists());
+    undo_last(&repo);
+    assert_eq!(fx.git(&["show", ":later"]), "staged");
+    assert_eq!(read(&fx, "later").as_deref(), Some("working\n"));
 }
 
 #[test]
@@ -986,7 +1100,7 @@ fn large_sparse_and_filtered_snapshots_use_the_regular_path() {
         });
         match mode {
             "sparse" => {
-                fx.git(&["sparse-checkout", "set", "--cone", "--sparse-index", "keep"]);
+                sparse_checkout_keep(&mut fx, support::git_at_least(2, 32));
                 assert!(!fx.path().join("omit/saved").exists());
             }
             "filter" | "attributes" => {
@@ -1454,7 +1568,12 @@ fn deleted_branches_tags_and_stashes_come_back() {
     })
     .unwrap();
     let stash = repo.stashes().unwrap()[0].id.clone();
-    repo.perform(&Action::StashDrop { index: 0, id: stash }).unwrap();
+    repo.perform(&Action::StashDrop {
+        drop_id: None,
+        index: 0,
+        id: stash,
+    })
+    .unwrap();
     assert!(repo.stashes().unwrap().is_empty());
 
     let log = repo.operation_log().unwrap();
@@ -1608,6 +1727,7 @@ fn repeated_steps_in_an_old_log_restore_their_own_refs_stash_and_index() {
     })
     .unwrap();
     repo.perform(&Action::StashDrop {
+        drop_id: None,
         index: 0,
         id: stash.clone(),
     })
@@ -2559,7 +2679,12 @@ fn restore_keeps_stashes_created_outside_this_worktrees_log() {
             let earlier = repo.operation_log().unwrap()[0].id.clone();
             fx.git(&["stash", "push", "-m", "original"]);
             let original = repo.stashes().unwrap()[0].id.clone();
-            repo.perform(&Action::StashDrop { index: 0, id: original }).unwrap();
+            repo.perform(&Action::StashDrop {
+                drop_id: None,
+                index: 0,
+                id: original,
+            })
+            .unwrap();
             let action = Action::Restore {
                 id: if after {
                     earlier
@@ -2708,6 +2833,24 @@ fn checking_out_unicode_tags_keeps_their_names_in_the_log_and_can_be_undone() {
     }
 }
 
+fn assert_snapshot_preserves_index_and_config(repo: &Repo, fx: &Fixture) {
+    let state = || {
+        [
+            ".git/index",
+            ".git/config",
+            ".git/config.worktree",
+            ".git/info/sparse-checkout",
+        ]
+        .map(|path| {
+            let path = fx.path().join(path);
+            path.try_exists().unwrap().then(|| std::fs::read(path).unwrap())
+        })
+    };
+    let before = state();
+    repo.snapshot().unwrap();
+    assert_eq!(state(), before);
+}
+
 #[test]
 fn undo_keeps_edits_hidden_by_index_flags() {
     for flag in ["--assume-unchanged", "--skip-worktree"] {
@@ -2719,6 +2862,8 @@ fn undo_keeps_edits_hidden_by_index_flags() {
         fx.write("hidden.txt", "precious local edit\n");
         fx.write("visible.txt", "visible edit\n");
         let repo = Repo::open(fx.path()).unwrap();
+        assert_snapshot_preserves_index_and_config(&repo, &fx);
+        assert_eq!(read(&fx, "hidden.txt").unwrap(), "precious local edit\n");
         repo.perform(&Action::Stage {
             paths: vec!["visible.txt".into()],
         })
@@ -2734,35 +2879,54 @@ fn undo_keeps_edits_hidden_by_index_flags() {
             "precious local edit",
             "{flag}"
         );
+        fx.write("hidden.txt", "later edit\n");
         undo_last(&repo);
         assert_eq!(read(&fx, "hidden.txt").unwrap(), "precious local edit\n", "{flag}");
+        assert_eq!(fx.git(&["show", ":visible.txt"]), "old");
         assert_eq!(
             fx.git(&["ls-files", "-v", "hidden.txt"]),
             flags,
             "Undo changed the index flags"
         );
+        undo_last(&repo);
+        assert_eq!(read(&fx, "hidden.txt").unwrap(), "later edit\n", "{flag}");
+        assert_eq!(fx.git(&["show", ":visible.txt"]), "visible edit");
+        assert_eq!(fx.git(&["ls-files", "-v", "hidden.txt"]), flags);
     }
+}
+
+fn sparse_checkout_keep(fx: &mut Fixture, sparse_index: bool) {
+    if sparse_index {
+        fx.git(&["sparse-checkout", "init", "--cone", "--sparse-index"]);
+    } else {
+        fx.git(&["sparse-checkout", "init", "--cone"]);
+    }
+    fx.git(&["sparse-checkout", "set", "keep"]);
 }
 
 #[test]
 fn a_snapshot_keeps_absent_sparse_files_and_edits_outside_the_cone() {
-    for (sparse_index, outside) in [(false, true), (true, true), (true, false)] {
+    for (sparse_index, outside) in [(false, true), (false, false), (true, true), (true, false)] {
+        if sparse_index && !support::git_at_least(2, 32) {
+            continue;
+        }
         let mut fx = Fixture::new();
         fx.commit("keep/a.txt", "kept\n", "Base");
         fx.commit("omit/b.txt", "omitted\n", "Outside");
         fx.commit("omit/c.txt", "other omitted\n", "More");
-        if sparse_index {
-            fx.git(&["sparse-checkout", "init", "--cone", "--sparse-index"]);
-        } else {
-            fx.git(&["sparse-checkout", "init", "--cone"]);
-        }
-        fx.git(&["sparse-checkout", "set", "keep"]);
+        sparse_checkout_keep(&mut fx, sparse_index);
         assert!(!fx.path().join("omit/b.txt").exists());
         if outside {
             fx.write("omit/c.txt", "edited outside cone\n");
         }
         fx.write("keep/a.txt", "changed\n");
         let repo = Repo::open(fx.path()).unwrap();
+        assert_snapshot_preserves_index_and_config(&repo, &fx);
+        assert!(!fx.path().join("omit/b.txt").exists());
+        assert_eq!(
+            read(&fx, "omit/c.txt").as_deref(),
+            outside.then_some("edited outside cone\n")
+        );
         repo.perform(&Action::Stage {
             paths: vec!["keep/a.txt".into()],
         })
@@ -2781,19 +2945,22 @@ fn a_snapshot_keeps_absent_sparse_files_and_edits_outside_the_cone() {
             }
         );
         assert!(!fx.path().join("omit/b.txt").exists());
-        undo_last(&repo);
-        assert!(!fx.path().join("omit/b.txt").exists());
         if outside {
-            assert_eq!(read(&fx, "omit/c.txt").unwrap(), "edited outside cone\n");
-        } else {
-            assert!(!fx.path().join("omit/c.txt").exists());
+            fx.write("omit/c.txt", "later edit\n");
+        }
+        for (staged, edit) in [("kept", "edited outside cone\n"), ("changed", "later edit\n")] {
+            undo_last(&repo);
+            assert_eq!(fx.git(&["show", ":keep/a.txt"]), staged);
+            assert!(!fx.path().join("omit/b.txt").exists());
+            assert_eq!(fx.path().join("omit/c.txt").exists(), outside);
+            assert_eq!(read(&fx, "omit/c.txt").as_deref(), outside.then_some(edit));
         }
     }
 }
 
 #[test]
 fn reftable_undo_restores_the_branch_index_and_original_tag_object() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::files();
     let base = fx.commit("base", "a", "Base");
     let tip = fx.commit("local", "b", "Local");
     fx.git(&["branch", "other", &base]);
@@ -2833,4 +3000,64 @@ fn reftable_undo_restores_the_branch_index_and_original_tag_object() {
     assert_eq!(head.branch, None);
     assert_eq!(head.commit, Some(base));
     repo.snapshot().unwrap();
+}
+
+#[test]
+fn undo_never_follows_a_replacement_symbolic_branch_or_tag() {
+    for name in ["refs/heads/topic", "refs/tags/topic"] {
+        for late in [false, true] {
+            let mut fx = Fixture::new();
+            let old = fx.commit("a", "one", "First");
+            let tip = fx.commit("a", "two", "Second");
+            fx.git(&["update-ref", name, &old]);
+            let repo = Repo::open(fx.path()).unwrap();
+            let before = repo.snapshot().unwrap();
+            fx.git(&["update-ref", name, &tip]);
+            fx.git(&["branch", "also-changed"]);
+            let after = repo.snapshot().unwrap();
+            let entry = repo
+                .record(
+                    &Action::CreateBranch {
+                        name: "also-changed".into(),
+                        start: None,
+                        switch: false,
+                        publish: None,
+                        fetch: None,
+                        stash: false,
+                    },
+                    &before,
+                    &after,
+                    false,
+                )
+                .unwrap()
+                .unwrap();
+            let action = Action::Restore {
+                id: entry.id,
+                after: false,
+            };
+            repo.plan(&action).unwrap();
+            if !late {
+                fx.git(&["symbolic-ref", name, "refs/heads/main"]);
+                assert!(repo.plan(&action).is_err());
+            }
+            let result = repo.perform_with(
+                &action,
+                &mut |event| {
+                    if late
+                        && matches!(event,oxbow_core::ActionEvent::Command{display} if display.contains("update-ref"))
+                    {
+                        fx.git(&["symbolic-ref", name, "refs/heads/main"]);
+                    }
+                },
+                &Default::default(),
+            );
+            assert!(result.is_err());
+            assert_eq!(fx.git(&["symbolic-ref", name]), "refs/heads/main");
+            for branch in ["main", "also-changed", "HEAD"] {
+                assert_eq!(fx.git(&["rev-parse", branch]), tip);
+            }
+            assert_eq!(fx.git(&["show", ":a"]), "two");
+            assert_eq!(read(&fx, "a").unwrap(), "two");
+        }
+    }
 }

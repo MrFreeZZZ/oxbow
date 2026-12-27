@@ -119,10 +119,10 @@ impl Repo {
     /// the first commit.
     pub fn files(&self) -> Result<Vec<String>> {
         let repo = self.local();
-        let Ok(commit) = repo.head_commit() else {
+        let Some(tree) = self.head_tree(&repo)? else {
             return Ok(Vec::new());
         };
-        crate::browse::paths_of(&commit.tree().map_err(Error::git)?)
+        crate::browse::paths_of(&tree)
     }
 
     /// The commits that changed `path`, from `rev` (HEAD when missing) back, across renames;
@@ -288,11 +288,9 @@ impl Repo {
         if whitespace {
             flags.push("-w".to_owned());
         }
-        let mut shown = flags.clone();
         flags.push("--no-ignore-revs-file".to_owned());
         if let Some(file) = list {
             flags.extend(["--ignore-revs-file".to_owned(), file.to_owned()]);
-            shown.extend(["--ignore-revs-file".to_owned(), file.to_owned()]);
         }
         let args = |porcelain: bool, flags: &[String], rev: &str| {
             let mut args = vec!["blame".to_owned()];
@@ -308,7 +306,7 @@ impl Repo {
         if !out.success && !out.cut {
             return Err(command.failure(out.code, &out.stdout, &out.stderr));
         }
-        Ok((out, GitCommand::new(args(false, &shown, &rev[..7])).display()))
+        Ok((out, GitCommand::new(args(false, &flags, rev)).display()))
     }
 
     /// The commits that changed line `line` of `path`, as of `rev`, newest first (`git log -L`).
@@ -447,7 +445,7 @@ fn parse_porcelain(out: &str) -> (Vec<BlameCommit>, Vec<BlameLine>) {
             continue;
         }
         let (key, value) = line.split_once(' ').unwrap_or((line, ""));
-        if key.len() == 40 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if matches!(key.len(), 40 | 64) && key.bytes().all(|b| b.is_ascii_hexdigit()) {
             current = *index.entry(key.to_owned()).or_insert_with(|| {
                 commits.push(BlameCommit {
                     id: key.to_owned(),

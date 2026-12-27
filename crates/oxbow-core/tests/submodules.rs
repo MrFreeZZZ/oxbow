@@ -11,22 +11,18 @@ use support::Fixture;
 
 /// Let git clone from local paths, as `submodule update` refuses by default; the tests' clones
 /// are all on disk.
-fn allow_file_urls() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        // SAFETY: set once, before any test of this file runs git through `Repo`.
-        unsafe {
-            std::env::set_var("GIT_CONFIG_COUNT", "1");
-            std::env::set_var("GIT_CONFIG_KEY_0", "protocol.file.allow");
-            std::env::set_var("GIT_CONFIG_VALUE_0", "always");
-        }
-    });
+fn allow_file_urls() -> bool {
+    support::in_child(|cmd| {
+        let n = support::config_count();
+        cmd.env("GIT_CONFIG_COUNT", (n + 1).to_string())
+            .env(format!("GIT_CONFIG_KEY_{n}"), "protocol.file.allow")
+            .env(format!("GIT_CONFIG_VALUE_{n}"), "always");
+    })
 }
 
 /// A library with three commits, and an app that has it as the submodule `libs/lint` at the
 /// third. Returns both and the library's commits, oldest first.
 fn app_with_submodule() -> (Fixture, Fixture, Vec<String>) {
-    allow_file_urls();
     let mut lib = Fixture::new();
     let ids = vec![
         lib.commit("rules.txt", "one\n", "First rule"),
@@ -56,6 +52,9 @@ fn sub(fx: &mut Fixture, args: &[&str]) -> String {
 
 #[test]
 fn the_list_has_what_is_recorded_and_what_is_checked_out() {
+    if !allow_file_urls() {
+        return;
+    }
     let (fx, lib, ids) = app_with_submodule();
     let repo = Repo::open(fx.path()).unwrap();
     let list = repo.submodules();
@@ -87,6 +86,9 @@ fn the_list_has_what_is_recorded_and_what_is_checked_out() {
 
 #[test]
 fn a_folder_at_an_older_commit_is_out_of_sync() {
+    if !allow_file_urls() {
+        return;
+    }
     let (mut fx, _lib, ids) = app_with_submodule();
     sub(&mut fx, &["checkout", "-q", &ids[0]]);
     let repo = Repo::open(fx.path()).unwrap();
@@ -116,6 +118,9 @@ fn a_folder_at_an_older_commit_is_out_of_sync() {
 
 #[test]
 fn a_commit_that_moves_it_shows_the_commits_in_between() {
+    if !allow_file_urls() {
+        return;
+    }
     let (mut fx, mut lib, ids) = app_with_submodule();
     let fourth = lib.commit("rules.txt", "four\n", "Fourth rule");
     sub(&mut fx, &["-c", "protocol.file.allow=always", "pull", "-q"]);
@@ -153,6 +158,9 @@ fn a_commit_that_moves_it_shows_the_commits_in_between() {
 
 #[test]
 fn files_changed_inside_are_counted() {
+    if !allow_file_urls() {
+        return;
+    }
     let (fx, _lib, _ids) = app_with_submodule();
     fx.write("libs/lint/rules.txt", "edited\n");
     fx.write("libs/lint/new.txt", "new\n");
@@ -174,6 +182,9 @@ fn files_changed_inside_are_counted() {
 
 #[test]
 fn a_folder_git_cant_read_is_not_counted_as_clean() {
+    if !allow_file_urls() {
+        return;
+    }
     let (fx, _lib, _ids) = app_with_submodule();
     // The submodule's own index, damaged: its `git status` fails.
     std::fs::write(fx.path().join(".git/modules/libs/lint/index"), "not an index").unwrap();
@@ -186,6 +197,9 @@ fn a_folder_git_cant_read_is_not_counted_as_clean() {
 
 #[test]
 fn a_clone_without_submodules_has_them_not_cloned() {
+    if !allow_file_urls() {
+        return;
+    }
     let (mut fx, _lib, ids) = app_with_submodule();
     let mut copy = Fixture::new();
     let target = copy.path().parent().unwrap().join("copy");
@@ -201,6 +215,9 @@ fn a_clone_without_submodules_has_them_not_cloned() {
     assert!(!list[0].cloned && !list[0].out_of_sync());
     assert_eq!(list[0].current, None);
     assert_eq!(list[0].recorded.as_deref(), Some(ids[2].as_str()));
+
+    let reason = repo.unpushed_submodules().unwrap_err().to_string();
+    assert!(reason.contains("libs/lint"), "{reason}");
 
     // Without a clone its moves can't be read.
     let head = fx.git(&["rev-parse", "HEAD"]);
@@ -225,6 +242,9 @@ fn shown(repo: &Repo, action: &Action) -> Vec<String> {
 
 #[test]
 fn update_brings_the_folder_back_to_the_recorded_commit() {
+    if !allow_file_urls() {
+        return;
+    }
     let (mut fx, _lib, ids) = app_with_submodule();
     sub(&mut fx, &["checkout", "-q", &ids[0]]);
     let repo = Repo::open(fx.path()).unwrap();
@@ -246,6 +266,9 @@ fn update_brings_the_folder_back_to_the_recorded_commit() {
 
 #[test]
 fn update_clones_the_ones_that_are_not_cloned() {
+    if !allow_file_urls() {
+        return;
+    }
     let (fx, _lib, ids) = app_with_submodule();
     let mut copy = Fixture::new();
     let target = copy.path().parent().unwrap().join("copy");
@@ -268,6 +291,9 @@ fn update_clones_the_ones_that_are_not_cloned() {
 
 #[test]
 fn pull_latest_takes_the_newest_commit_of_its_branch() {
+    if !allow_file_urls() {
+        return;
+    }
     let (fx, mut lib, ids) = app_with_submodule();
     let fourth = lib.commit("rules.txt", "four\n", "Fourth rule");
     let repo = Repo::open(fx.path()).unwrap();
@@ -288,6 +314,9 @@ fn pull_latest_takes_the_newest_commit_of_its_branch() {
 
 #[test]
 fn a_submodule_is_added_and_removed() {
+    if !allow_file_urls() {
+        return;
+    }
     let (fx, _lib, _ids) = app_with_submodule();
     let mut other = Fixture::new();
     other.commit("README", "other\n", "Other");
@@ -328,6 +357,9 @@ fn a_submodule_is_added_and_removed() {
 
 #[test]
 fn a_submodule_whose_path_looks_like_a_pattern_is_the_only_one_touched() {
+    if !allow_file_urls() {
+        return;
+    }
     let (mut fx, lib, ids) = app_with_submodule();
     let url = lib.path().display().to_string();
     for path in ["libs/a[1]", "libs/a1"] {
@@ -371,7 +403,9 @@ fn a_submodule_whose_path_looks_like_a_pattern_is_the_only_one_touched() {
 
 #[test]
 fn a_commit_only_this_clone_has_is_found_before_push_and_pushed_first() {
-    allow_file_urls();
+    if !allow_file_urls() {
+        return;
+    }
     // The library on a bare server, so its clone can push to it.
     let mut lib = Fixture::new();
     lib.commit("rules.txt", "one\n", "First rule");
@@ -394,14 +428,14 @@ fn a_commit_only_this_clone_has_is_found_before_push_and_pushed_first() {
     app.git(&["push", "-q", "-u", "origin", "main"]);
 
     let repo = Repo::open(app.path()).unwrap();
-    assert!(repo.unpushed_submodules().is_empty());
+    assert!(repo.unpushed_submodules().unwrap().is_empty());
 
     // A new commit in the submodule, recorded here but not pushed there.
     app.write("libs/lint/rules.txt", "two\n");
     sub(&mut app, &["commit", "-q", "-am", "Second rule"]);
     let second = sub(&mut app, &["rev-parse", "HEAD"]);
     app.git(&["commit", "-q", "-am", "Update lint"]);
-    let unpushed = repo.unpushed_submodules();
+    let unpushed = repo.unpushed_submodules().unwrap();
     let head = app.git(&["rev-parse", "HEAD"]);
     let moved = repo
         .commit_diff(&head, Some("libs/lint"), DiffContext::Compact)
@@ -431,7 +465,7 @@ fn a_commit_only_this_clone_has_is_found_before_push_and_pushed_first() {
         ["git push --recurse-submodules=on-demand origin refs/heads/main:refs/heads/main"]
     );
     repo.perform(&push).unwrap();
-    assert!(repo.unpushed_submodules().is_empty());
+    assert!(repo.unpushed_submodules().unwrap().is_empty());
     let on_server = std::process::Command::new("git")
         .args(["--git-dir", &server.display().to_string(), "rev-parse", "main"])
         .output()
@@ -441,6 +475,9 @@ fn a_commit_only_this_clone_has_is_found_before_push_and_pushed_first() {
 
 #[test]
 fn pull_can_bring_the_submodules_along() {
+    if !allow_file_urls() {
+        return;
+    }
     let (fx, _lib, _ids) = app_with_submodule();
     let repo = Repo::open(fx.path()).unwrap();
     let pull = |submodules| Action::Pull {
@@ -458,7 +495,6 @@ fn pull_can_bring_the_submodules_along() {
 /// A server with the app before it had submodules, a clone of it, and a teammate's clone that
 /// adds `libs/lint` and pushes.
 fn first_submodule_on_the_server() -> (tempfile::TempDir, Fixture, Fixture, Fixture) {
-    allow_file_urls();
     let server = tempfile::tempdir().unwrap();
     let url = server.path().join("app.git");
     let url = url.to_str().unwrap().to_owned();
@@ -489,6 +525,9 @@ fn first_submodule_on_the_server() -> (tempfile::TempDir, Fixture, Fixture, Fixt
 
 #[test]
 fn pull_that_brings_the_first_submodule_clones_it() {
+    if !allow_file_urls() {
+        return;
+    }
     let pull = Action::Pull {
         remote: "origin".into(),
         branch: "main".into(),
@@ -519,6 +558,9 @@ fn pull_that_brings_the_first_submodule_clones_it() {
 
 #[test]
 fn removing_one_names_the_ignored_files_lost_with_its_folder() {
+    if !allow_file_urls() {
+        return;
+    }
     let (mut fx, _lib, _ids) = app_with_submodule();
     let exclude = sub(
         &mut fx,
@@ -582,6 +624,9 @@ fn clone_of(fx: &Fixture, name: &str) -> std::path::PathBuf {
 
 #[test]
 fn update_all_goes_one_at_a_time_and_says_how_each_ended() {
+    if !allow_file_urls() {
+        return;
+    }
     let (mut fx, _lib, ids) = app_with_submodule();
     let _icons = add_unfetchable(&mut fx, "libs/icons");
     let target = clone_of(&fx, "copy");
@@ -641,7 +686,9 @@ fn update_all_goes_one_at_a_time_and_says_how_each_ended() {
 
 #[test]
 fn a_nested_submodule_that_fails_is_named_by_its_whole_path() {
-    allow_file_urls();
+    if !allow_file_urls() {
+        return;
+    }
     let mut lint = Fixture::new();
     lint.commit("rules.txt", "one\n", "First rule");
     let _deep = add_unfetchable(&mut lint, "vendor/deep");
@@ -674,6 +721,9 @@ fn a_nested_submodule_that_fails_is_named_by_its_whole_path() {
 
 #[test]
 fn commits_made_on_no_branch_in_the_folder_are_counted() {
+    if !allow_file_urls() {
+        return;
+    }
     let (mut fx, _lib, ids) = app_with_submodule();
     sub(&mut fx, &["checkout", "-q", "--detach"]);
     fx.write("libs/lint/rules.txt", "four\n");
@@ -687,4 +737,109 @@ fn commits_made_on_no_branch_in_the_folder_are_counted() {
     // On a branch, the branch keeps it.
     sub(&mut fx, &["branch", "keep"]);
     assert_eq!(repo.submodules()[0].on_no_branch, 0);
+}
+
+#[test]
+fn mixed_storage_is_checked_even_if_history_has_no_submodules() {
+    if !support::git_at_least(2, 98) {
+        return;
+    }
+    if let Some(path) = std::env::var_os("OXBOW_MIXED_FIXTURE") {
+        let repo = Repo::open(std::path::Path::new(&path)).unwrap();
+        let push = Action::Push {
+            expected_head: None,
+            remote: "origin".into(),
+            branch: "main".into(),
+            upstream: "main".into(),
+            set_upstream: false,
+            force: false,
+            lease: None,
+            no_verify: false,
+            submodules: false,
+            merge_request: None,
+        };
+        let err = repo.unpushed_submodules().unwrap_err().to_string();
+        assert!(err.contains("libs/lint"), "{err}");
+        assert!(repo.plan(&push).is_err());
+        let mut ran = vec![];
+        assert!(
+            repo.perform_with(&push, &mut |event| ran.push(event), &Default::default())
+                .is_err()
+        );
+        assert!(ran.is_empty());
+        return;
+    }
+    let hash = std::env::var("GIT_DEFAULT_HASH").unwrap_or_else(|_| "sha1".into());
+    for (parent, child) in [("files", "reftable"), ("reftable", "files")] {
+        let mut app = Fixture::with_formats(&hash, parent);
+        let mut lib = Fixture::with_formats(&hash, child);
+        let first = lib.commit("lib", "first", "Library");
+        let remote = app.path().with_file_name("app.git");
+        app.git(&[
+            "init",
+            &format!("--object-format={hash}"),
+            "--bare",
+            remote.to_str().unwrap(),
+        ]);
+        app.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+        app.git(&[
+            "clone",
+            "-q",
+            &support::ref_flag(child),
+            lib.path().to_str().unwrap(),
+            "libs/lint",
+        ]);
+        app.write(
+            ".gitmodules",
+            &format!(
+                "[submodule \"lint\"]\n path = libs/lint\n url = {}\n",
+                lib.path().display()
+            ),
+        );
+        app.git(&["add", ".gitmodules", "libs/lint"]);
+        app.git(&["commit", "-qm", "Record library"]);
+        let repo = Repo::open(app.path()).unwrap();
+        assert!(repo.unpushed_submodules().unwrap().is_empty());
+        assert_eq!(sub(&mut app, &["rev-parse", "HEAD"]), first);
+        app.write("libs/lint/lib", "second");
+        sub(&mut app, &["commit", "-qam", "Local change"]);
+        let second = sub(&mut app, &["rev-parse", "HEAD"]);
+        app.git(&["add", "libs/lint"]);
+        let state = repo.reopen().unwrap().submodule_list().unwrap().remove(0);
+        assert_eq!(state.committed.as_ref(), Some(&first));
+        assert_eq!(state.recorded.as_ref(), Some(&second));
+        app.git(&["commit", "-qm", "Update library"]);
+        for key in ["GIT_REF_STORAGE_FORMAT", "GIT_REFERENCE_BACKEND"] {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "mixed_storage_is_checked_even_if_history_has_no_submodules",
+                    "--nocapture",
+                ])
+                .env("OXBOW_MIXED_FIXTURE", app.path())
+                .env(key, parent)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert!(app.git(&["ls-remote", "--heads", "origin"]).is_empty());
+            assert_eq!(sub(&mut app, &["rev-parse", "HEAD"]), second);
+            assert_eq!(lib.git(&["rev-parse", "HEAD"]), first);
+        }
+        let missing = repo.reopen().unwrap().unpushed_submodules().unwrap();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].commit, second);
+        sub(&mut app, &["push", "origin", "HEAD:refs/heads/new"]);
+        assert!(repo.reopen().unwrap().unpushed_submodules().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn replacement_cannot_hide_a_nested_gitlink_without_gitmodules() {
+    let mut fx = Fixture::new();
+    let first = fx.commit("a", "first", "Root");
+    fx.git(&["update-index", "--add", "--cacheinfo", "160000", &first, "nested/lib"]);
+    fx.git(&["commit", "-qm", "Record hidden gitlink"]);
+    fx.git(&["replace", "HEAD", &first]);
+    let repo = Repo::open(fx.path()).unwrap();
+    assert!(repo.unpushed_submodules().is_err());
 }

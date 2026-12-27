@@ -16,6 +16,29 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn new() -> Self {
+        Self::init(&[])
+    }
+
+    /// Fixed legacy OIDs used only in the precomputed SHA-1 ambiguity cases.
+    pub fn legacy_ids() -> Self {
+        Self::init(&["--object-format=sha1"])
+    }
+
+    pub fn files() -> Self {
+        if git_at_least(2, 45) {
+            Self::init(&[&ref_flag("files")])
+        } else {
+            Self::new()
+        }
+    }
+
+    pub fn with_formats(hash: &str, refs: &str) -> Self {
+        let mut fx = Self::init(&[&format!("--object-format={hash}"), &ref_flag(refs)]);
+        fx.check_formats(hash, refs);
+        fx
+    }
+
+    fn init(extra: &[&str]) -> Self {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("repo");
         std::fs::create_dir(&path).unwrap();
@@ -24,7 +47,15 @@ impl Fixture {
             path,
             clock: 0,
         };
-        fixture.git(&["init", "-q", "-b", "main"]);
+        check_config(fixture.path());
+        let mut args = vec!["init", "-q", "-b", "main"];
+        args.extend_from_slice(extra);
+        fixture.git(&args);
+        if extra.is_empty() {
+            let before = fixture.clock;
+            fixture.check_defaults();
+            fixture.clock = before;
+        }
         // Commits made through `Repo` use the repository's own identity, like a configured machine.
         fixture.git(&["config", "user.name", "Alexander"]);
         fixture.git(&["config", "user.email", "alexander@example.com"]);
@@ -35,6 +66,10 @@ impl Fixture {
     pub fn git(&mut self, args: &[&str]) -> String {
         self.clock += 60;
         let date = format!("{} +0000", 1_700_000_000 + self.clock);
+        self.git_at(args, &date)
+    }
+
+    pub fn git_at(&self, args: &[&str], date: &str) -> String {
         let output = Command::new("git")
             .args(args)
             .current_dir(&self.path)
@@ -42,8 +77,8 @@ impl Fixture {
             .env("GIT_AUTHOR_EMAIL", "alexander@example.com")
             .env("GIT_COMMITTER_NAME", "Alexander")
             .env("GIT_COMMITTER_EMAIL", "alexander@example.com")
-            .env("GIT_AUTHOR_DATE", &date)
-            .env("GIT_COMMITTER_DATE", &date)
+            .env("GIT_AUTHOR_DATE", date)
+            .env("GIT_COMMITTER_DATE", date)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .output()
@@ -72,15 +107,48 @@ impl Fixture {
         self.git(&["rev-parse", "HEAD"])
     }
 
-    /// Older Git versions cannot migrate repositories with reflogs.
-    pub fn migrate_to_reftable(&self) -> bool {
-        Command::new("git")
-            .current_dir(self.path())
-            .args(["refs", "migrate", "--ref-format=reftable"])
-            .output()
-            .unwrap()
-            .status
-            .success()
+    pub fn check_defaults(&mut self) {
+        if let Ok(hash) = std::env::var("GIT_DEFAULT_HASH") {
+            assert_eq!(self.git(&["rev-parse", "--show-object-format"]), hash);
+        }
+        if let Ok(refs) = std::env::var("GIT_DEFAULT_REF_STORAGE_FORMAT") {
+            assert_eq!(self.ref_format(), refs);
+        }
+    }
+
+    fn ref_format(&mut self) -> String {
+        let flag = "--show-ref-storage-format";
+        let result = self.git(&["rev-parse", flag]);
+        if result == flag {
+            self.git(&["rev-parse", "--show-ref-format"])
+        } else {
+            result
+        }
+    }
+
+    pub fn check_formats(&mut self, hash: &str, refs: &str) {
+        assert_eq!(self.git(&["rev-parse", "--show-object-format"]), hash);
+        assert_eq!(self.ref_format(), refs);
+        let storage = self.git(&["rev-parse", "--show-object-storage-format"]);
+        if storage == "--show-object-storage-format" {
+            assert!(!git_at_least(2, 98));
+        } else {
+            assert_eq!(storage, "files");
+        }
+        let objects = self.git(&["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
+        let common = self.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+        assert_eq!(Path::new(&objects), Path::new(&common).join("objects"));
+    }
+
+    pub fn migrate_to_reftable(&mut self) -> bool {
+        if !git_at_least(2, 49) {
+            eprintln!("Skipping migration with reflogs on Git before 2.49");
+            return false;
+        }
+        assert_eq!(self.ref_format(), "files");
+        self.git(&["refs", "migrate", &ref_flag("reftable")]);
+        assert_eq!(self.ref_format(), "reftable");
+        true
     }
 
     pub fn path(&self) -> &Path {
@@ -149,4 +217,87 @@ pub fn stand_in(routes: Vec<(&'static str, &'static str)>) -> (String, Seen) {
         }
     });
     (address, seen)
+}
+
+pub fn git_at_least(major: u32, minor: u32) -> bool {
+    static VERSION: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+    *VERSION.get_or_init(|| {
+        let out = Command::new("git").arg("version").output().unwrap();
+        assert!(out.status.success());
+        let version = String::from_utf8(out.stdout).unwrap();
+        let mut parts = version.strip_prefix("git version ").unwrap().split('.');
+        (
+            parts.next().unwrap().parse().unwrap(),
+            parts.next().unwrap().parse().unwrap(),
+        )
+    }) >= (major, minor)
+}
+
+pub fn ref_flag(format: &str) -> String {
+    if git_at_least(2, 98) {
+        format!("--ref-storage-format={format}")
+    } else {
+        format!("--ref-format={format}")
+    }
+}
+
+pub fn config_count() -> usize {
+    std::env::var("GIT_CONFIG_COUNT").map_or(0, |v| v.parse().unwrap())
+}
+
+pub fn check_config(dir: &Path) {
+    for n in 0..config_count() {
+        let key = std::env::var(format!("GIT_CONFIG_KEY_{n}")).unwrap();
+        if !matches!(
+            key.to_ascii_lowercase().as_str(),
+            "init.defaultbranch" | "safe.barerepository" | "protocol.file.allow"
+        ) {
+            continue;
+        }
+        let value = std::env::var(format!("GIT_CONFIG_VALUE_{n}")).unwrap();
+        verify_setting(&mut Command::new("git"), dir, &key, &value).unwrap();
+    }
+}
+
+/// Run just this test with process-local settings inherited by Git and its helpers.
+pub fn in_child(configure: impl FnOnce(&mut Command)) -> bool {
+    let thread = std::thread::current();
+    let name = thread.name().unwrap();
+    const CHILD: &str = "OXBOW_FIXTURE_TEST";
+    if std::env::var(CHILD).as_deref() == Ok(name) {
+        return true;
+    }
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", name, "--nocapture"]).env(CHILD, name);
+    configure(&mut cmd);
+    let output = cmd.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
+pub fn verify_setting(cmd: &mut Command, dir: &Path, key: &str, value: &str) -> Result<(), String> {
+    let out = cmd.current_dir(dir).args(["config", "--get", key]).output().unwrap();
+    if out.status.success() && String::from_utf8_lossy(&out.stdout).trim_end() == value {
+        Ok(())
+    } else {
+        Err(format!("missing or overridden {key}"))
+    }
+}
+
+/// The reftable batch includes HEAD, operation refs and stash presence.
+pub fn quiet_reads(fx: &Fixture, reads: &[String]) {
+    if fx.path().join(".git/reftable").is_dir() {
+        let expected = [
+            "git for-each-ref --include-root-refs '--format=%(refname)%00%(objectname)%00%(symref)'",
+            "git --no-replace-objects cat-file '--batch-check=%(objectname)'",
+        ];
+        assert_eq!(reads, expected);
+    } else {
+        assert!(reads.is_empty(), "{reads:?}");
+    }
 }

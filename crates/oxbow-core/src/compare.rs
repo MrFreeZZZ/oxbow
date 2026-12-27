@@ -71,6 +71,8 @@ pub struct CompareFile {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Comparison {
+    /// Set for Operation Log → Commit when there is no first parent.
+    pub root_commit: bool,
     pub base_id: String,
     pub target_id: String,
     /// Where the two split; none for unrelated histories.
@@ -187,7 +189,8 @@ impl Repo {
                 let crate::Source::Blob { id } = source else {
                     return false;
                 };
-                gix::ObjectId::from_hex(id.as_bytes()).is_ok_and(|oid| snapshot.contains(oid))
+                gix::ObjectId::from_hex(id.as_bytes())
+                    .is_ok_and(|oid| oid.kind() == self.object_hash() && snapshot.contains(oid))
             })
         });
         stores
@@ -302,6 +305,7 @@ impl Repo {
         let target = if is_commit_hex(target) { &target_id } else { target };
         let command = GitCommand::new(["diff".to_owned(), format!("{base}{dots}{target}")]).display();
         Ok(Comparison {
+            root_commit: false,
             base_id,
             target_id,
             merge_base,
@@ -364,6 +368,7 @@ impl Repo {
             })
             .collect();
         Ok(Comparison {
+            root_commit: false,
             base_id: commit_id.clone(),
             target_id: now,
             merge_base: None,

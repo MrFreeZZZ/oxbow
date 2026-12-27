@@ -60,14 +60,12 @@ impl Repo {
                 crate::patches::mail_id(&std::fs::read(state.join(format!("{n:04}"))).ok()?)
             })
             .and_then(|rev| self.commit_id(&rev).ok());
+        let revert = self.operation_ref("REVERT_HEAD")?;
+        let picked = self.operation_ref("CHERRY_PICK_HEAD")?.is_some() || self.operation_ref("REBASE_HEAD")?.is_some();
         let base = incoming.as_deref().and_then(|rev| {
-            if dir.join("REVERT_HEAD").exists() {
-                self.commit_id("REVERT_HEAD").ok()
-            } else if ["CHERRY_PICK_HEAD", "REBASE_HEAD", "rebase-apply/applying"]
-                .iter()
-                .any(|name| dir.join(name).exists())
-                || self.pending_apply().is_some()
-            {
+            if revert.is_some() {
+                revert
+            } else if picked || dir.join("rebase-apply/applying").exists() || self.pending_apply().is_some() {
                 self.commit_id(&format!("{rev}^")).ok()
             } else {
                 let out = self

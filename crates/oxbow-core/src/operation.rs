@@ -390,10 +390,21 @@ impl Repo {
 
     /// The merge, rebase, cherry-pick or revert in progress, if any.
     pub fn operation(&self) -> Result<Option<Operation>> {
-        self.operation_with(&self.head()?, None)
+        self.operation_with(&self.head()?, None, None)
     }
 
-    pub(crate) fn operation_with(&self, head: &HeadInfo, refs: Option<&[RefInfo]>) -> Result<Option<Operation>> {
+    pub(crate) fn operation_with(
+        &self,
+        head: &HeadInfo,
+        refs: Option<&[RefInfo]>,
+        roots: Option<&crate::repo::Roots>,
+    ) -> Result<Option<Operation>> {
+        let sequencer = || -> Result<Option<(String, bool)>> {
+            if let Some(id) = self.snapshot_operation_ref(roots, "CHERRY_PICK_HEAD")? {
+                return Ok(Some((id, true)));
+            }
+            Ok(self.snapshot_operation_ref(roots, "REVERT_HEAD")?.map(|id| (id, false)))
+        };
         let dir = self.git_dir();
         let read = |name: &str| {
             std::fs::read_to_string(dir.join(name))
@@ -478,7 +489,12 @@ impl Repo {
             let step = current
                 .and_then(|n| n.parse().ok())
                 .zip(total.and_then(|n| n.parse().ok()));
-            let commit = read("REBASE_HEAD")
+            // The rebase directory already proves a rebase is in progress.
+            // A damaged optional label must not hide it. Continue validates every ID.
+            let commit = self
+                .snapshot_operation_ref(roots, "REBASE_HEAD")
+                .ok()
+                .flatten()
                 .or_else(|| file("stopped-sha"))
                 .and_then(|sha| brief(&sha));
             Operation {
@@ -518,8 +534,7 @@ impl Repo {
                 yours: ConflictSide::Ours,
                 message: read("MERGE_MSG").map(|m| strip_comments(&m)),
             }
-        } else if let Some(sha) = read("CHERRY_PICK_HEAD").or_else(|| read("REVERT_HEAD")) {
-            let picking = exists("CHERRY_PICK_HEAD");
+        } else if let Some((sha, picking)) = sequencer()? {
             Operation {
                 squash_source: None,
                 kind: if picking {
@@ -943,11 +958,12 @@ impl Repo {
                 .and_then(|text| text.lines().next().map(|l| l.trim().to_owned()))
                 .filter(|l| !l.is_empty())
         };
-        read("REBASE_HEAD")
+        self.operation_ref("REBASE_HEAD")
+            .ok()?
             .or_else(|| read("MERGE_HEAD"))
-            .or_else(|| read("CHERRY_PICK_HEAD"))
+            .or_else(|| self.operation_ref("CHERRY_PICK_HEAD").ok()?)
             // A revert brings in the commit's parent, with the commit itself as the base.
-            .or_else(|| read("REVERT_HEAD").map(|sha| format!("{sha}^")))
+            .or_else(|| self.operation_ref("REVERT_HEAD").ok()?.map(|sha| format!("{sha}^")))
             // Legacy squashes passed the short name to Git, which could select a tag.
             .or_else(|| {
                 let text = std::fs::read_to_string(dir.join("SQUASH_MSG")).ok()?;
@@ -1207,7 +1223,7 @@ impl Repo {
         let label = lines.next()?.to_owned();
         // A one-line note from an older version only recorded the branch's name.
         let revision = lines.next();
-        if revision.is_some_and(|id| !crate::cli::is_oid(id)) {
+        if revision.is_some_and(|id| !self.is_full_oid(id)) {
             return None;
         }
         Some(SquashSource {
@@ -1289,7 +1305,7 @@ impl Repo {
             }
             _ => return Err(incomplete()),
         };
-        if reference.is_empty() || !crate::cli::is_oid(revision) {
+        if reference.is_empty() || !self.is_full_oid(revision) {
             return Err(incomplete());
         }
         if message.is_none_or(|m| m.trim().is_empty()) {

@@ -1722,7 +1722,7 @@ fn is_dry(id: &str, range: &Range) -> bool {
 }
 
 fn short(id: &str) -> String {
-    let full = id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    let full = matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
     if full { id[..7].to_owned() } else { id.to_owned() }
 }
 

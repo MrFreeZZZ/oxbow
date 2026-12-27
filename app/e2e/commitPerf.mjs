@@ -24,8 +24,9 @@ export const paired = replay.filter(s => ['small', 'large', 'busy', 'busy-new', 
 
 export const pauses = { open: 180, summary: 350, normal: 450, commit: 600, bulk: 1200, heavy: 1550 };
 
-export function verifyCommit({ previous, tree, subject }, actual) {
-  if (!/^[a-f0-9]{40}$/.test(actual.sha) || actual.sha === previous || actual.parent !== previous ||
+export function verifyCommit({ previous, tree, subject, hash }, actual) {
+  const width = hash === 'sha1' ? 40 : hash === 'sha256' ? 64 : 0;
+  if (!width || typeof actual.sha !== 'string' || actual.sha.length !== width || !/^[a-f0-9]+$/.test(actual.sha) || actual.sha === previous || actual.parent !== previous ||
       actual.subject !== subject || actual.tree !== tree) throw Error('Unexpected commit SHA, parent, subject or tree');
 }
 

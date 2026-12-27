@@ -153,7 +153,11 @@ test("removing all tracked and untracked files requires an explicit Drop confirm
   item(card, "Remove 2 Selected Files from Stash…").run();
   assert.equal(requests[0].always, true);
   assert.equal(requests[0].button, "Drop");
-  assert.deepEqual(requests[0].action, { kind: "stashDrop", index: 1, id: "saved" });
+  const action = requests[0].action;
+  assert.ok(action?.kind === "stashDrop" && action.dropId);
+  assert.deepEqual(action, { kind: "stashDrop", dropId: action.dropId, index: 1, id: "saved" });
+  const put = requests[0].undo?.().action;
+  assert.ok(put?.kind === "stashStore" && put.dropId === action.dropId);
   assert.deepEqual(requests[0].list?.map(row => row.name), ["a.txt", "new.txt"]);
   item(file, "Remove from Stash…").run();
   assert.deepEqual(requests[1].action, { kind: "stashRemoveFiles", index: 1, id: "saved", paths: ["a.txt"] });

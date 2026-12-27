@@ -153,25 +153,46 @@ impl Repo {
     }
 
     /// The repository's submodules as `.gitmodules` and the index have them, without looking
-    /// into their folders: each cloned one is [`Submodule::pending`]. Takes no git process.
+    /// into their folders: each cloned one is [`Submodule::pending`].
     pub fn submodule_list(&self) -> crate::error::Result<Vec<Submodule>> {
+        self.submodule_list_at(None)
+    }
+
+    pub(crate) fn submodule_list_at(&self, head: Option<&crate::HeadInfo>) -> Result<Vec<Submodule>> {
         let repo = self.local();
+        let tree = || match head {
+            Some(info) => self.tree_at_head(&repo, info),
+            None => self.head_tree(&repo),
+        };
         let list = match repo.submodules() {
             Ok(list) => list,
             // Without .gitmodules in the folder, gix looks for one in the index: a damaged index
             // must not make a repository with no submodules at all look like one whose list failed.
-            Err(_) if !self.workdir().join(".gitmodules").exists() && !head_has_modules(&repo) => return Ok(Vec::new()),
+            Err(_)
+                if !self.workdir().join(".gitmodules").try_exists().map_err(Error::git)?
+                    && !tree()?.is_some_and(|tree| tree.find_entry(".gitmodules").is_some()) =>
+            {
+                return Ok(Vec::new());
+            }
             Err(err) => return Err(crate::error::Error::git(err)),
         };
         let Some(list) = list else {
             return Ok(Vec::new());
         };
         let mut out = Vec::new();
+        let head = tree()?;
         for module in list {
-            let Ok(path) = module.path() else { continue };
+            let path = module.path().map_err(Error::git)?;
             let path = path.to_str_lossy().into_owned();
-            let recorded = module.index_id().ok().flatten().map(|id| id.to_string());
-            let committed = module.head_id().ok().flatten().map(|id| id.to_string());
+            let recorded = module.index_id().map_err(Error::git)?.map(|id| id.to_string());
+            let committed = head
+                .as_ref()
+                .map(|tree| tree.lookup_entry_by_path(&path))
+                .transpose()
+                .map_err(Error::git)?
+                .flatten()
+                .filter(|entry| entry.mode().is_commit())
+                .map(|entry| entry.id().to_string());
             if recorded.is_none() && committed.is_none() {
                 // In .gitmodules only, without a commit recorded: not a submodule git would use.
                 continue;
@@ -239,7 +260,9 @@ impl Repo {
             .submodule_list()
             .ok()
             .and_then(|list| list.into_iter().find(|s| s.path == path));
-        let dir = self.submodule_dir(path);
+        let dir = self
+            .submodule_dir(path)
+            .filter(|dir| crate::storage::Storage::read(dir).is_ok());
         let mut out = SubmoduleMove {
             path: path.to_owned(),
             title: title(path),
@@ -343,9 +366,9 @@ fn git<const N: usize>(dir: &Path, args: [&str; N]) -> Option<String> {
         .map(|out| out.stdout)
 }
 
-/// Some remote branch of the clone in `dir` has commit `id`; also when that can't be told.
+/// The diff warns conservatively if publication cannot be confirmed.
 fn on_remote(dir: &Path, id: &str) -> bool {
-    git(dir, ["branch", "-r", "--contains", id]).is_none_or(|out| !out.trim().is_empty())
+    git(dir, ["branch", "-r", "--contains", id]).is_some_and(|out| !out.trim().is_empty())
 }
 
 fn has_commit(dir: &Path, id: &str) -> bool {
@@ -394,29 +417,94 @@ pub struct UnpushedSubmodule {
 }
 
 impl Repo {
-    /// Submodules whose commit `HEAD` records is in their clone but on none of its remote
-    /// branches: pushing this repository would record a commit nobody else can fetch. One that
-    /// isn't cloned, or lacks the commit, is left out: it came from elsewhere.
-    pub fn unpushed_submodules(&self) -> Vec<UnpushedSubmodule> {
-        self.submodule_list()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|s| s.cloned)
-            .filter_map(|s| {
-                let commit = s.committed.clone()?;
-                let dir = self.workdir().join(&s.path);
-                if !has_commit(&dir, &commit) {
-                    return None;
+    /// Query the gitlinks in the version being sent, independently of History,
+    /// the worktree .gitmodules file and any staged changes.
+    pub fn unpushed_submodules(&self) -> Result<Vec<UnpushedSubmodule>> {
+        self.check_push_submodules("HEAD")
+    }
+
+    pub(crate) fn check_push_submodules(&self, branch: &str) -> Result<Vec<UnpushedSubmodule>> {
+        let source = if branch == "HEAD" {
+            self.head()?.commit
+        } else {
+            self.direct_ref(&format!("refs/heads/{branch}"))?
+        };
+        let Some(source) = source else { return Ok(Vec::new()) };
+        let mut links = Vec::new();
+        let mut local = self.local();
+        // Push sends the real objects even if local replacement refs hide a gitlink.
+        local.objects.ignore_replacements = true;
+        let oid = gix::ObjectId::from_hex(source.as_bytes()).map_err(Error::git)?;
+        let tree = local
+            .find_commit(oid)
+            .map_err(Error::git)?
+            .tree_id()
+            .map_err(Error::git)?
+            .detach();
+        crate::repo::visit_tree(&local, tree, |prefix, entry| {
+            if entry.mode().is_commit() {
+                let mut path = prefix.to_vec();
+                path.extend_from_slice(entry.filename());
+                links.push((
+                    entry.object_id().to_string(),
+                    String::from_utf8(path).map_err(Error::git)?,
+                ));
+            }
+            Ok(false)
+        })?;
+        let mut missing = Vec::new();
+        if links.is_empty() {
+            return Ok(missing);
+        }
+        let root = self.workdir().canonicalize().map_err(Error::git)?;
+        let mut modules = None;
+        links.sort_by(|a, b| a.1.cmp(&b.1));
+        for (commit, path) in &links {
+            if !self.is_full_oid(commit)
+                || !Path::new(path)
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+            {
+                return Err(Error::Git("Invalid submodule path or commit".into()));
+            }
+            let dir = self.workdir().join(path);
+            let verify = || -> Result<bool> {
+                if !dir.join(".git").try_exists().map_err(Error::git)? {
+                    return Err(Error::Git("Check out the submodule before pushing.".into()));
                 }
-                let on_remote =
-                    git(&dir, ["branch", "-r", "--contains", &commit]).is_none_or(|out| !out.trim().is_empty());
-                (!on_remote).then_some(UnpushedSubmodule {
-                    path: s.path,
-                    title: s.title,
-                    commit,
-                })
-            })
-            .collect()
+                let checkout = dir.canonicalize().map_err(Error::git)?;
+                if !checkout.starts_with(&root) || checkout == root {
+                    return Err(Error::Git("The checkout is outside the repository.".into()));
+                }
+                let sub = Repo::open(&dir)?;
+                if !sub.is_full_oid(commit) || sub.workdir().canonicalize().map_err(Error::git)? != checkout {
+                    return Err(Error::Git("The checkout does not match the recorded submodule.".into()));
+                }
+                let result = sub.run(&GitCommand::new(["branch", "-r", "--contains", commit]))?;
+                Ok(!result.stdout.trim().is_empty())
+            };
+            match verify() {
+                Ok(true) => {}
+                Ok(false) => {
+                    let modules = match &modules {
+                        Some(list) => list,
+                        None => modules.insert(self.submodule_list()?),
+                    };
+                    missing.push(UnpushedSubmodule {
+                        path: path.into(),
+                        commit: commit.into(),
+                        title: modules
+                            .iter()
+                            .find(|module| module.path == path.as_str())
+                            .map(|s| s.title.clone())
+                            .unwrap_or_else(|| title(path)),
+                    });
+                }
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                Err(err) => return Err(Error::Git(format!("Couldn’t check submodule {path}. {err}"))),
+            }
+        }
+        Ok(missing)
     }
 
     /// `git submodule update` for `paths` (all when empty): the folders get the commits this
@@ -608,12 +696,4 @@ pub(crate) fn submodule_update() -> GitCommand {
     GitCommand::new(["submodule", "update", "--init", "--recursive"])
         .comment("the submodules follow: check out the commits the pulled commits record")
         .with_progress()
-}
-
-/// Whether the last commit has a .gitmodules.
-fn head_has_modules(repo: &gix::Repository) -> bool {
-    repo.head_commit()
-        .ok()
-        .and_then(|commit| commit.tree().ok())
-        .is_some_and(|tree| tree.find_entry(".gitmodules").is_some())
 }

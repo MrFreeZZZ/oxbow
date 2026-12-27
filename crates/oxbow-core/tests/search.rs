@@ -105,7 +105,7 @@ fn a_sha_prefix_resolves_anywhere_in_the_repository() {
 
 #[test]
 fn a_sha_prefix_shared_by_two_commits_is_ambiguous() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::legacy_ids();
     let tree = fx.git(&["write-tree"]);
     // These messages produce distinct commits with the same prefix on the fixture clock.
     let first = fx.git(&["commit-tree", &tree, "-m", "Collision 140"]);
@@ -237,9 +237,12 @@ fn comparison_keeps_direct_sha_lookup_outside_branch_history_and_prioritizes_it_
 }
 
 fn import_candidates(count: usize) -> Fixture {
+    import_into(Fixture::new(), count)
+}
+
+fn import_into(fx: Fixture, count: usize) -> Fixture {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    let fx = Fixture::new();
     let mut child = Command::new("git")
         .current_dir(fx.path())
         .args(["fast-import", "--quiet"])
@@ -286,7 +289,7 @@ fn candidate_ids(repo: &Repo, query: &str) -> Vec<String> {
 
 #[test]
 fn candidate_pages_cover_every_tip_once() {
-    let mut fx = import_candidates(552);
+    let mut fx = import_into(Fixture::files(), 552);
     let repo = Repo::open(fx.path()).unwrap();
     let all = fx.git(&["rev-list", "main"]);
     let ids: Vec<_> = all.lines().collect();
@@ -334,7 +337,7 @@ fn candidate_search_ignores_graph_filters() {
 
 #[test]
 fn candidate_prefix_checks_the_object_database() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::legacy_ids();
     let tree = fx.git(&["write-tree"]);
     let one = fx.git(&["commit-tree", &tree, "-m", "Collision 140"]);
     let two = fx.git(&["commit-tree", &tree, "-m", "Collision 20"]);

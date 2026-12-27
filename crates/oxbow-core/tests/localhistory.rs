@@ -413,7 +413,7 @@ fn a_version_no_longer_kept_cant_be_restored() {
     let repo = Repo::open(fx.path()).unwrap();
     let action = Action::RestoreLocalVersion {
         path: "a.txt".into(),
-        id: "0123456789abcdef0123456789abcdef01234567".into(),
+        id: "a".repeat(repo.head().unwrap().commit.unwrap().len()),
     };
     let err = repo.plan(&action).unwrap_err().to_string();
     assert!(err.contains("no longer has this version"), "{err}");

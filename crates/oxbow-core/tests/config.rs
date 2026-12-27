@@ -20,6 +20,74 @@ fn forge_discovery_reads_current_addresses_without_git() {
 }
 
 #[test]
+fn forge_gitdir_reads_included_fetch_and_push_urls_without_reopen_or_git() {
+    let dir = tempfile::tempdir().unwrap();
+    if !support::in_child(|child| {
+        child.env("GIT_TRACE2_EVENT", dir.path().join("events"));
+    }) {
+        return;
+    }
+    let trace = std::env::var_os("GIT_TRACE2_EVENT").unwrap();
+    let mut fx = Fixture::new();
+    let repo = Repo::open(fx.path()).unwrap();
+    fx.git(&["config", "includeIf.gitdir:**/repo/.git.path", "included"]);
+    for project in ["first", "second"] {
+        fx.write(".git/included", &format!(
+            "[remote \"origin\"]\n url = https://gitlab.com/team/{project}.git\n pushurl = https://github.com/team/{project}-push.git\n"
+        ));
+        let before = std::fs::metadata(&trace).unwrap().len();
+        assert_eq!(repo.github_repo().unwrap().name, format!("{project}-push"));
+        assert_eq!(repo.gitlab_projects(&[])[0].path, format!("team/{project}"));
+        assert_eq!(std::fs::metadata(&trace).unwrap().len(), before);
+    }
+}
+
+#[test]
+fn forge_branch_conditions_follow_switches_and_worktree_overrides() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "initial", "Root");
+    let repo = Repo::open(fx.path()).unwrap();
+    fx.git(&["config", "includeIf.onbranch:main.path", "on-main"]);
+    fx.write(
+        ".git/on-main",
+        "[remote \"origin\"]\n url = https://github.com/team/main.git\n",
+    );
+    assert_eq!(repo.github_repo().unwrap().name, "main");
+    fx.git(&["switch", "-qc", "other"]);
+    assert!(repo.github_repo().is_none());
+    fx.git(&["switch", "-q", "main"]);
+    assert_eq!(repo.github_repo().unwrap().name, "main");
+    fx.git(&["config", "extensions.worktreeConfig", "true"]);
+    fx.git(&[
+        "config",
+        "--worktree",
+        "remote.origin.pushurl",
+        "https://github.com/team/override.git",
+    ]);
+    assert_eq!(repo.github_repo().unwrap().name, "override");
+}
+
+#[test]
+fn forge_uses_git_for_hasconfig() {
+    if !support::git_at_least(2, 36) {
+        return;
+    }
+    let mut fx = Fixture::new();
+    fx.git(&["config", "remote.origin.url", "https://github.com/team/first.git"]);
+    fx.git(&[
+        "config",
+        "includeIf.hasconfig:remote.*.url:https://github.com/**.path",
+        "matched",
+    ]);
+    fx.write(
+        ".git/matched",
+        "[remote \"origin\"]\n pushurl = https://github.com/team/matched.git\n",
+    );
+    let repo = Repo::open(fx.path()).unwrap();
+    assert_eq!(repo.github_repo().unwrap().name, "matched");
+}
+
+#[test]
 fn clone_match_uses_the_first_address_after_a_worktree_url_reset() {
     let mut fx = Fixture::new();
     fx.commit("file", "one\n", "First commit");

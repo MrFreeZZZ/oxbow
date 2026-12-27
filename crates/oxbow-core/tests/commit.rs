@@ -145,7 +145,7 @@ fn unusual_changes_are_described() {
         panic!("no new side")
     };
     assert_eq!(repo.read_source(&diffs[0].new.clone().unwrap()).unwrap(), b"\0newer");
-    assert_eq!(blob.len(), 40);
+    assert_eq!(blob.len(), id.len());
 
     let mut limited = repo.clone();
     limited.set_diff_options(oxbow_core::DiffOptions {
@@ -630,4 +630,22 @@ fn embedded_json_and_build_filter_preserve_real_log_changes() {
     assert_eq!(lines[1].text, r#"INFO payload={"a":2,"z":1} […] status=paid"#);
     assert_eq!(repo.read_source(&sources[0]).unwrap(), before.as_bytes());
     assert_eq!(repo.read_source(&sources[1]).unwrap(), after.as_bytes());
+}
+
+#[test]
+fn missing_index_uses_head_with_or_without_nested_attributes() {
+    for attrs in [false, true] {
+        let mut fx = Fixture::new();
+        if attrs {
+            fx.commit("src/.gitattributes", "*.txt -diff\n", "Attributes");
+        }
+        let id = fx.commit("src/a.txt", "test\n", "Content");
+        let index = fx.path().join(".git/index");
+        std::fs::rename(&index, fx.path().join(".git/previous")).unwrap();
+        let repo = Repo::open(fx.path()).unwrap();
+        let detail = repo.commit_detail(&id).unwrap();
+        assert_eq!(detail.files.len(), 1);
+        assert_eq!(detail.files[0].path, "src/a.txt");
+        assert!(!index.exists());
+    }
 }

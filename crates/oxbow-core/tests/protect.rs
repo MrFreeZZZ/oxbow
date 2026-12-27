@@ -33,7 +33,7 @@ fn pushed_main() -> (Fixture, Remote, [String; 3]) {
     (fx, remote, [root, pushed, local])
 }
 
-fn force_push(branch: &str) -> Action {
+fn force_push(repo: &Repo, branch: &str) -> Action {
     Action::Push {
         expected_head: None,
         remote: "origin".into(),
@@ -41,7 +41,7 @@ fn force_push(branch: &str) -> Action {
         upstream: branch.into(),
         set_upstream: false,
         force: true,
-        lease: Some("a".repeat(40)),
+        lease: repo.head().unwrap().commit,
         no_verify: false,
         submodules: false,
         merge_request: None,
@@ -108,14 +108,14 @@ fn a_protected_branch_is_never_force_pushed() {
     let (mut fx, _remote, _) = pushed_main();
     fx.git(&["branch", "feature"]);
     let repo = Repo::open(fx.path()).unwrap();
-    let err = refused(&repo, &force_push("main"));
+    let err = refused(&repo, &force_push(&repo, "main"));
     assert!(
         err.starts_with("main is a protected branch: Oxbow doesn’t force push it"),
         "{err}"
     );
     // Other branches still can be, and main without force.
-    assert!(repo.plan(&force_push("feature")).is_ok());
-    let mut plain = force_push("main");
+    assert!(repo.plan(&force_push(&repo, "feature")).is_ok());
+    let mut plain = force_push(&repo, "main");
     if let Action::Push { force, .. } = &mut plain {
         *force = false;
     }
@@ -127,7 +127,7 @@ fn a_protected_branch_is_never_force_pushed() {
         branch: "main".into(),
         upstream: "main".into(),
         base: "HEAD".into(),
-        lease: "HEAD".into(),
+        lease: repo.head().unwrap().commit.unwrap(),
         no_verify: false,
     };
     refused(&repo, &replay);
@@ -135,12 +135,12 @@ fn a_protected_branch_is_never_force_pushed() {
         remote: "origin".into(),
         branches: vec![
             BranchPush {
-                lease: Some("b".repeat(40)),
+                lease: repo.head().unwrap().commit,
                 branch: "feature".into(),
                 upstream: "feature".into(),
             },
             BranchPush {
-                lease: Some("b".repeat(40)),
+                lease: repo.head().unwrap().commit,
                 branch: "main".into(),
                 upstream: "main".into(),
             },
@@ -238,7 +238,7 @@ fn nothing_is_protected_once_the_list_is_empty_or_without_a_remote() {
     let (mut fx, _remote, [root, ..]) = pushed_main();
     fx.git(&["config", "oxbow.protectedBranches", ""]);
     let repo = Repo::open(fx.path()).unwrap();
-    assert!(repo.plan(&force_push("main")).is_ok());
+    assert!(repo.plan(&force_push(&repo, "main")).is_ok());
     let past = Action::Reset {
         commit: root.clone(),
         mode: ResetMode::Soft,
@@ -302,7 +302,7 @@ fn even_an_unprotected_branch_needs_a_lease_for_a_force_push() {
     let (mut fx, _remote, _) = pushed_main();
     fx.git(&["branch", "feature"]);
     let repo = Repo::open(fx.path()).unwrap();
-    let mut action = force_push("feature");
+    let mut action = force_push(&repo, "feature");
     if let Action::Push { lease, .. } = &mut action {
         *lease = None;
     }
@@ -346,10 +346,15 @@ fn backup_names_are_checked_before_reference_lookup() {
 
 #[test]
 fn stash_store_only_accepts_object_ids() {
-    let fx = Fixture::new();
+    let mut fx = Fixture::new();
+    fx.commit("a", "base", "Root");
+    fx.write("a", "edit");
+    fx.git(&["stash", "push"]);
+    let id = fx.git(&["rev-parse", "refs/stash"]);
     let repo = Repo::open(fx.path()).unwrap();
     let plan = |id: &str| {
         repo.plan(&Action::StashStore {
+            drop_id: None,
             id: id.into(),
             message: "restore".into(),
             recovery: false,
@@ -358,9 +363,154 @@ fn stash_store_only_accepts_object_ids() {
     for id in ["--quiet", "HEAD", "1234"] {
         assert!(plan(id).is_err());
     }
-    let id = "a".repeat(40);
+    // Even a well-formed ID needs evidence of the Drop.
+    assert!(plan(&id).is_err());
+}
+
+#[test]
+fn host_include_is_rechecked_before_force_push() {
+    if !support::git_at_least(2, 98) {
+        eprintln!("hostname condition requires Git 2.98");
+        return;
+    }
+    let mut fx = Fixture::new();
+    let _remote = with_remote(&mut fx);
+    let tip = fx.commit("a", "one", "Root");
+    fx.git(&["branch", "audit-release"]);
+    fx.git(&["push", "origin", "audit-release"]);
+    let host = fx.git(&["var", "GIT_HOSTNAME"]);
+    let file = fx.path().join(".git/host");
+    fx.git(&[
+        "config",
+        &format!("includeIf.hostname:{host}.path"),
+        file.to_str().unwrap(),
+    ]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let mut action = force_push(&repo, "audit-release");
+    if let Action::Push { lease, .. } = &mut action {
+        *lease = Some(tip.clone());
+    }
+    repo.plan(&action).unwrap();
+    std::fs::write(&file, "[oxbow]\n protectedBranches = audit-release\n").unwrap();
+    assert_eq!(fx.git(&["config", "--get", "oxbow.protectedBranches"]), "audit-release");
+    refused(&repo, &action);
     assert_eq!(
-        plan(&id).unwrap().commands[0].args,
-        ["stash", "store", "-m", "restore", "--", &id]
+        fx.git(&["ls-remote", "origin", "refs/heads/audit-release"]),
+        format!("{tip}\trefs/heads/audit-release")
     );
+    fx.git(&["config", "oxbow.protectedBranches", ""]);
+    repo.plan(&action).unwrap();
+}
+
+#[test]
+fn protection_is_rechecked_after_the_push_is_announced() {
+    let (mut fx, _remote, [_, pushed, local]) = pushed_main();
+    fx.git(&["config", "oxbow.protectedBranches", ""]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let mut action = force_push(&repo, "main");
+    if let Action::Push { lease, .. } = &mut action {
+        *lease = Some(pushed.clone());
+    }
+    repo.plan(&action).unwrap();
+    let err = repo
+        .perform_with(
+            &action,
+            &mut |event| {
+                if matches!(event, oxbow_core::ActionEvent::Command { .. }) {
+                    fx.git(&["config", "oxbow.protectedBranches", "main"]);
+                }
+            },
+            &Default::default(),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("protected branch"));
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), local);
+    assert_eq!(
+        fx.git(&["ls-remote", "origin", "refs/heads/main"]),
+        format!("{pushed}\trefs/heads/main")
+    );
+}
+
+#[test]
+fn a_bad_group_lease_stops_all_branches() {
+    let (mut fx, _remote, [_, pushed, local]) = pushed_main();
+    for branch in ["alpha", "beta"] {
+        fx.git(&["branch", branch, &local]);
+        fx.git(&["push", "origin", &format!("{pushed}:refs/heads/{branch}")]);
+    }
+    let repo = Repo::open(fx.path()).unwrap();
+    let group = |lease: String| Action::PushBranches {
+        remote: "origin".into(),
+        branches: vec![
+            BranchPush {
+                branch: "alpha".into(),
+                upstream: "alpha".into(),
+                lease: Some(pushed.clone()),
+            },
+            BranchPush {
+                branch: "beta".into(),
+                upstream: "beta".into(),
+                lease: Some(lease),
+            },
+        ],
+    };
+    repo.plan(&group(pushed.clone())).unwrap();
+    let refs = fx.git(&["ls-remote", "--heads", "origin"]);
+    for len in [39, 40, 41, 63, 64, 65] {
+        if len == pushed.len() {
+            continue;
+        }
+        let wrong = format!("{pushed}{}", "a".repeat(26))[..len].to_owned();
+        assert!(repo.perform(&group(wrong)).is_err());
+        assert_eq!(fx.git(&["ls-remote", "--heads", "origin"]), refs);
+        assert_eq!(fx.git(&["rev-parse", "HEAD"]), local);
+    }
+}
+
+#[test]
+fn a_remote_only_in_a_matching_host_include_protects_published_commits() {
+    if !support::git_at_least(2, 98) {
+        return;
+    }
+    let mut fx = Fixture::new();
+    let bare = fx.path().with_file_name("remote.git");
+    fx.git(&["init", "-q", "--bare", bare.to_str().unwrap()]);
+    let root = fx.commit("a", "base", "Root");
+    let pushed = fx.commit("a", "next", "Published");
+    let file = fx.path().join(".git/host");
+    let host = fx.git(&["var", "GIT_HOSTNAME"]);
+    fx.git(&["config", "oxbow.protectedBranches", "main"]);
+    fx.git(&[
+        "config",
+        &format!("includeIf.hostname:{host}.path"),
+        file.to_str().unwrap(),
+    ]);
+    std::fs::write(
+        &file,
+        format!(
+            "[remote \"company\"]\n url = {}\n fetch = +refs/heads/*:refs/remotes/company/*\n",
+            bare.display()
+        ),
+    )
+    .unwrap();
+    fx.git(&["push", "company", "main"]);
+    assert_eq!(fx.git(&["rev-parse", "company/main"]), pushed);
+    let repo = Repo::open(fx.path()).unwrap();
+    assert_eq!(repo.remotes(), ["company"]);
+    assert_eq!(repo.auto_fetch().unwrap().remote.as_deref(), Some("company"));
+    refused(&repo, &amend());
+    refused(
+        &repo,
+        &Action::Reset {
+            commit: root,
+            mode: ResetMode::Hard,
+        },
+    );
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), pushed);
+    fx.commit("a", "new", "Local");
+    repo.reopen().unwrap().plan(&amend()).unwrap();
+    std::fs::write(&file, "[broken").unwrap();
+    assert!(repo.perform(&amend()).is_err());
+    std::fs::write(&file, "").unwrap();
+    assert!(repo.remotes().is_empty());
 }

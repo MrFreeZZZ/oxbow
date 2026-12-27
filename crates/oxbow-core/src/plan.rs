@@ -80,9 +80,8 @@ pub(crate) fn paragraphs(message: &str) -> Vec<String> {
     out
 }
 
-fn push_lease(branch: &str, lease: Option<&str>) -> Result<String> {
-    let Some(id) = lease.filter(|id| !branch.contains(':') && crate::cli::is_oid(id) && id.bytes().any(|c| c != b'0'))
-    else {
+fn push_lease(repo: &Repo, branch: &str, lease: Option<&str>) -> Result<String> {
+    let Some(id) = lease.filter(|id| !branch.contains(':') && repo.is_full_oid(id)) else {
         return Err(Error::Git(format!(
             "Review {branch} again before pushing. Its expected remote commit is missing."
         )));
@@ -192,11 +191,7 @@ impl Repo {
             || self
                 .run(&GitCommand::new(["check-ref-format", "--branch", name]))
                 .is_err()
-            || self
-                .local()
-                .try_find_reference(&local_branch_ref(name))
-                .map_err(Error::git)?
-                .is_some()
+            || self.read_ref_target(&local_branch_ref(name))?.is_some()
         {
             return Err(Error::Git(format!(
                 "Cannot create {name}. Review the backup branch name."
@@ -528,6 +523,7 @@ impl Repo {
                 submodules,
                 merge_request,
             } => {
+                self.check_push_submodules(branch)?;
                 let mut args = vec!["push".to_owned()];
                 let mut notes = Vec::new();
                 if *submodules {
@@ -547,7 +543,7 @@ impl Repo {
                 }
                 match (force, lease) {
                     (true, Some(lease)) => {
-                        args.push(push_lease(upstream, Some(lease))?);
+                        args.push(push_lease(self, upstream, Some(lease))?);
                         notes.push(format!(
                             "--force-with-lease: overwrite only if {remote}/{upstream} is still {}",
                             short_id(lease)
@@ -609,6 +605,9 @@ impl Repo {
                 vec![GitCommand::new(["rebase", "--abort"]).comment("back to where the branch was before the pull")]
             }
             Action::Switch { branch, stash, keep } => {
+                if self.direct_ref(&local_branch_ref(branch))?.is_none() {
+                    return Err(Error::Changed(format!("The local branch {branch} no longer exists.")));
+                }
                 let mut commands = Vec::new();
                 if let Some(name) = keep {
                     commands.push(
@@ -620,14 +619,14 @@ impl Repo {
                     commands.push(stash_before(branch));
                 }
                 commands.push(
-                    GitCommand::new(["switch", branch]).comment("switch: the modern form of \"git checkout <branch>\""),
+                    GitCommand::new(["switch", "--no-guess", branch]).comment("switch: the modern form of \"git checkout <branch>\""),
                 );
                 commands
             }
             Action::Detach { commit, stash } => {
                 // The stash message reads better with a short sha; the command takes the whole
                 // one, since seven characters can match more than one object.
-                let full_sha = commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit());
+                let full_sha = self.is_full_oid(commit);
                 let short = if full_sha { &commit[..7] } else { commit.as_str() };
                 let mut commands = Vec::new();
                 if *stash {
@@ -776,7 +775,7 @@ impl Repo {
             } => vec![
                 GitCommand::new([
                     "push".to_owned(),
-                    format!("--force-with-lease={}:{sha}", local_branch_ref(branch)),
+                    push_lease(self, branch, Some(sha))?,
                     remote.clone(),
                     "--delete".to_owned(),
                     local_branch_ref(branch),
@@ -919,19 +918,27 @@ impl Repo {
             Action::StashRemoveFiles { index, id, paths } => self.plan_remove_stash_files(*index, id, paths, preview)?,
             Action::StashTakeVersion { head: _, index, id, path } => self.plan_take_stash_version(*index, id, path)?,
             Action::StashRename { index, id, message } => self.plan_rename_stash(*index, id, message)?,
-            Action::StashDrop { index, id } => vec![
+            Action::StashDrop { index, id, .. } => vec![
                 GitCommand::new(["stash".to_owned(), "drop".to_owned(), self.stash_ref(*index, id)?])
                     .comment("later stashes move up one number"),
             ],
-            Action::StashStore { id, message, recovery } => {
-                if !crate::cli::is_oid(id) {
+            Action::StashStore { id, message, recovery, drop_id } => {
+                if !self.is_full_oid(id) {
                     return Err(Error::Git("Expected a stash commit ID.".into()));
                 }
+                let current = self.stash_records()?;
                 if *recovery {
                     self.check_recovered_stash(id)?;
+                } else {
+                    self.verify_drop(drop_id.as_deref(), id, message, &current)?;
                 }
-                vec![GitCommand::new(["stash", "store", "-m", message, "--", id])
-                    .comment("puts the dropped stash back as stash@{0}")]
+                let mut store = if current.first().is_some_and(|entry| entry.id == *id) {
+                    GitCommand::new(["reflog", "write", "refs/stash", id, id, message])
+                } else {
+                    GitCommand::new(["stash", "store", "-m", message, "--", id])
+                };
+                store.expected_stashes = Some(current);
+                vec![store.comment("puts the dropped stash back as stash@{0}")]
             }
             Action::StashBranch { index, id, name } => vec![
                 GitCommand::new([
@@ -995,7 +1002,7 @@ impl Repo {
                     args.push("--atomic".to_owned());
                 }
                 for branch in branches {
-                    args.push(push_lease(&branch.upstream, branch.lease.as_deref())?);
+                    args.push(push_lease(self, &branch.upstream, branch.lease.as_deref())?);
                 }
                 if !config::run_hooks() {
                     args.push("--no-verify".to_owned());
@@ -1114,6 +1121,7 @@ impl Repo {
         lease: &str,
         no_verify: bool,
     ) -> Result<Vec<GitCommand>> {
+        let force = push_lease(self, upstream, Some(lease))?;
         if !self.is_ancestor(base, lease) || self.has_merges(&format!("{base}..{lease}"))? {
             return Err(Error::Git(format!(
                 "{remote}/{upstream} was rewritten or merged into since your last push; push with force or sort it out by hand"
@@ -1144,7 +1152,7 @@ impl Repo {
         if no_verify || !config::run_hooks() {
             push.push("--no-verify".to_owned());
         }
-        push.push(push_lease(upstream, Some(lease))?);
+        push.push(force);
         push.extend([remote.to_owned(), refspec(branch, upstream)]);
         commands.push(
             GitCommand::new(push)

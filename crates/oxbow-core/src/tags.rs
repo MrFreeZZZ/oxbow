@@ -199,12 +199,7 @@ impl Repo {
     }
 
     fn tag_ref_id(&self, reference: &str) -> Option<String> {
-        let repo = self.local();
-        let reference = repo.try_find_reference(reference).ok()??;
-        match reference.target() {
-            gix::refs::TargetRef::Object(id) => Some(id.to_string()),
-            gix::refs::TargetRef::Symbolic(_) => None,
-        }
+        self.direct_ref(reference).ok().flatten()
     }
 
     pub(crate) fn compare_tags(
@@ -260,8 +255,8 @@ impl Repo {
         let reference = format!("refs/tags/{name}");
         if name.is_empty()
             || gix::validate::reference::name(reference.as_str().into()).is_err()
-            || !is_tag_id(local_id)
-            || !is_tag_id(remote_id)
+            || !self.is_full_oid(local_id)
+            || !self.is_full_oid(remote_id)
             || local_id == remote_id
             || temporary.len() != 36
             || !temporary.bytes().enumerate().all(|(index, byte)| {
@@ -277,7 +272,6 @@ impl Repo {
         if !crate::config::git_at_least(2, 29) {
             return Err(Error::Git("Using a remote tag requires Git 2.29 or later.".into()));
         }
-        let temporary = temporary_tag(temporary);
         Ok(vec![
             GitCommand::new([
                 "-c",
@@ -293,13 +287,20 @@ impl Repo {
                 "--refmap=",
                 "--",
                 remote,
-                &format!("{reference}:{temporary}"),
+                &reference,
             ])
             .with_progress()
-            .comment("download only the checked tag into a temporary ref"),
-            GitCommand::new(["update-ref", "--no-deref", &reference, remote_id, local_id])
-                .comment("replace the tag only while the local object ID still matches"),
-            GitCommand::new(["update-ref", "--no-deref", "-d", &temporary]).comment("remove the temporary ref"),
+            .comment("download the tag object without writing any references"),
+            GitCommand::new(["ls-remote", "--refs", "--tags", "--", remote, &reference]),
+            self.edit_refs(
+                vec![crate::ref_transaction::Edit {
+                    name: reference.clone(),
+                    before: Some(local_id.clone()),
+                    after: Some(remote_id.clone()),
+                }],
+                "oxbow: use remote tag",
+            )?
+            .comment("replace the tag only while the local object ID still matches"),
         ])
     }
 
@@ -336,57 +337,47 @@ impl Repo {
         {
             return Err(tag_changed());
         }
-        if self
-            .local()
-            .try_find_reference(temporary.as_str())
-            .map_err(Error::git)?
-            .is_some()
-        {
+        if self.read_ref_target(&temporary)?.is_some() {
             return Err(Error::Git("That temporary tag ref is already in use.".into()));
         }
-        let result = (|| {
-            let fetch = crate::ssh::interactive(commands[0].clone()).env("LC_ALL", "C");
-            on_event(ActionEvent::command(fetch.display()));
-            let fetched = crate::console::main(|| {
-                self.run_streaming(&fetch, &mut |line| on_event(ActionEvent::Line(line)), cancel)
-            });
-            if let Err(Error::Command { output, .. }) = &fetched
-                && output.contains("couldn't find remote ref")
-            {
-                return Err(tag_changed());
-            }
-            fetched?;
-            if !check_target(&self.reopen()?) || self.tag_ref_id(&temporary).as_ref() != Some(remote_id) {
-                return Err(tag_changed());
-            }
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            let update = &commands[1];
-            on_event(ActionEvent::command(update.display()));
-            // Once the CAS starts, finish it and record Undo even if Stop arrives.
-            crate::console::main(|| crate::cli::unstoppable(|| self.run(update))).map_err(|err| {
-                if self.tag_ref_id(&reference).as_ref() != Some(local_id) {
-                    tag_changed()
-                } else {
-                    err
-                }
-            })?;
-            Ok(format!("Updated {name} from {remote}."))
-        })();
-        let cleanup = match self.local().try_find_reference(temporary.as_str()) {
-            Ok(Some(_)) => {
-                let cleanup = &commands[2];
-                on_event(ActionEvent::command(cleanup.display()));
-                crate::console::main(|| crate::cli::unstoppable(|| self.run(cleanup))).map(|_| ())
-            }
-            Ok(None) => Ok(()),
-            Err(err) => Err(Error::git(err)),
-        };
-        if let Err(err) = cleanup {
-            crate::console::note(format!("Couldn’t remove the temporary tag ref: {err}"));
+        let fetch = crate::ssh::interactive(commands[0].clone()).env("LC_ALL", "C");
+        on_event(ActionEvent::command(fetch.display()));
+        let fetched =
+            crate::console::main(|| self.run_streaming(&fetch, &mut |line| on_event(ActionEvent::Line(line)), cancel));
+        if let Err(Error::Command { output, .. }) = &fetched
+            && output.contains("couldn't find remote ref")
+        {
+            return Err(tag_changed());
         }
-        result
+        fetched?;
+        // No refspec destination and no refmap. Neither success nor cancellation
+        // owns a temporary ref, even if another process creates it during fetch.
+        let verify = crate::ssh::interactive(commands[1].clone());
+        on_event(ActionEvent::command(verify.display()));
+        let observed = self.run_cancellable(&verify, cancel)?;
+        if parse_ls_remote(&observed.stdout).get(name).and_then(Option::as_ref) != Some(remote_id)
+            || !check_target(&self.reopen()?)
+            || self.read_ref_target(&temporary)?.is_some()
+        {
+            return Err(tag_changed());
+        }
+        let update = &commands[2];
+        on_event(ActionEvent::command(update.display()));
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        if self.read_ref_target(&temporary)?.is_some() {
+            return Err(tag_changed());
+        }
+        // Once the CAS starts, finish it and record Undo even if Stop arrives.
+        crate::console::main(|| crate::cli::unstoppable(|| self.run(update))).map_err(|err| {
+            if self.tag_ref_id(&reference).as_ref() != Some(local_id) {
+                tag_changed()
+            } else {
+                err
+            }
+        })?;
+        Ok(format!("Updated {name} from {remote}."))
     }
 
     pub(crate) fn tag_mutation_target(&self, action: &Action) -> Option<String> {
@@ -466,7 +457,7 @@ fn temporary_tag(id: &str) -> String {
 }
 
 fn is_tag_id(id: &str) -> bool {
-    id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit())
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn parse_ls_remote(out: &str) -> BTreeMap<String, Option<String>> {

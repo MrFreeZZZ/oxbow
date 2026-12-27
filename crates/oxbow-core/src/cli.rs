@@ -102,6 +102,7 @@ pub struct GitCommand {
     /// the command's turn comes, e.g. a `stash pop` after a `stash push` that may save nothing.
     pub only_if_moved: Option<(String, Option<String>)>,
     /// Guard the first write and the cleanup of a stash replacement.
+    pub(crate) ref_edits: Vec<crate::ref_transaction::Edit>,
     pub(crate) expected_stashes: Option<Vec<crate::oplog::StashRecord>>,
     /// Before running, stop when the secrets check finds something in the staged lines, as a
     /// commit does; for a commit that stages its files in an earlier command of the same action.
@@ -138,6 +139,7 @@ impl GitCommand {
             only_if_ancestor: None,
             pull_tracking: None,
             only_if_moved: None,
+            ref_edits: Vec::new(),
             expected_stashes: None,
             secrets_check: false,
             only_paths: Vec::new(),
@@ -351,6 +353,9 @@ impl Repo {
 
     /// Run `command`, feeding `input` to its standard input (a patch for `git apply`).
     pub fn run_with_input(&self, command: &GitCommand, input: Option<&[u8]>) -> Result<CommandOutput> {
+        if !command.ref_edits.is_empty() {
+            return self.run_ref_transaction(command, &AtomicBool::new(false));
+        }
         run_in(self.workdir(), command, input)
     }
 
@@ -363,6 +368,9 @@ impl Repo {
     /// and fails with [`Error::Cancelled`]. For reads whose answer is no longer wanted once a
     /// newer one is asked for, such as a search.
     pub fn run_cancellable(&self, command: &GitCommand, cancel: &AtomicBool) -> Result<CommandOutput> {
+        if !command.ref_edits.is_empty() {
+            return self.run_ref_transaction(command, cancel);
+        }
         run_cancellable_in(self.workdir(), command, cancel)
     }
 
@@ -437,16 +445,26 @@ impl Repo {
         &self,
         command: &GitCommand,
         input: Option<&[u8]>,
+        consume: impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        self.read_delimited(command, input, b'\n', consume)
+    }
+
+    pub(crate) fn read_delimited(
+        &self,
+        command: &GitCommand,
+        input: Option<&[u8]>,
+        separator: u8,
         mut consume: impl FnMut(&[u8]) -> Result<()>,
     ) -> Result<()> {
         let mut line = Vec::new();
         self.read_stdout(command, input, |chunk| {
-            for part in chunk.split_inclusive(|&b| b == b'\n') {
+            for part in chunk.split_inclusive(|&b| b == separator) {
                 line.extend_from_slice(part);
                 if line.len() > MAX_OUTPUT_BYTES {
                     return Err(Error::Git("Git printed an oversized record.".into()));
                 }
-                if line.last() == Some(&b'\n') {
+                if line.last() == Some(&separator) {
                     consume(&line)?;
                     line.clear();
                 }
@@ -754,6 +772,204 @@ fn remote_args(args: &[String]) -> Option<&[String]> {
     (remote && !probe).then_some(rest)
 }
 
+// Git 2.34 and the 2.33.1 backport flush update-ref's replies to a pipe.
+fn buffered_update_ref(version: &str) -> bool {
+    !crate::config::version_at_least(version, 2, 34)
+        && !version.strip_prefix("2.33.").is_some_and(|tail| {
+            tail.split(['.', ' ', '-'])
+                .next()
+                .and_then(|s| s.parse::<u32>().ok())
+                .is_some_and(|n| n >= 1)
+        })
+}
+
+#[test]
+fn legacy_update_ref_buffering_stops_at_the_backport() {
+    for version in ["2.29.3", "2.32.0", "2.33.0.windows.1", "2.33.0-rc2"] {
+        assert!(buffered_update_ref(version));
+    }
+    for version in ["2.33.1", "2.33.2.windows.1", "2.34.0", "2.98.0", "3.0.0"] {
+        assert!(!buffered_update_ref(version));
+    }
+}
+
+// Older Linux Git line-buffers stdout only on a terminal. Give it a private
+// raw PTY for replies alone: no shell, controlling terminal or LD_PRELOAD.
+#[cfg(target_os = "linux")]
+fn legacy_transaction_pty() -> std::io::Result<(impl Read + Send + 'static, Stdio)> {
+    use rustix::pty::{self, OpenptFlags};
+    use rustix::termios::{self, OptionalActions};
+
+    struct Replies(std::fs::File);
+    impl Read for Replies {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.read(buf) {
+                // Linux signals the last close of the PTY peer with EIO.
+                // The caller still requires the exact protocol reply and exit status.
+                Err(e) if e.raw_os_error() == Some(libc::EIO) => Ok(0),
+                result => result,
+            }
+        }
+    }
+
+    let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
+    let master = pty::openpt(flags)?;
+    pty::unlockpt(&master)?;
+    let peer = pty::ioctl_tiocgptpeer(&master, flags)?;
+    let mut settings = termios::tcgetattr(&peer)?;
+    settings.make_raw();
+    termios::tcsetattr(&peer, OptionalActions::Now, &settings)?;
+    Ok((Replies(master.into()), peer.into()))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn legacy_transaction_pty_preserves_reply_bytes_and_reports_eof() {
+    let (reader, output) = legacy_transaction_pty().unwrap();
+    let status = Command::new("sh")
+        .args(["-c", r"test -t 1 && ! test -t 0 && printf 'start: ok\nprepare: ok\n'"])
+        .stdin(Stdio::piped())
+        .stdout(output)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(std::io::read_to_string(reader).unwrap(), "start: ok\nprepare: ok\n");
+}
+
+fn start_transaction(
+    dir: &Path,
+    command: &GitCommand,
+    legacy: bool,
+) -> Result<(Child, console::Started, mpsc::Receiver<Piece>)> {
+    let program = command_in(dir, command);
+    let log = console::started(dir, &command.display());
+    #[cfg(target_os = "linux")]
+    if legacy {
+        let (reader, output) = legacy_transaction_pty().map_err(Error::git)?;
+        let (mut child, log) = start_with_output(program, true, log, output)?;
+        let (send, receive) = mpsc::sync_channel(16);
+        pump(Some(reader), false, send.clone());
+        pump(child.stderr.take(), true, send);
+        return Ok((child, log, receive));
+    }
+    #[cfg(target_os = "macos")]
+    let program = {
+        let mut program = program;
+        if legacy {
+            program.env("STDBUF1", "L");
+        }
+        program
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = legacy;
+    let (mut child, log) = start(program, true, log)?;
+    let output = output_pipes(&mut child);
+    Ok((child, log, output))
+}
+
+/// Keep stdin open until the caller has verified the prepared transaction.
+/// Once Git starts, let it commit or abort cleanly rather than killing it while locked.
+pub(crate) fn transaction(
+    dir: &Path,
+    command: &GitCommand,
+    request: &str,
+    cancel: &AtomicBool,
+    mut reply: impl FnMut(&[u8], bool) -> Result<Option<&'static [u8]>>,
+) -> Result<()> {
+    let legacy = command.program.is_none() && buffered_update_ref(&crate::config::git_version()?);
+    // A vendor build might still buffer output. Bound that wait without
+    // sending commit or killing a process that may already hold locks.
+    let limited;
+    let command = if legacy && command.quiet_limit.is_none_or(|limit| limit > Duration::from_secs(10)) {
+        limited = command.clone().quiet_limit(Duration::from_secs(10));
+        &limited
+    } else {
+        command
+    };
+    let (mut child, log, output) = start_transaction(dir, command, legacy)?;
+    let mut pipe = child.stdin.take().expect("piped stdin");
+    let request = request.as_bytes().to_vec();
+    let (send, receive) = mpsc::channel::<&'static [u8]>();
+    let (written, writer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = pipe
+            .write_all(&request)
+            .and_then(|_| pipe.write_all(receive.recv().unwrap_or(b"abort\n")));
+        drop(pipe);
+        let _ = written.send(result);
+    });
+    let mut failure = None;
+    let mut decision = Some(send);
+    let mut committing = false;
+    let mut read = |event: Dialogue<'_>| {
+        // Queue abort immediately. Still parse a delayed prepare and its abort
+        // acknowledgement, so only a confirmed abort becomes Cancelled.
+        if matches!(event, Dialogue::Stop) {
+            decision.take();
+            return !committing;
+        }
+        let Dialogue::Output(chunk) = event else {
+            // A truncated handshake or a quiet timeout must release the writer.
+            if decision.take().is_some() {
+                failure = Some(Error::Git("Incomplete response from git update-ref".into()));
+            }
+            return failure.is_some();
+        };
+        if failure.is_none() {
+            match reply(chunk, decision.is_none()) {
+                Ok(None) => {}
+                Ok(Some(bytes)) => {
+                    if let Some(send) = decision.take() {
+                        committing = bytes == b"commit\n";
+                        let _ = send.send(bytes);
+                    }
+                }
+                Err(err) => {
+                    failure = Some(err);
+                    decision.take();
+                }
+            }
+        }
+        failure.is_some()
+    };
+    let waited = receive_output(
+        &mut child,
+        command,
+        log,
+        &output,
+        Some(cancel),
+        Keep::Dialogue(&mut read),
+    );
+    // No decision yet means abort, even if the request is still blocked in write_all.
+    drop(decision);
+    let waited = match waited {
+        Ok(waited) => waited,
+        Err(err) => {
+            // Keep both pipes draining until Git can release its locks. Dropping
+            // stdout early could cause SIGPIPE while the transaction is prepared.
+            std::thread::spawn(move || {
+                while let Ok(None) = child.try_wait() {
+                    if let Err(mpsc::RecvTimeoutError::Disconnected) = output.recv_timeout(Duration::from_millis(100)) {
+                        let _ = child.wait();
+                        break;
+                    }
+                }
+            });
+            return Err(err);
+        }
+    };
+    if !waited.status.success() {
+        return Err(command.failure(waited.status.code(), &[], &waited.stderr));
+    }
+    if let Some(err) = failure {
+        return Err(err);
+    }
+    writer
+        .recv_timeout(AFTER_EXIT)
+        .map_err(|_| Error::Git("Reference transaction input was not confirmed".into()))?
+        .map_err(Error::git)
+}
+
 /// Run `command` in `dir`, which need not be a repository (`clone`, `init`), and wait for it.
 pub fn run_in(dir: &Path, command: &GitCommand, input: Option<&[u8]>) -> Result<CommandOutput> {
     let output = spawn_in(dir, command, input)?;
@@ -828,17 +1044,35 @@ fn save_stdout(dir: &Path, path: &str, bytes: &[u8], cancel: Option<&AtomicBool>
     Ok(())
 }
 
+pub(crate) fn storage_probe(dir: &Path, command: &GitCommand, remove: &[&str]) -> Result<String> {
+    let out = spawn_with_env(dir, command, None, remove, console::Started::storage_probe)?;
+    if !out.status.success() {
+        return Err(command.failure(out.status.code(), &out.stdout, &out.stderr));
+    }
+    String::from_utf8(out.stdout).map_err(Error::git)
+}
+
 fn spawn_in(dir: &Path, command: &GitCommand, input: Option<&[u8]>) -> Result<std::process::Output> {
+    spawn_with_env(dir, command, input, &[], || console::started(dir, &command.display()))
+}
+
+fn spawn_with_env(
+    dir: &Path,
+    command: &GitCommand,
+    input: Option<&[u8]>,
+    remove: &[&str],
+    log: impl FnOnce() -> console::Started,
+) -> Result<std::process::Output> {
     let stop = current_stop();
     if stop.as_ref().is_some_and(|s| s.load(Ordering::Relaxed)) {
         return Err(Error::Cancelled);
     }
-    let log = console::started(dir, &command.display());
-    let (mut child, log) = start(
-        command_in(dir, command),
-        input.is_some() || command.input.is_some(),
-        log,
-    )?;
+    let log = log();
+    let mut process = command_in(dir, command);
+    for key in remove {
+        process.env_remove(key);
+    }
+    let (mut child, log) = start(process, input.is_some() || command.input.is_some(), log)?;
     let keep = Keep::All(MAX_OUTPUT_BYTES);
     let waited = wait_for(&mut child, command, log, input, stop.as_deref(), keep)?;
     Ok(std::process::Output {
@@ -904,10 +1138,19 @@ const AFTER_EXIT: Duration = Duration::from_millis(500);
 
 /// Start `program` with its output piped, and `input` piped in when there is one. `log` is
 /// told when it can't start.
-fn start(mut program: Command, input: bool, log: console::Started) -> Result<(Child, console::Started)> {
+fn start(program: Command, input: bool, log: console::Started) -> Result<(Child, console::Started)> {
+    start_with_output(program, input, log, Stdio::piped())
+}
+
+fn start_with_output(
+    mut program: Command,
+    input: bool,
+    log: console::Started,
+    output: Stdio,
+) -> Result<(Child, console::Started)> {
     match program
         .stdin(if input { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
+        .stdout(output)
         .stderr(Stdio::piped())
         .spawn()
     {
@@ -919,6 +1162,12 @@ fn start(mut program: Command, input: bool, log: console::Started) -> Result<(Ch
     }
 }
 
+enum Dialogue<'a> {
+    Output(&'a [u8]),
+    Stop,
+    End,
+}
+
 /// What to keep of a command's standard output.
 enum Keep<'a> {
     /// All of it: past this many bytes the command is stopped and fails.
@@ -927,6 +1176,8 @@ enum Keep<'a> {
     First(usize),
     /// Consume every chunk without buffering.
     Stream(&'a mut dyn FnMut(&[u8]) -> Result<()>),
+    /// True if Stop queued an abort or the protocol failed.
+    Dialogue(&'a mut dyn FnMut(Dialogue<'_>) -> bool),
 }
 
 /// Checking before extend avoids doubling a full buffer for a single extra
@@ -956,11 +1207,20 @@ enum Piece {
     Out(Vec<u8>),
     Err(Vec<u8>),
     /// One of the two pipes ended.
-    Closed,
+    Closed {
+        stderr: bool,
+    },
     ReadFailed {
         stderr: bool,
         kind: std::io::ErrorKind,
     },
+}
+
+fn output_pipes(child: &mut Child) -> mpsc::Receiver<Piece> {
+    let (send, receive) = mpsc::sync_channel(16);
+    pump(child.stdout.take(), false, send.clone());
+    pump(child.stderr.take(), true, send);
+    receive
 }
 
 /// Feed `input` to `child`, read what it prints and wait for it. It is stopped with all it
@@ -974,9 +1234,7 @@ fn wait_for(
     cancel: Option<&AtomicBool>,
     keep: Keep<'_>,
 ) -> Result<Waited> {
-    let (send, receive) = mpsc::sync_channel(16);
-    pump(child.stdout.take(), false, send.clone());
-    pump(child.stderr.take(), true, send);
+    let receive = output_pipes(child);
     if let Some(mut stdin) = child.stdin.take() {
         let borrowed = input.map(<[u8]>::to_vec);
         let shared = command.input.clone();
@@ -990,14 +1248,14 @@ fn wait_for(
             }
         });
     }
-    receive_output(child, command, log, receive, cancel, keep)
+    receive_output(child, command, log, &receive, cancel, keep)
 }
 
 fn receive_output(
     child: &mut Child,
     command: &GitCommand,
     log: console::Started,
-    receive: mpsc::Receiver<Piece>,
+    receive: &mpsc::Receiver<Piece>,
     cancel: Option<&AtomicBool>,
     mut keep: Keep<'_>,
 ) -> Result<Waited> {
@@ -1007,8 +1265,31 @@ fn receive_output(
     let mut cut = false;
     let mut heard = Instant::now();
     let mut exited: Option<(std::process::ExitStatus, Instant)> = None;
+    let mut finishing = None;
+    let mut grace = Duration::from_secs(5);
     let gave_up = loop {
-        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        let stop = cancel.is_some_and(|c| c.load(Ordering::Relaxed));
+        if let Keep::Dialogue(consume) = &mut keep {
+            // Queue an abort before commit. Allow a short delay in a hook either
+            // side of that decision, but never renew this deadline on output.
+            let limit = command.quiet_limit.unwrap_or(QUIET_LIMIT);
+            let quiet = heard.elapsed() >= limit;
+            if finishing.is_none() && (stop || quiet) {
+                if stop {
+                    if consume(Dialogue::Stop) {
+                        grace = AFTER_EXIT;
+                    }
+                } else {
+                    consume(Dialogue::End);
+                }
+                finishing = Some(Instant::now());
+            }
+            if finishing.is_some_and(|at| at.elapsed() >= limit.min(grace)) {
+                break Err(Error::Git(
+                    "Reference transaction was not confirmed. Git may still be running. Check the references before retrying.".into()
+                ));
+            }
+        } else if stop {
             break Err(Error::Cancelled);
         }
         if exited.is_none() {
@@ -1022,7 +1303,9 @@ fn receive_output(
         }
         match exited {
             Some(_) if open == 0 => break Ok(None),
-            None if command.quiet_limit.is_some_and(|limit| heard.elapsed() >= limit) => {
+            None if !matches!(keep, Keep::Dialogue(_))
+                && command.quiet_limit.is_some_and(|limit| heard.elapsed() >= limit) =>
+            {
                 break Ok(Some(quiet_note(command.quiet_limit.unwrap_or_default())));
             }
             _ => {}
@@ -1035,7 +1318,7 @@ fn receive_output(
         // After exit a hook's background job may hold a pipe open. Drain queued messages
         // before deciding it is idle, including errors and EOF already waiting for us.
         let past_exit = exited.is_some_and(|(_, at)| at.elapsed() >= AFTER_EXIT);
-        let need_end = command.require_eof || matches!(keep, Keep::Stream(_));
+        let need_end = command.require_eof || matches!(keep, Keep::Stream(_) | Keep::Dialogue(_));
         let wait = if past_exit && (!need_end || heard.elapsed() >= AFTER_EXIT) {
             Duration::ZERO
         } else {
@@ -1043,6 +1326,13 @@ fn receive_output(
         };
         match receive.recv_timeout(wait) {
             Ok(Piece::Out(bytes)) => {
+                if let Keep::Dialogue(consume) = &mut keep {
+                    if consume(Dialogue::Output(&bytes)) {
+                        finishing.get_or_insert_with(Instant::now);
+                    }
+                    heard = Instant::now();
+                    continue;
+                }
                 if let Keep::Stream(consume) = &mut keep {
                     if let Err(error) = consume(&bytes) {
                         break Err(error);
@@ -1063,14 +1353,23 @@ fn receive_output(
                 }
             }
             Ok(Piece::Err(bytes)) => {
-                heard = Instant::now();
+                // A noisy hook is not progress in the update-ref protocol.
+                if !matches!(keep, Keep::Dialogue(_)) {
+                    heard = Instant::now();
+                }
                 stderr.push(&bytes);
             }
             Ok(Piece::ReadFailed { stderr, kind }) if command.require_eof => {
                 let pipe = if stderr { "stderr" } else { "stdout" };
                 break Err(Error::Git(format!("could not read Git {pipe} ({kind:?})")));
             }
-            Ok(Piece::Closed | Piece::ReadFailed { .. }) => open -= 1,
+            Ok(Piece::Closed { stderr } | Piece::ReadFailed { stderr, .. }) => {
+                if !stderr && let Keep::Dialogue(consume) = &mut keep {
+                    consume(Dialogue::End);
+                    finishing.get_or_insert_with(Instant::now);
+                }
+                open -= 1;
+            }
             Err(mpsc::RecvTimeoutError::Timeout) if wait.is_zero() => {
                 break Ok(need_end.then(|| "its output did not close".into()));
             }
@@ -1084,6 +1383,10 @@ fn receive_output(
     let gave_up = match gave_up {
         Ok(why) => why,
         Err(error) => {
+            if matches!(keep, Keep::Dialogue(_)) {
+                log.done(None, &stdout, error.to_string().as_bytes());
+                return Err(error);
+            }
             if exited.is_none() {
                 kill_tree(child);
                 let _ = child.wait();
@@ -1153,7 +1456,7 @@ fn pump(pipe: Option<impl Read + Send + 'static>, stderr: bool, send: mpsc::Sync
                     return;
                 }
             }
-            let _ = send.send(Piece::Closed);
+            let _ = send.send(Piece::Closed { stderr });
         } else {
             let _ = send.send(Piece::ReadFailed {
                 stderr,
@@ -1943,7 +2246,7 @@ mod tests {
         let log = console::started(dir.path(), &command.display());
         let (mut child, log) = start(command_in(dir.path(), &command), false, log).unwrap();
         assert!(child.wait().unwrap().success());
-        receive_output(&mut child, &command, log, receive, Some(&AtomicBool::new(stop)), keep)
+        receive_output(&mut child, &command, log, &receive, Some(&AtomicBool::new(stop)), keep)
     }
 
     #[test]
@@ -2079,7 +2382,7 @@ mod tests {
         }
         for stop in [false, true] {
             let (send, receive) = mpsc::sync_channel(16);
-            send.send(Piece::Closed).unwrap();
+            send.send(Piece::Closed { stderr: false }).unwrap();
             drop(send);
             let result = after_exit(receive, true, stop, Keep::All(MAX_OUTPUT_BYTES));
             if stop {
@@ -2099,7 +2402,7 @@ mod tests {
                 &mut child,
                 &command,
                 log,
-                pumps("patch", Some(false)),
+                &pumps("patch", Some(false)),
                 None,
                 Keep::All(MAX_OUTPUT_BYTES),
             );
@@ -2116,14 +2419,14 @@ mod tests {
             if more {
                 send.send(Piece::Out(b" end".to_vec())).unwrap();
             }
-            send.send(Piece::Closed).unwrap();
+            send.send(Piece::Closed { stderr: false }).unwrap();
             send.send(if fail {
                 Piece::ReadFailed {
                     stderr: true,
                     kind: std::io::ErrorKind::Other,
                 }
             } else {
-                Piece::Closed
+                Piece::Closed { stderr: true }
             })
             .unwrap();
             let mut bytes = Vec::new();
@@ -2238,6 +2541,101 @@ mod tests {
             .unwrap();
         assert!(!out.cut && out.success);
         assert!(out.stdout.starts_with(b"git version"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_queues_abort_before_prepare_without_waiting_for_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let cmd = GitCommand::new([
+            "-c",
+            "read request; read decision; echo $decision > received; sleep 1.2",
+        ])
+        .program("sh")
+        .quiet_limit(Duration::from_secs(10));
+        let now = Instant::now();
+        let result = transaction(dir.path(), &cmd, "start\n", &AtomicBool::new(true), |_, _| {
+            panic!("unexpected reply")
+        });
+        let elapsed = now.elapsed();
+        assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+        assert_eq!(std::fs::read_to_string(dir.path().join("received")).unwrap(), "abort\n");
+        assert!(matches!(result,Err(Error::Git(message)) if message.contains("not confirmed")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn silent_reference_transaction_returns_before_the_child_or_writer_finishes() {
+        for (phase, stop) in [
+            ("prepare", false),
+            ("commit", false),
+            ("blocked input", false),
+            ("prepare", true),
+            ("commit", true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let script = r#"
+wait_for_release() {
+    i=0
+    while ! test -f resume && test $i -lt 100; do sleep 0.02; i=$((i+1)); done
+    test -f resume || touch expired
+}
+if test "$0" = 'blocked input'; then wait_for_release; fi
+read request
+if test "$0" = prepare; then wait_for_release; fi
+echo prepared
+read decision
+if test "$0" = commit; then wait_for_release; fi
+echo "$decision" > received
+echo ok
+touch done
+"#;
+            let cmd = GitCommand::new(["-c", script, phase])
+                .program("sh")
+                .quiet_limit(Duration::from_millis(300));
+            let request = if phase == "blocked input" {
+                "x".repeat(512 * 1024) + "\n"
+            } else {
+                "start\n".into()
+            };
+            let now = Instant::now();
+            let cancel = AtomicBool::new(stop && phase == "prepare");
+            let result = transaction(dir.path(), &cmd, &request, &cancel, |_, _| {
+                cancel.store(stop, Ordering::Release);
+                Ok(Some(b"commit\n"))
+            });
+            std::fs::write(dir.path().join("resume"), "").unwrap();
+            assert!(
+                now.elapsed() < Duration::from_secs(2),
+                "{phase}, stop={stop}: {result:?}"
+            );
+            assert!(
+                matches!(&result, Err(Error::Git(message)) if message.contains("not confirmed")),
+                "{phase}: {result:?}"
+            );
+            while !dir.path().join("done").exists() {
+                assert!(now.elapsed() < Duration::from_secs(5), "child never finished {phase}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!dir.path().join("expired").exists());
+            let expected = if phase == "commit" { "commit\n" } else { "abort\n" };
+            assert_eq!(std::fs::read_to_string(dir.path().join("received")).unwrap(), expected);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn malformed_or_truncated_transaction_replies_close_stdin_with_abort() {
+        for response in ["printf malformed", "exec 1>&-"] {
+            let dir = tempfile::tempdir().unwrap();
+            let script = format!("read request; {response}; read decision; echo $decision > received; cat >/dev/null");
+            let cmd = GitCommand::new(["-c", &script]).program("sh");
+            let result = transaction(dir.path(), &cmd, "start\n", &AtomicBool::new(false), |_, _| {
+                Err(Error::Git("Bad reply".into()))
+            });
+            assert_eq!(std::fs::read_to_string(dir.path().join("received")).unwrap(), "abort\n");
+            assert!(result.is_err());
+        }
     }
 
     #[cfg(unix)]

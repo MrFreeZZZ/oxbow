@@ -229,6 +229,18 @@ impl Repo {
 /// Read one folder: its changed files, and for a submodule what it has checked out. A failing
 /// `git status` is part of the state; only a stop is an error.
 fn read_folder(folder: &Folder) -> Result<FolderState> {
+    if folder.submodule
+        && let Err(error) = crate::storage::Storage::read(&folder.dir)
+    {
+        cli::check_stop()?;
+        return Ok(FolderState {
+            path: folder.path.clone(),
+            submodule: true,
+            changed: None,
+            status_error: Some(error.to_string()),
+            checkout: None,
+        });
+    }
     let checkout = folder
         .submodule
         .then(|| crate::submodules::read_checkout(&folder.dir, folder.recorded.as_deref()));
@@ -257,6 +269,7 @@ fn stamp(dir: &Path, what: impl Hash) -> u64 {
     let meta = |path: PathBuf| std::fs::metadata(path).ok().map(|m| (m.len(), m.modified().ok()));
     if let Some(git) = git_dir(dir) {
         std::fs::read(git.join("HEAD")).ok().hash(&mut hasher);
+        std::fs::read(git.join("reftable/tables.list")).ok().hash(&mut hasher);
         meta(git.join("index")).hash(&mut hasher);
         meta(git.join("logs").join("HEAD")).hash(&mut hasher);
     }

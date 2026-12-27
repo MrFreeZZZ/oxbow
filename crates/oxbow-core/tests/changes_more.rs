@@ -621,3 +621,44 @@ fn a_textconv_driver_leaves_the_hunks_as_the_file_has_them() {
         "foo before\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn disabled_hook_is_not_blamed_for_cleanup() {
+    if !support::git_at_least(2, 98) {
+        eprintln!("Git before 2.98 does not disable hookdir hooks");
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let mut fx = Fixture::new();
+    fx.commit("a", "base", "Root");
+    fx.write(".git/hooks/pre-commit", "#!/bin/sh\ntouch .git/ran\nexit 1\n");
+    std::fs::set_permissions(
+        fx.path().join(".git/hooks/pre-commit"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    fx.git(&["config", "hook.pre-commit.enabled", "false"]);
+    fx.git(&["config", "commit.cleanup", "bad-value"]);
+    fx.write("a", "new");
+    fx.git(&["add", "a"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let action = Action::Commit {
+        message: "Example".into(),
+        amend: false,
+        empty: false,
+        no_verify: false,
+        secret_approval: None,
+        skip_checks: false,
+        sign_off: false,
+        changelist: None,
+    };
+    let err = repo.perform(&action).unwrap_err();
+    let failure = repo.explain_failure(&action, &err);
+    assert!(failure.output.contains("cleanup"));
+    assert_ne!(failure.kind, FailureKind::Hook);
+    assert!(failure.hook.is_none());
+    fx.git(&["config", "--unset", "commit.cleanup"]);
+    repo.perform(&action).unwrap();
+    assert!(!fx.path().join(".git/ran").exists());
+}

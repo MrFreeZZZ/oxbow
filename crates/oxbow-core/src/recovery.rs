@@ -47,6 +47,9 @@ pub(crate) fn stash_shape(repo: &gix::Repository, parents: &[String]) -> bool {
 fn blob_header(repo: &gix::Repository, id: &str) -> Result<(gix::ObjectId, u64)> {
     check_stop()?;
     let oid = gix::ObjectId::from_hex(id.as_bytes()).map_err(Error::git)?;
+    if oid.kind() != repo.object_hash() {
+        return Err(Error::Git("Incompatible object format.".into()));
+    }
     let header = repo.find_header(oid).map_err(Error::git)?;
     if header.kind() != gix::object::Kind::Blob {
         return Err(Error::Git("Only file contents can be previewed or saved.".into()));
@@ -127,7 +130,7 @@ impl Repo {
     }
 
     pub(crate) fn check_recovered_stash(&self, id: &str) -> Result<()> {
-        if self.stashes()?.iter().any(|s| s.id == id) {
+        if self.stashes()?.iter().any(|s| s.id.eq_ignore_ascii_case(id)) {
             return Err(Error::Git("This stash is already in Stashes.".into()));
         }
         let repo = self.local();

@@ -12,6 +12,9 @@ use crate::remote::Tracking;
 #[derive(Clone)]
 pub struct Repo {
     shared: gix::ThreadSafeRepository,
+    reftable: bool,
+    storage_stamp: Option<u64>,
+    object_hash: gix::hash::Kind,
     workdir: PathBuf,
     diff: DiffOptions,
     /// The changed files of the commit read last, shared by every clone.
@@ -115,9 +118,252 @@ pub(crate) fn branch_label(reference: &str) -> &str {
         .unwrap_or(reference)
 }
 
+/// Additional state from the very same reftable iteration as History's refs.
+#[derive(Default)]
+pub(crate) struct Roots {
+    pub head: Option<HeadInfo>,
+    pub stash: bool,
+    pub remote: bool,
+    operations: std::collections::HashMap<String, RefTarget>,
+    verify_individually: bool,
+}
+
+impl Roots {
+    pub fn operation(&self, name: &str) -> Result<Option<String>> {
+        match self.operations.get(name) {
+            None => Ok(None),
+            Some(RefTarget::Direct(id)) => Ok(Some(id.clone())),
+            Some(RefTarget::Symbolic(_)) => Err(Error::Git(format!("Invalid symbolic {name}"))),
+        }
+    }
+
+    fn observe(&mut self, name: &str, id: gix::ObjectId, symref: &str) {
+        match name {
+            "HEAD" => {
+                self.head = Some(HeadInfo {
+                    branch: (!symref.is_empty()).then(|| branch_label(symref).to_owned()),
+                    commit: Some(id.to_string()),
+                })
+            }
+            "refs/stash" => self.stash = true,
+            "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "REBASE_HEAD" => {
+                let target = if symref.is_empty() {
+                    RefTarget::Direct(id.to_string())
+                } else {
+                    RefTarget::Symbolic(symref.to_owned())
+                };
+                self.operations.insert(name.to_owned(), target);
+            }
+            _ if name.starts_with("refs/remotes/") => self.remote = true,
+            _ => {}
+        }
+    }
+}
+
+/// Walk only tree objects. Keep paths as bytes and allocate only for subtrees.
+/// A caller can stop once it knows the answer.
+pub(crate) fn visit_tree(
+    repo: &gix::Repository,
+    root: gix::ObjectId,
+    mut visit: impl FnMut(&[u8], &gix::object::tree::EntryRef<'_, '_>) -> Result<bool>,
+) -> Result<bool> {
+    let mut pending = vec![(root, Vec::new())];
+    while let Some((id, prefix)) = pending.pop() {
+        let tree = repo.find_tree(id).map_err(Error::git)?;
+        for entry in tree.iter() {
+            crate::cli::check_stop()?;
+            let entry = entry.map_err(Error::git)?;
+            if entry.mode().is_tree() {
+                let mut path = prefix.clone();
+                path.extend_from_slice(entry.filename());
+                path.push(b'/');
+                pending.push((entry.object_id(), path));
+            } else if visit(&prefix, &entry)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) const OBJECT_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefTarget {
+    Direct(String),
+    Symbolic(String),
+}
+
 impl Repo {
+    pub(crate) fn object_hash(&self) -> gix::hash::Kind {
+        self.object_hash
+    }
+
+    pub(crate) fn empty_tree_id(&self) -> String {
+        gix::ObjectId::empty_tree(self.object_hash()).to_string()
+    }
+
+    pub(crate) fn is_full_oid(&self, value: &str) -> bool {
+        value.len() == self.object_hash().len_in_hex()
+            && value.bytes().all(|c| c.is_ascii_hexdigit())
+            && value.bytes().any(|c| c != b'0')
+    }
+
+    /// The reference itself, including dangling symrefs and unpeeled annotated tags.
+    pub fn read_ref_target(&self, name: &str) -> Result<Option<RefTarget>> {
+        use crate::cli::GitCommand;
+        if !(name.starts_with("refs/") || matches!(name, "HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "REBASE_HEAD")) {
+            return Err(Error::Git(format!("Expected a full reference name: {name}")));
+        }
+        if crate::config::git_at_least(2, 46) {
+            let exists = self.spawn(&GitCommand::new(["show-ref", "--exists", name]), None)?;
+            match exists.status.code() {
+                Some(2) => return Ok(None),
+                Some(0) => {}
+                _ => return Err(Error::Git(format!("Couldn’t read {name}"))),
+            }
+        }
+        let immediate = crate::config::git_at_least(2, 39);
+        let mut args = vec!["symbolic-ref", "--quiet"];
+        if immediate {
+            args.push("--no-recurse");
+        }
+        args.push(name);
+        let symbolic = self.spawn(&GitCommand::new(args), None)?;
+        match symbolic.status.code() {
+            Some(0) => {
+                if !immediate {
+                    // Older Git follows the whole chain. Read the first link from
+                    // the files backend, never return the final branch in its place.
+                    let local = self.local();
+                    let reference = local.find_reference(name).map_err(Error::git)?;
+                    if reference.name().as_bstr() == name
+                        && let gix::refs::TargetRef::Symbolic(link) = reference.target()
+                        && link.as_bstr().starts_with(b"refs/")
+                    {
+                        return Ok(Some(RefTarget::Symbolic(
+                            link.as_bstr().to_str().map_err(Error::git)?.into(),
+                        )));
+                    }
+                    return Err(Error::Git(format!("Invalid symbolic reference {name}")));
+                }
+                let target = String::from_utf8(symbolic.stdout)
+                    .map_err(Error::git)?
+                    .trim_end()
+                    .to_owned();
+                if target.starts_with("refs/") {
+                    return Ok(Some(RefTarget::Symbolic(target)));
+                }
+                return Err(Error::Git(format!("Invalid symbolic reference {name}")));
+            }
+            Some(1) => {}
+            _ => return Err(Error::Git(format!("Couldn’t read {name}"))),
+        }
+        let out = self.spawn(
+            &GitCommand::new(["rev-parse", "--verify", "--quiet", "--end-of-options", name]),
+            None,
+        )?;
+        if out.status.code() == Some(1) && !crate::config::git_at_least(2, 46) && out.stderr.is_empty() {
+            return Ok(None);
+        }
+        let id = String::from_utf8(out.stdout).map_err(Error::git)?.trim_end().to_owned();
+        if out.status.success() && self.is_full_oid(&id) {
+            Ok(Some(RefTarget::Direct(id)))
+        } else {
+            Err(Error::Git(format!("Couldn’t resolve {name}")))
+        }
+    }
+
+    pub(crate) fn direct_ref(&self, name: &str) -> Result<Option<String>> {
+        match self.read_ref_target(name)? {
+            Some(RefTarget::Direct(id)) => Ok(Some(id)),
+            None => Ok(None),
+            Some(RefTarget::Symbolic(target)) => Err(Error::Changed(format!(
+                "{name} now points to {target}. Both references were left unchanged."
+            ))),
+        }
+    }
+
+    /// for-each-ref omits dangling symrefs. Require one exact negative
+    /// answer per name, without even a warning about a broken link.
+    pub(crate) fn confirm_missing<'a>(&self, names: impl Iterator<Item = &'a str>) -> Result<bool> {
+        let mut input = String::new();
+        let mut expected = String::new();
+        for name in names {
+            input.push_str(name);
+            input.push('\n');
+            expected.push_str(name);
+            expected.push_str(" missing\n");
+        }
+        if input.is_empty() {
+            return Ok(true);
+        }
+        let check = crate::cli::GitCommand::new(["--no-replace-objects", "cat-file", "--batch-check=%(objectname)"])
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("LC_ALL", "C")
+            .require_eof();
+        let out = self.run_with_input(&check, Some(input.as_bytes()))?;
+        Ok(out.stderr.is_empty() && out.stdout == expected)
+    }
+
+    pub(crate) fn snapshot_operation_ref(&self, roots: Option<&Roots>, name: &str) -> Result<Option<String>> {
+        match roots {
+            Some(roots) if !roots.verify_individually => roots.operation(name),
+            _ => self.operation_ref(name),
+        }
+    }
+
+    pub(crate) fn operation_ref(&self, name: &str) -> Result<Option<String>> {
+        if self.uses_reftable() {
+            return self.direct_ref(name);
+        }
+        match std::fs::read_to_string(self.git_dir().join(name)) {
+            Ok(raw) if self.is_full_oid(raw.trim()) => Ok(Some(raw.trim().to_owned())),
+            Ok(_) => self.direct_ref(name),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(Error::git(err)),
+        }
+    }
+
+    pub(crate) fn head_tree<'a>(&self, local: &'a gix::Repository) -> Result<Option<gix::Tree<'a>>> {
+        if !self.uses_reftable() {
+            return self.tree_at_head(local, &self.head()?);
+        }
+        // Only the commit is needed. Ask for the worktree's root ref directly, without
+        // resolving branch names or interpreting the placeholder HEAD in the gitdir.
+        let out = self.run(&crate::cli::GitCommand::new([
+            "for-each-ref",
+            "--include-root-refs",
+            "--format=%(objectname)",
+            "HEAD",
+        ]))?;
+        if !out.stderr.is_empty() {
+            return Err(Error::Git(out.stderr));
+        }
+        let id = out.stdout.trim_end();
+        if id.is_empty() {
+            return Ok(None);
+        }
+        self.commit_tree_by_id(local, id).map(Some)
+    }
+
+    pub(crate) fn tree_at_head<'a>(
+        &self,
+        local: &'a gix::Repository,
+        head: &HeadInfo,
+    ) -> Result<Option<gix::Tree<'a>>> {
+        let Some(id) = &head.commit else { return Ok(None) };
+        self.commit_tree_by_id(local, id).map(Some)
+    }
+
+    fn commit_tree_by_id<'a>(&self, local: &'a gix::Repository, id: &str) -> Result<gix::Tree<'a>> {
+        if !self.is_full_oid(id) {
+            return Err(Error::UnknownCommit(id.to_owned()));
+        }
+        let id = gix::ObjectId::from_hex(id.as_bytes()).map_err(Error::git)?;
+        local.find_commit(id).map_err(Error::git)?.tree().map_err(Error::git)
+    }
+
     pub(crate) fn has_ref(&self, name: &str) -> bool {
         self.run(&crate::cli::GitCommand::new(["show-ref", "--verify", "--quiet", name]))
             .is_ok()
@@ -146,22 +392,33 @@ impl Repo {
     /// Open the repository that contains `path`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        let shared = gix::ThreadSafeRepository::discover(path).map_err(|_| {
-            let path = path.display().to_string();
-            // gix reads SHA-1 repositories only. Git can say what a repository it opens uses.
-            let format = crate::cli::run_in(
-                Path::new(&path),
-                &crate::cli::GitCommand::new(["rev-parse", "--show-object-format"]),
-                None,
-            );
-            match format {
-                Ok(out) if out.stdout.trim() == "sha256" => Error::Sha256 { path },
-                _ => Error::NotARepository { path },
+        let selected = crate::config::program();
+        let storage = match crate::storage::Storage::read(path) {
+            Err(Error::Command { code: Some(128), .. }) if !crate::storage::has_marker(path)? => {
+                return Err(Error::NotARepository {
+                    path: path.display().to_string(),
+                });
             }
-        })?;
+            other => other?,
+        };
+        let shared = gix::ThreadSafeRepository::discover(path).map_err(Error::git)?;
+        storage.verify(&shared)?;
+        let stamp = crate::storage::stamp(&shared);
+        if selected != crate::config::program() {
+            return Err(Error::Changed("Git changed while opening the repository.".into()));
+        }
+        Self::from_shared(shared, storage.reftable, stamp)
+    }
+
+    fn from_shared(shared: gix::ThreadSafeRepository, reftable: bool, storage_stamp: Option<u64>) -> Result<Self> {
         let workdir = shared.work_dir().ok_or(Error::Bare)?.to_path_buf();
+        let local = shared.to_thread_local();
+        crate::storage::verify_layout(&local, reftable)?;
         Ok(Repo {
+            object_hash: local.object_hash(),
             shared,
+            reftable,
+            storage_stamp,
             workdir,
             diff: DiffOptions::default(),
             changes: Default::default(),
@@ -185,7 +442,24 @@ impl Repo {
     /// files, the change lists last read, and which commits are unpushed; and, while its Git
     /// folder is still the same one, where git keeps its files.
     pub fn reopen(&self) -> Result<Self> {
-        let mut fresh = Repo::open(&self.workdir)?;
+        let mut fresh = if self.storage_stamp.is_some()
+            && let Ok(shared) = gix::ThreadSafeRepository::discover(&self.workdir)
+            && crate::storage::stamp(&shared) == self.storage_stamp
+        {
+            Self::from_shared(shared, self.reftable, self.storage_stamp)?
+        } else {
+            let mut repo = Repo::open(&self.workdir)?;
+            if repo.storage_stamp != self.storage_stamp
+                || repo.reftable != self.reftable
+                || repo.object_hash != self.object_hash
+                || repo.shared.objects_dir() != self.shared.objects_dir()
+                || repo.shared.git_dir() != self.shared.git_dir()
+            {
+                repo.diff = self.diff;
+                return Ok(repo);
+            }
+            repo
+        };
         if fresh.workdir == self.workdir {
             fresh.untracked = self.untracked.clone();
             fresh.changes = self.changes.clone();
@@ -238,18 +512,11 @@ impl Repo {
     }
 
     pub(crate) fn uses_reftable(&self) -> bool {
-        self.shared
-            .refs
-            .common_dir()
-            .unwrap_or_else(|| self.shared.git_dir())
-            .join("reftable/tables.list")
-            .is_file()
+        self.reftable
     }
 
     pub fn head(&self) -> Result<HeadInfo> {
-        let repo = self.local();
-        let name = repo.head_name();
-        if name.is_err() && self.uses_reftable() {
+        if self.uses_reftable() {
             // The on-disk HEAD is a placeholder for the files backend.
             let read = |args: &[&str]| -> Result<Option<String>> {
                 let out = self.spawn(&crate::cli::GitCommand::new(args.iter().copied()), None)?;
@@ -264,7 +531,9 @@ impl Repo {
                 commit: read(&["rev-parse", "--verify", "--quiet", "HEAD"])?,
             });
         }
-        let branch = name
+        let repo = self.local();
+        let branch = repo
+            .head_name()
             .map_err(Error::git)?
             .map(|name| name.shorten().to_str_lossy().into_owned());
         let commit = repo.head_id().ok().map(|id| id.to_string());
@@ -274,35 +543,62 @@ impl Repo {
     /// All local branches, remote branches and tags. Symbolic refs like `origin/HEAD` are skipped.
     pub fn refs(&self) -> Result<Vec<RefInfo>> {
         let repo = self.local();
-        self.read_refs(&repo, |_, _| {})
+        self.read_refs(&repo, None, |_, _| {})
     }
 
     /// Read direct object IDs, including unpeeled tags. The files backend in gix
     /// sees an empty iterator on reftable, even for a populated repository.
     pub(crate) fn table_refs(&self, mut visit: impl FnMut(&str, gix::ObjectId, bool)) -> Result<()> {
-        self.read_raw_records(
-            &crate::cli::GitCommand::new(["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)"]),
-            None,
-            |line| {
-                let line = std::str::from_utf8(line)
-                    .map_err(Error::git)?
-                    .trim_end_matches(['\r', '\n']);
-                let invalid = || Error::Git("Could not read all repository references.".into());
-                let (name, rest) = line.split_once('\0').ok_or_else(invalid)?;
-                let (id, symbolic) = rest.split_once('\0').ok_or_else(invalid)?;
-                visit(
-                    name,
-                    gix::ObjectId::from_hex(id.as_bytes()).map_err(Error::git)?,
-                    !symbolic.is_empty(),
-                );
-                Ok(())
-            },
-        )
+        self.visit_refs(None, &[], &mut visit)
+    }
+
+    /// Read both parts of HEAD before status without two separate commands.
+    pub(crate) fn overview_head(&self) -> Result<HeadInfo> {
+        if self.uses_reftable() {
+            let mut roots = Roots::default();
+            self.visit_refs(Some(&mut roots), &["HEAD"], |_, _, _| {})?;
+            if let Some(head) = roots.head {
+                return Ok(head);
+            }
+        }
+        self.head()
+    }
+
+    fn visit_refs(
+        &self,
+        mut roots: Option<&mut Roots>,
+        patterns: &[&str],
+        mut visit: impl FnMut(&str, gix::ObjectId, bool),
+    ) -> Result<()> {
+        let mut args = vec!["for-each-ref"];
+        if roots.is_some() {
+            args.push("--include-root-refs");
+        }
+        args.push("--format=%(refname)%00%(objectname)%00%(symref)");
+        args.extend_from_slice(patterns);
+        self.read_raw_records(&crate::cli::GitCommand::new(args).require_eof(), None, |line| {
+            let invalid = || Error::Git("Could not read all repository references.".into());
+            let line = std::str::from_utf8(line.strip_suffix(b"\n").ok_or_else(invalid)?)
+                .map_err(Error::git)?
+                .trim_end_matches('\r');
+            let (name, rest) = line.split_once('\0').ok_or_else(invalid)?;
+            let (id, symbolic) = rest.split_once('\0').ok_or_else(invalid)?;
+            if !self.is_full_oid(id) || name.is_empty() || symbolic.contains('\0') {
+                return Err(invalid());
+            }
+            let object = gix::ObjectId::from_hex(id.as_bytes()).map_err(Error::git)?;
+            if let Some(state) = roots.as_deref_mut() {
+                state.observe(name, object, symbolic);
+            }
+            visit(name, object, !symbolic.is_empty());
+            Ok(())
+        })
     }
 
     pub(crate) fn read_refs(
         &self,
         repo: &gix::Repository,
+        roots: Option<&mut Roots>,
         mut tag_object: impl FnMut(&str, gix::ObjectId),
     ) -> Result<Vec<RefInfo>> {
         let label = |name: &gix::refs::FullNameRef| {
@@ -331,7 +627,8 @@ impl Repo {
             });
         };
         if self.uses_reftable() {
-            self.table_refs(|name, object, symbolic| {
+            let mut roots = roots;
+            self.visit_refs(roots.as_deref_mut(), &[], |name, object, symbolic| {
                 if symbolic {
                     return;
                 }
@@ -350,6 +647,23 @@ impl Repo {
                     _ => {}
                 }
             })?;
+            if let Some(state) = roots {
+                let absent = ["CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "refs/stash"]
+                    .into_iter()
+                    .filter(|&name| match name {
+                        "refs/stash" => !state.stash,
+                        "REVERT_HEAD" if state.operations.contains_key("CHERRY_PICK_HEAD") => false,
+                        _ => !state.operations.contains_key(name),
+                    });
+                // A short name might name a tag, or a root could be dangling.
+                // Fall back to the exact readers only in that case.
+                if !self.confirm_missing(absent)? {
+                    state.verify_individually = true;
+                    if !state.stash {
+                        state.stash = self.direct_ref("refs/stash")?.is_some();
+                    }
+                }
+            }
         } else {
             let platform = repo.references().map_err(Error::git)?;
             for reference in platform.all().map_err(Error::git)? {
@@ -375,8 +689,22 @@ impl Repo {
 
     /// Names of the configured remotes.
     pub fn remotes(&self) -> Vec<String> {
-        let repo = self.local();
+        let Ok(repo) = self.display_repo(None) else {
+            return Vec::new();
+        };
+        if crate::config::needs_git(&repo, "remote.") {
+            return self.checked_remotes().unwrap_or_default();
+        }
         repo.remote_names().iter().map(|name| name.to_string()).collect()
+    }
+
+    pub(crate) fn checked_remotes(&self) -> Result<Vec<String>> {
+        Ok(self
+            .run(&crate::cli::GitCommand::new(["remote"]))?
+            .stdout
+            .lines()
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Stash entries, newest (`stash@{0}`) first.
@@ -462,7 +790,7 @@ pub(crate) fn split_stash_message(message: &str) -> (Option<String>, String) {
     // A stash saved without a message reads "WIP on main: 1a2b3c4 Its summary": the id is the
     // commit it was made on, which is shown next to the stash anyway.
     let text = match text.split_once(' ') {
-        Some((id, summary)) if wip && (7..=40).contains(&id.len()) && id.chars().all(|c| c.is_ascii_hexdigit()) => {
+        Some((id, summary)) if wip && (7..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_hexdigit()) => {
             summary
         }
         _ => text,

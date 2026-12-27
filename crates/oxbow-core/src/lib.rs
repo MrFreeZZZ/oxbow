@@ -38,6 +38,7 @@ pub mod plan;
 pub mod protect;
 pub mod pulls;
 pub mod recovery;
+mod ref_transaction;
 pub mod reflog;
 pub mod remote;
 pub mod repo;
@@ -53,6 +54,7 @@ pub mod split;
 pub mod ssh;
 pub mod stack;
 pub mod stash;
+mod storage;
 pub mod submodules;
 pub mod suggestion;
 pub mod tags;
@@ -115,7 +117,7 @@ pub use submodules::{Checkout, Moved, Submodule, SubmoduleMove};
 pub use trust::{TrustFinding, TrustKind};
 pub use watch::{Changed, Watch};
 pub use worktree::{Side, WorkingTree};
-pub use worktrees::{GoneFolder, GoneWhy, GoneWorktree, Worktree, gone_folder, reconnect_folder};
+pub use worktrees::{GoneFolder, GoneFolders, GoneWhy, GoneWorktree, Worktree, gone_folder, reconnect_folder};
 
 /// Check a reference name before storing it outside Git.
 pub fn valid_reference(name: &str) -> bool {

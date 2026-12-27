@@ -2053,6 +2053,7 @@ dependencies = [
  "gix-macros",
  "gix-utils",
  "sha1dc",
+ "sha2",
 ]
 
 [[package]]
@@ -4382,6 +4383,7 @@ dependencies = [
  "proptest",
  "regex",
  "regex-syntax",
+ "rustix",
  "serde",
  "serde-saphyr",
  "serde_json",

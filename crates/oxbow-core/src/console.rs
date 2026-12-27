@@ -376,6 +376,7 @@ pub fn note(note: impl Into<String>) {
 
 /// A process that started, for [`Started::done`] to log once it is over.
 pub(crate) struct Started {
+    probe: bool,
     display: String,
     dir: PathBuf,
     time: i64,
@@ -387,6 +388,7 @@ pub(crate) struct Started {
 /// Note that `display` starts in `dir`.
 pub(crate) fn started(dir: &Path, display: &str) -> Started {
     let started = Started {
+        probe: false,
         display: mask(display),
         dir: dir.to_path_buf(),
         time: now_ms(),
@@ -410,10 +412,23 @@ pub(crate) fn started(dir: &Path, display: &str) -> Started {
 }
 
 impl Started {
+    /// Storage must be verified before the first write, including the repository console log.
+    pub(crate) fn storage_probe() -> Self {
+        Self {
+            probe: true,
+            display: String::new(),
+            dir: PathBuf::new(),
+            time: now_ms(),
+            at: Instant::now(),
+            role: None,
+            unkept: true,
+        }
+    }
+
     /// Publish a snapshot only when this work has a live observer. Ordinary reads keep
     /// their existing cost; snapshots have the same masking and limits as the saved log.
     pub(crate) fn update(&self, output: &Output) {
-        if !OBSERVER.with(|slot| slot.borrow().is_some()) {
+        if self.probe || !OBSERVER.with(|slot| slot.borrow().is_some()) {
             return;
         }
         let live = OPEN.with(|slot| {
@@ -486,6 +501,9 @@ impl Started {
     }
 
     fn log(self, code: Option<i32>, stopped: bool, output: Output) {
+        if self.probe {
+            return;
+        }
         let mut ran = self.ran(code, stopped, output);
         if let Some(helpers) = HELPING.with(|helping| helping.borrow().clone()) {
             helpers
@@ -508,8 +526,15 @@ impl Started {
             if open.entry.kind != EntryKind::Read && self.role.is_none() {
                 ran.role = Some("check".into());
             }
-            match open.entry.commands.last_mut() {
-                Some(last) if last.running => *last = ran,
+            // A prepared ref transaction can run checks while update-ref is waiting.
+            match open
+                .entry
+                .commands
+                .iter_mut()
+                .rev()
+                .find(|c| c.running && c.display == ran.display)
+            {
+                Some(last) => *last = ran,
                 _ => open.entry.commands.push(ran),
             }
             (open.entry.kind != EntryKind::Read).then(|| (open.repo.clone(), open.log.clone(), open.entry.clone()))

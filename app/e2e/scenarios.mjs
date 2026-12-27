@@ -18,7 +18,7 @@ import { operationLogScenarios, savedFilesScenario, standaloneFiles } from "./op
 import customComparison from "./custom-comparison.mjs";
 import fileHistoryCompare from "./file-history-compare.mjs";
 import themes from "./themes.mjs";
-import { git, read, rebaseInConflict, repo, submodulesOneFails, withWorktree, write } from "./fixtures.mjs";
+import { bareGit, git, read, rebaseInConflict, repo, submodulesOneFails, withWorktree, write } from "./fixtures.mjs";
 
 /** Waits until `test()` gives something truthy, and gives it back. */
 async function eventually(test, what, ms = 10_000) {
@@ -685,7 +685,7 @@ export const SCENARIOS = [
       });
       assert.equal(git(dir, "log", "-1", "--format=%s"), "Review this local change");
       assert.equal(git(dir, "rev-parse", "HEAD^"), before);
-      assert.equal(git(remote, "rev-parse", "main"), before);
+      assert.equal(bareGit(remote, "rev-parse", "main"), before);
     },
   },
   themes,
@@ -815,8 +815,8 @@ export const SCENARIOS = [
       // Keep the split tips stable even if a background fetch runs during the test.
       const origin = `${ctx.dir}/origin.git`;
       git(dir, "clone", "--bare", dir, origin);
-      git(origin, "branch", "docs/release-workflow-for-desktop", "HEAD~1");
-      git(origin, "branch", "feature/ui", "HEAD~4");
+      bareGit(origin, "branch", "docs/release-workflow-for-desktop", "HEAD~1");
+      bareGit(origin, "branch", "feature/ui", "HEAD~4");
       git(dir, "remote", "add", "origin", origin);
       git(dir, "fetch", "origin");
       git(dir, "update-ref", "refs/remotes/upstream/docs/release-workflow-for-desktop", "HEAD~1");

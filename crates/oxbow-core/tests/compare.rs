@@ -122,7 +122,13 @@ fn comparison_base_notices_remote_head_appearing_without_a_branch_moving() {
     assert_eq!(updated.comparison_base.as_deref(), Some("refs/remotes/origin/stable"));
     let same = read(&mut cache, 2);
     assert_eq!(same.comparison_base, updated.comparison_base);
-    assert!(same.reads.is_empty());
+    if fx.path().join(".git/reftable").is_dir() {
+        let (fetch, rest) = same.reads.split_last().unwrap();
+        assert!(fetch.starts_with("git log -g --remotes "), "{fetch}");
+        support::quiet_reads(&fx, rest);
+    } else {
+        assert!(same.reads.is_empty());
+    }
 }
 
 #[test]
@@ -157,7 +163,10 @@ fn comparison_base_falls_back_to_remote_head_only_and_skips_detached_head() {
 
 /// main and feature split at `base`; each has its own commits after that.
 fn diverged() -> (Fixture, String, String, String) {
-    let mut fx = Fixture::new();
+    diverged_in(Fixture::new())
+}
+
+fn diverged_in(mut fx: Fixture) -> (Fixture, String, String, String) {
     let base = fx.commit("shared.txt", "one\n", "Base");
     fx.git(&["switch", "-q", "-c", "feature"]);
     fx.commit("feature.txt", "new\n", "Add feature");
@@ -425,7 +434,7 @@ fn annotated_tag_object_id_compares_its_commit() {
 
 #[test]
 fn abbreviated_commit_id_ignores_a_colliding_blob() {
-    let (mut fx, _, main, feature) = diverged();
+    let (mut fx, _, main, feature) = diverged_in(Fixture::legacy_ids());
     let prefix = &feature[..4];
     // This blob shares the first four hex digits of the fixture's feature tip.
     fx.write("collision.txt", "compare collision 71025\n");

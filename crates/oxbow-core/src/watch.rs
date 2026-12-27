@@ -565,10 +565,11 @@ fn git_kind(relative: &Path) -> Kind {
             match rest.clone().last().and_then(|part| part.to_str()) {
                 Some("index") => Kind::Index,
                 Some("HEAD" | "packed-refs") => Kind::Git,
-                _ if rest.any(|part| part == "refs") => Kind::Git,
+                _ if rest.any(|part| part == "refs" || part == "reftable") => Kind::Git,
                 _ => Kind::Nothing,
             }
         }
+        (Some("reftable"), _) => Kind::Git,
         (Some("index"), None) => Kind::Index,
         (Some("refs" | "packed-refs"), None) => Kind::Refs,
         (Some("refs"), Some(name)) => match name.to_str() {
@@ -620,6 +621,10 @@ mod tests {
     fn git_folder_paths() {
         let kind = |p: &str| git_kind(Path::new(p));
         assert_eq!(kind("HEAD"), Kind::Git);
+        assert_eq!(kind("reftable/tables.list"), Kind::Git);
+        assert_eq!(kind("worktrees/x/reftable/one.ref"), Kind::Git);
+        assert_eq!(kind("modules/lib/reftable/tables.list"), Kind::Git);
+        assert_eq!(kind("reftable/tables.list.lock"), Kind::Nothing);
         assert_eq!(kind("index"), Kind::Index);
         assert_eq!(kind("index.lock"), Kind::Nothing);
         assert_eq!(kind("refs/heads/main"), Kind::Git);

@@ -304,6 +304,12 @@ fn blame_can_look_past_whitespace_and_the_commits_of_git_blame_ignore_revs() {
     };
     let blame = repo.blame_with("f.txt", "HEAD", &off, &stop).unwrap();
     assert_eq!(owners(&blame), owners(&plain));
+    assert_eq!(
+        blame.command,
+        format!("git blame --no-ignore-revs-file {format} -- f.txt")
+    );
+    let copied = fx.git(&blame.command.split_whitespace().skip(1).collect::<Vec<_>>());
+    assert!(copied.starts_with(&format[..7]));
     assert!(!blame.ignore_revs.unwrap().used);
 }
 

@@ -76,6 +76,7 @@ export GIT_CONFIG_GLOBAL="$HOME/.gitconfig"
 git config --global user.name "Acceptance"
 git config --global user.email "acceptance@example.com"
 git config --global init.defaultBranch main
+git config --global safe.bareRepository explicit
 # The fixtures' submodules come from folders, which git refuses for submodules by default.
 git config --global protocol.file.allow always
 

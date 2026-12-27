@@ -90,7 +90,12 @@ fn neutral_dir() -> PathBuf {
 /// commits of its default branch where that needs no clone; `github` asks github.com.
 pub fn probe_remote(url: &str, github: &crate::github::Client) -> Result<RemoteProbe> {
     let url = check_url(url)?;
-    let command = crate::ssh::noninteractive(GitCommand::new(["ls-remote", "--symref", url]));
+    let mut args = vec!["ls-remote", "--symref"];
+    if crate::config::git_at_least(2, 98) {
+        args.push("--show-object-format");
+    }
+    args.push(url);
+    let command = crate::ssh::noninteractive(GitCommand::new(args));
     let cancel = Arc::new(AtomicBool::new(false));
     let timer = cancel.clone();
     std::thread::spawn(move || {
@@ -112,7 +117,9 @@ pub fn probe_remote(url: &str, github: &crate::github::Client) -> Result<RemoteP
         commits: None,
     };
     for line in out.stdout.lines() {
-        if let Some(rest) = line.strip_prefix("ref: refs/heads/") {
+        if let Some(hash) = line.strip_prefix("object-format: ") {
+            crate::storage::check_hash(hash)?;
+        } else if let Some(rest) = line.strip_prefix("ref: refs/heads/") {
             if let Some((branch, "HEAD")) = rest.split_once('\t') {
                 probe.default_branch = Some(branch.to_owned());
             }
@@ -141,11 +148,14 @@ fn local_commits(url: &str, branch: &str) -> Option<u64> {
         Some(rest) => crate::config::home_dir()?.join(rest),
         None => neutral_dir().join(path),
     };
-    let command = GitCommand::new([
+    let mut command = GitCommand::new([
         "rev-list".to_owned(),
         "--count".to_owned(),
         format!("refs/heads/{branch}"),
     ]);
+    if path.join("HEAD").is_file() && path.join("config").is_file() {
+        command.args.insert(0, "--git-dir=.".into());
+    }
     run_in(&path, &command, None).ok()?.stdout.trim().parse().ok()
 }
 
@@ -164,27 +174,118 @@ pub fn clone_command(options: &CloneOptions) -> Result<GitCommand> {
     Ok(GitCommand::new(args))
 }
 
-/// Clone, passing git's progress lines to `on_line`. A clone that fails or is stopped leaves
-/// nothing behind in a folder that did not exist before.
+/// Keep the public destination out of failure cleanup. Git may stop after creating files,
+/// and an unrelated process may replace the destination while it runs.
 pub fn clone(options: &CloneOptions, on_line: &mut dyn FnMut(OutputLine), cancel: &AtomicBool) -> Result<()> {
     let target = &options.path;
-    if target.file_name().is_none() {
-        return Err(Error::Git(format!("{} can't hold a clone", target.display())));
-    }
-    let existed = target.exists();
-    if existed && std::fs::read_dir(target).map_or(true, |mut entries| entries.next().is_some()) {
+    let parent = target
+        .parent()
+        .filter(|_| target.file_name().is_some())
+        .ok_or_else(|| Error::Git(format!("{} can't hold a clone", target.display())))?;
+    let existing = crate::storage::entry(target)?;
+    if existing
+        && (target.is_symlink() || std::fs::read_dir(target).map_or(true, |mut entries| entries.next().is_some()))
+    {
         return Err(Error::Git(format!(
             "{} already exists and is not empty",
             target.display()
         )));
     }
-    let command = crate::ssh::clone_askpass(clone_command(options)?.with_progress());
-    let result = run_streaming_in(&neutral_dir(), &command, on_line, cancel).map(|_| ());
-    if result.is_err() && !existed && target.exists() {
-        // Git cleans up after a failure, but not when it was stopped.
-        let _ = std::fs::remove_dir_all(target);
+    let mut cmd = crate::ssh::clone_askpass(clone_command(options)?.with_progress());
+    let expected = crate::storage::defaults(&neutral_dir(), true)?;
+    let private = if existing {
+        None
+    } else {
+        std::fs::create_dir_all(parent).map_err(Error::git)?;
+        let dir = tempfile::Builder::new()
+            .prefix(".oxbow-clone-")
+            .tempdir_in(parent)
+            .map_err(Error::git)?
+            .keep();
+        *cmd.args.last_mut().expect("clone destination") = dir.join("repo").display().to_string();
+        Some(dir)
+    };
+    let result = run_streaming_in(&neutral_dir(), &cmd, on_line, cancel);
+    if let Some(dir) = private {
+        let copy = dir.join("repo");
+        if let Err(e) = result {
+            if std::fs::remove_dir(&dir).is_err() {
+                return Err(Error::Git(format!("{e}. Files may remain in {}", dir.display())));
+            }
+            return Err(e);
+        }
+        publish_exclusive(&copy, target).map_err(|e| {
+            Error::Git(format!(
+                "Couldn’t move the clone to {}. The files are in {}. {e}",
+                target.display(),
+                copy.display()
+            ))
+        })?;
+        let _ = std::fs::remove_dir(dir);
+    } else {
+        result?;
     }
-    result
+    verify_new(target, expected).map_err(|e| {
+        Error::Git(format!(
+            "Cloned, but couldn’t open the repository. The files are in {}. {e}",
+            target.display()
+        ))
+    })
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn publish_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: the paths are NUL-terminated and live throughout the call.
+    let result = unsafe {
+        #[cfg(target_os = "macos")]
+        {
+            libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            libc::syscall(
+                libc::SYS_renameat2,
+                libc::AT_FDCWD,
+                from.as_ptr(),
+                libc::AT_FDCWD,
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        }
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+fn publish_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    // SAFETY: MoveFileW receives two NUL-terminated paths and never replaces an existing destination.
+    if unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileW(wide(from).as_ptr(), wide(to).as_ptr()) } == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn verify_new(path: &Path, expected: crate::storage::Defaults) -> Result<()> {
+    let repo = Repo::open(path)?;
+    if repo.uses_reftable() != expected.reftable
+        || expected.hash.is_some_and(|hash| repo.object_hash().to_string() != hash)
+        || repo.workdir().canonicalize().map_err(Error::git)? != path.canonicalize().map_err(Error::git)?
+    {
+        return Err(Error::Git(
+            "Git created a different repository or storage format than expected.".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Starter `.gitignore` files offered by New Repository, by key.
@@ -282,23 +383,24 @@ pub fn plan_new_repo(options: &NewRepoOptions) -> Result<NewRepoPlan> {
     if path.file_name().is_none() {
         return Err(Error::Git(format!("{} can't hold a repository", path.display())));
     }
-    let exists = path.is_dir();
-    if path.exists() && !exists {
+    let exists = crate::storage::entry(path)?;
+    if exists && !path.is_dir() {
         return Err(Error::Git(format!("{} is a file", path.display())));
     }
+    let parent = crate::storage::nearest_folder(path)?;
+    let repository = if crate::storage::has_marker(parent)? {
+        Some(Repo::open(parent)?.workdir().display().to_string())
+    } else {
+        crate::storage::defaults(&neutral_dir(), false)?;
+        None
+    };
     let entries = if exists {
-        std::fs::read_dir(path)
-            .map_err(|err| Error::Git(err.to_string()))?
-            .flatten()
-            .filter(|entry| entry.file_name() != ".DS_Store")
-            .count()
+        std::fs::read_dir(path).map_err(Error::git)?.try_fold(0, |n, entry| {
+            Ok::<_, Error>(n + usize::from(entry.map_err(Error::git)?.file_name() != ".DS_Store"))
+        })?
     } else {
         0
     };
-    let repository = exists
-        .then(|| Repo::open(path).ok())
-        .flatten()
-        .map(|repo| repo.workdir().display().to_string());
     let mut writes = Vec::new();
     let mut kept = Vec::new();
     let mut want = |name: &str| {
@@ -355,14 +457,42 @@ pub fn create_repo_with_report(options: &NewRepoOptions) -> Result<crate::Secret
         return Err(Error::Git(format!("{repo} is a repository already")));
     }
     let path = &options.path;
+    let expected = crate::storage::defaults(&neutral_dir(), false)?;
     let mut commands = plan.commands.into_iter();
-    let init = commands.next().expect("the plan starts with git init");
+    let mut init = commands.next().expect("the plan starts with git init");
+    // Never let init reinitialize a repository that appeared since the preview.
+    // Git creates the real directory (including its permissions and templates).
+    // Only the final exclusive rename can make it visible at the requested path.
+    let parent = if plan.exists {
+        path.as_path()
+    } else {
+        let parent = path.parent().expect("validated repository path");
+        std::fs::create_dir_all(parent).map_err(Error::git)?;
+        parent
+    };
+    let private = tempfile::Builder::new()
+        .prefix(".oxbow-init-")
+        .tempdir_in(parent.canonicalize().map_err(Error::git)?)
+        .map_err(Error::git)?;
+    let checkout = private.path().join("repo");
     if plan.exists {
+        init.args.push(checkout.display().to_string());
         run_in(path, &init, None)?;
     } else {
-        // `git init <path>` makes the folder and any missing ones above it.
+        *init.args.last_mut().expect("init destination") = checkout.display().to_string();
         run_in(&neutral_dir(), &init, None)?;
     }
+    if crate::storage::has_marker(parent)? {
+        return Err(Error::Git(format!("{} is a repository already", parent.display())));
+    }
+    if plan.exists {
+        publish_exclusive(&checkout.join(".git"), &path.join(".git"))
+    } else {
+        publish_exclusive(&checkout, path)
+    }
+    .map_err(Error::git)?;
+    private.close().map_err(Error::git)?;
+    verify_new(path, expected)?;
     let name = path
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -373,7 +503,15 @@ pub fn create_repo_with_report(options: &NewRepoOptions) -> Result<crate::Secret
             "LICENSE" => license_text(options.license.as_deref().unwrap_or_default())?,
             _ => continue,
         };
-        std::fs::write(path.join(file), text).map_err(|err| Error::Git(format!("could not write {file}: {err}")))?;
+        use std::io::Write;
+        std::fs::File::create_new(path.join(file))
+            .and_then(|mut output| output.write_all(text.as_bytes()))
+            .map_err(|err| {
+                Error::Git(format!(
+                    "Created the repository in {} but couldn’t write {file}. Earlier files were kept. {err}",
+                    path.display()
+                ))
+            })?;
     }
     for command in commands {
         if command.args.first().is_some_and(|a| a == "commit") && crate::secrets::check_secrets() {

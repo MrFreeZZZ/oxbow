@@ -7,17 +7,7 @@
     lines: ConsoleLine[]; numbers?: boolean; wrap?: boolean;
     marks?: Map<string, Highlight[]>; command?: number;
   } = $props();
-  const MASK = "••••••";
-  /** Parts of an output line: masked secrets and commit ids get their own color. */
-  function parts(text: string): { text: string; kind: "text" | "mask" | "sha" }[] {
-    const out: { text: string; kind: "text" | "mask" | "sha" }[] = [];
-    // A commit id stands alone, as in `7a6ce6d..d7855a5`; hex in a path or a word stays text.
-    for (const piece of text.split(/(••••••|(?<![\w/-])[0-9a-f]{7,40}(?![\w/-]))/)) {
-      if (!piece) continue;
-      out.push({ text: piece, kind: piece === MASK ? "mask" : /^[0-9a-f]{7,40}$/.test(piece) && /\d/.test(piece) ? "sha" : "text" });
-    }
-    return out;
-  }
+  import { outputParts } from "./term.ts";
 </script>
 
 <div class={["out mono selectable", { "numbered-output": numbers, nowrap: !wrap }]}>
@@ -25,7 +15,7 @@
     {const kind = $derived(lineKind(line.t, !!line.e))}
     {const ranges = $derived(marks?.get(command + ":" + i))}
     <div class={["line", { hint: kind === "hint", cut: /^⋯ \d+ more lines ⋯$/.test(line.t) }]} data-number={i + 1}>
-      {#if ranges}<ConsoleMatch text={line.t} marks={ranges} />{:else}{#each parts(line.t) as part, k (k)}<span class={part.kind}>{part.text}</span>{/each}{/if}
+      {#if ranges}<ConsoleMatch text={line.t} marks={ranges} />{:else}{#each outputParts(line.t) as part, k (k)}<span class={part.kind}>{part.text}</span>{/each}{/if}
     </div>
   {/each}
 </div>

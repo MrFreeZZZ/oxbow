@@ -20,9 +20,6 @@ use crate::commit::{DiffContext, FileChange, FileDiff, FileStatus, ModeChange, S
 use crate::error::{Error, Result};
 use crate::repo::Repo;
 
-/// The id git gives a missing side of a change.
-const NONE: &str = "0000000000000000000000000000000000000000";
-
 /// Files with more changed lines than this are split whole, not line by line.
 const MAX_LINES: usize = 20_000;
 
@@ -113,7 +110,9 @@ impl Repo {
                 } else {
                     FileStatus::Modified
                 };
-                let blob = |id: &str| (id != NONE).then(|| Source::Blob { id: id.to_owned() });
+                let blob = |id: &str| {
+                    (id != gix::ObjectId::null(self.object_hash())).then(|| Source::Blob { id: id.to_owned() })
+                };
                 let mut file = FileChange {
                     path: r.path.clone(),
                     status,
@@ -340,7 +339,7 @@ impl Repo {
             return Ok(None);
         }
         let read = |id: &str| -> Result<Option<String>> {
-            if id == NONE {
+            if id == gix::ObjectId::null(self.object_hash()) {
                 return Ok(Some(String::new()));
             }
             let bytes = self.read_source(&Source::Blob { id: id.to_owned() })?;
@@ -359,7 +358,7 @@ impl Repo {
     /// --index-info` removes it with mode 0.
     fn before_entry(&self, r: &Raw) -> String {
         if r.old_mode == "000000" {
-            format!("0 {NONE}\t{}", r.path)
+            format!("0 {}\t{}", gix::ObjectId::null(self.object_hash()), r.path)
         } else {
             format!("{} {}\t{}", r.old_mode, r.old_id, r.path)
         }

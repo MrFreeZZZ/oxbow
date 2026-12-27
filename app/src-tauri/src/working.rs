@@ -331,7 +331,7 @@ pub(crate) async fn unpushed_submodules(
 ) -> CommandResult<Vec<oxbow_core::submodules::UnpushedSubmodule>> {
     let repo = current(&session, &window)?;
     read(&window, at(&repo), "Check submodules for unpushed commits", move || {
-        Ok(repo.unpushed_submodules())
+        repo.unpushed_submodules()
     })
     .await
 }

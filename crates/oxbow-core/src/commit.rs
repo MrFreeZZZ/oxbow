@@ -560,7 +560,7 @@ impl Repo {
         commit: &gix::Commit<'_>,
         known_stash: bool,
     ) -> Result<Vec<Change>> {
-        let mut out = changes(repo, commit)?;
+        let mut out = changes(self, repo, commit)?;
         // A deleted stash in Deep Recovery is no longer in refs/stash.
         if let Some(untracked) = commit.parent_ids().nth(2)
             && (known_stash
@@ -571,7 +571,7 @@ impl Repo {
                 })
         {
             let untracked = untracked.to_string();
-            let untracked = tree_changes(repo, None, &from_tree(repo, &untracked)?)?;
+            let untracked = tree_changes(self, repo, None, &from_tree(repo, &untracked)?)?;
             // A staged deletion can leave an untracked file at the same path.
             // Use the untracked version for the list, counts and every diff read.
             let paths: HashSet<_> = untracked.iter().map(|change| change.file.path.as_str()).collect();
@@ -720,7 +720,7 @@ impl Repo {
         {
             return Ok(changes.clone());
         }
-        let changes = Arc::new(tree_changes(repo, Some(&old), &new)?);
+        let changes = Arc::new(tree_changes(self, repo, Some(&old), &new)?);
         *self.pair_changes.0.lock().expect("pair changes lock") = Some((key, changes.clone()));
         Ok(changes)
     }
@@ -929,6 +929,9 @@ impl Repo {
                 let oid =
                     ObjectId::from_hex(id.as_bytes()).map_err(|_| Error::Git(format!("{id} is not an object id")))?;
                 let repo = self.local();
+                if oid.kind() != repo.object_hash() {
+                    return Err(Error::Git("Blob ID has a different object format.".into()));
+                }
                 let snapshot;
                 let object = match repo.find_object(oid) {
                     Ok(object) => object,
@@ -1076,7 +1079,9 @@ impl Repo {
     pub fn source_size(&self, source: &Source) -> Option<u64> {
         match source {
             Source::Blob { id } => {
-                let oid = ObjectId::from_hex(id.as_bytes()).ok()?;
+                let oid = ObjectId::from_hex(id.as_bytes())
+                    .ok()
+                    .filter(|id| id.kind() == self.object_hash())?;
                 let header = self
                     .local()
                     .find_header(oid)
@@ -1104,7 +1109,10 @@ impl Repo {
 }
 
 pub(crate) fn find_commit<'r>(repo: &'r gix::Repository, id: &str) -> Result<gix::Commit<'r>> {
-    let oid = ObjectId::from_hex(id.as_bytes()).map_err(|_| Error::UnknownCommit(id.to_owned()))?;
+    let oid = ObjectId::from_hex(id.as_bytes())
+        .ok()
+        .filter(|oid| oid.kind() == repo.object_hash())
+        .ok_or_else(|| Error::UnknownCommit(id.to_owned()))?;
     repo.find_commit(oid).map_err(|_| Error::UnknownCommit(id.to_owned()))
 }
 
@@ -1159,7 +1167,10 @@ fn counted(
 
 /// The tree of commit `id`, or `id` itself when it is a tree, as an Operation Log snapshot is.
 fn from_tree<'r>(repo: &'r gix::Repository, id: &str) -> Result<gix::Tree<'r>> {
-    let oid = ObjectId::from_hex(id.as_bytes()).map_err(|_| Error::UnknownCommit(id.to_owned()))?;
+    let oid = ObjectId::from_hex(id.as_bytes())
+        .ok()
+        .filter(|oid| oid.kind() == repo.object_hash())
+        .ok_or_else(|| Error::UnknownCommit(id.to_owned()))?;
     repo.find_object(oid)
         .map_err(|_| Error::UnknownCommit(id.to_owned()))?
         .peel_to_tree()
@@ -1175,7 +1186,7 @@ fn parent_missing(repo: &gix::Repository, commit: &gix::Commit<'_>) -> bool {
 }
 
 /// Changed files of `commit` compared to its first parent (or to nothing for a root commit).
-fn changes(repo: &gix::Repository, commit: &gix::Commit<'_>) -> Result<Vec<Change>> {
+fn changes(owner: &Repo, repo: &gix::Repository, commit: &gix::Commit<'_>) -> Result<Vec<Change>> {
     let new_tree = commit.tree().map_err(Error::git)?;
     let old_tree = match commit.parent_ids().next() {
         Some(parent) => Some(
@@ -1188,17 +1199,54 @@ fn changes(repo: &gix::Repository, commit: &gix::Commit<'_>) -> Result<Vec<Chang
         ),
         None => None,
     };
-    tree_changes(repo, old_tree.as_ref(), &new_tree)
+    tree_changes(owner, repo, old_tree.as_ref(), &new_tree)
 }
 
 /// Changed files between two trees; everything is added when there is no old one.
 fn tree_changes(
+    owner: &Repo,
     repo: &gix::Repository,
     old_tree: Option<&gix::Tree<'_>>,
     new_tree: &gix::Tree<'_>,
 ) -> Result<Vec<Change>> {
     crate::cli::check_stop()?;
-    let raw = repo.diff_tree_to_tree(old_tree, new_tree, None).map_err(Error::git)?;
+    // With no index gix loads attributes from HEAD, which it cannot resolve from reftable.
+    // Build the same mapping from Git's HEAD without materializing an index on disk.
+    let raw = if owner.uses_reftable() && repo.try_index().map_err(Error::git)?.is_none() {
+        let head = owner.head_tree(repo)?.unwrap_or_else(|| repo.empty_tree());
+        let has_attributes = crate::repo::visit_tree(repo, head.id, |_, entry| {
+            Ok(entry.filename().eq_ignore_ascii_case(b".gitattributes"))
+        })?;
+        let index = if has_attributes {
+            repo.index_from_tree(&head.id).map_err(Error::git)?
+        } else {
+            gix::index::File::from_state(gix::index::State::new(owner.object_hash()), repo.index_path())
+        };
+        let attrs = repo
+            .attributes_only(&index, gix::worktree::stack::state::attributes::Source::IdMapping)
+            .map_err(Error::git)?;
+        let mut cache = gix::diff::resource_cache(
+            repo,
+            gix::diff::blob::pipeline::Mode::ToGit,
+            attrs.detach(),
+            Default::default(),
+        )
+        .map_err(Error::git)?;
+        let empty = repo.empty_tree();
+        let mut raw = Vec::new();
+        old_tree
+            .unwrap_or(&empty)
+            .changes()
+            .map_err(Error::git)?
+            .for_each_to_obtain_tree_with_cache(new_tree, &mut cache, |change| {
+                raw.push(change.detach());
+                Ok(std::ops::ControlFlow::Continue(()))
+            })
+            .map_err(Error::git)?;
+        raw
+    } else {
+        repo.diff_tree_to_tree(old_tree, new_tree, None).map_err(Error::git)?
+    };
     crate::cli::check_stop()?;
     let path = |p: &BStr| p.to_str_lossy().into_owned();
     let mut out = Vec::new();

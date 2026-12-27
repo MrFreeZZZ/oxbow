@@ -18,6 +18,13 @@ export function git(dir, ...args) {
   return execFileSync("git", args, { cwd: dir, env: ENV, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
+export function bareGit(dir, ...args) {
+  if (ENV.OXBOW_HOME && git(dir, "--git-dir=.", "config", "--get", "safe.bareRepository") !== "explicit") {
+    throw new Error("Acceptance lost safe.bareRepository=explicit");
+  }
+  return git(dir, "--git-dir=.", ...args);
+}
+
 export function write(dir, file, text) {
   fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
   fs.writeFileSync(path.join(dir, file), text);

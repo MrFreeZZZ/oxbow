@@ -1037,7 +1037,9 @@ fn separators_in_a_message_never_become_a_git_option() {
     let repo = Repo::open(fx.path()).unwrap();
     let stack = repo.stack(Some("auth/1")).unwrap();
     assert!(!out.exists(), "git wrote {}", out.display());
-    assert!(stack.commits.iter().all(|c| c.id.len() == 40));
+    let head = fx.git(&["rev-parse", "HEAD"]);
+    assert!(stack.commits.iter().all(|c| c.id.len() == head.len()));
+    assert!(stack.commits.iter().any(|c| c.id == head));
     assert!(stack.commits.iter().any(|c| c.summary == "Innocent"));
 }
 

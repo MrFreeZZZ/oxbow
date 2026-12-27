@@ -603,9 +603,8 @@ impl Repo {
         let local = self.local();
         let objects = object_store(self, &folder(self));
         let entries = self.local_entries(Some(path))?;
-        let head = local
-            .head_tree()
-            .ok()
+        let head = self
+            .head_tree(&local)?
             .and_then(|tree| tree.lookup_entry_by_path(path).ok().flatten())
             .filter(|entry| entry.mode().is_blob())
             .map(|entry| entry.object_id());
@@ -615,10 +614,15 @@ impl Repo {
             0 => head,
             n => ObjectId::from_hex(entries[n - 1].id.as_bytes()).ok(),
         };
-        let mut before_bytes = before.and_then(|id| self.local_bytes(&local, &objects, id));
+        let mut before_bytes = before
+            .filter(|id| id.kind() == local.object_hash())
+            .and_then(|id| self.local_bytes(&local, &objects, id));
         let mut out = Vec::new();
         for (at, entry) in entries.into_iter().enumerate().skip(skip) {
             let id = ObjectId::from_hex(entry.id.as_bytes()).map_err(Error::git)?;
+            if id.kind() != local.object_hash() {
+                return Err(Error::Git("Incompatible Local History object format.".into()));
+            }
             let bytes = self.local_bytes(&local, &objects, id);
             let binary = bytes.as_deref().is_some_and(is_binary) || before_bytes.as_deref().is_some_and(is_binary);
             let counts = match (&bytes, binary) {
@@ -659,7 +663,7 @@ impl Repo {
             .collect();
         let local = self.local();
         let objects = object_store(self, &folder(self));
-        let head = local.head_tree().ok();
+        let head = self.head_tree(&local)?;
         let mut gone: HashMap<String, bool> = HashMap::new();
         Ok(entries
             .into_iter()
@@ -683,8 +687,9 @@ impl Repo {
                         (at_head, from_head)
                     }
                 };
-                let kept = ObjectId::from_hex(entry.id.as_bytes())
-                    .is_ok_and(|id| objects.contains(&id) || local.has_object(id));
+                let kept = ObjectId::from_hex(entry.id.as_bytes()).is_ok_and(|id| {
+                    id.kind() == local.object_hash() && (objects.contains(&id) || local.has_object(id))
+                });
                 LocalVersion {
                     path: entry.path,
                     id: entry.id,
@@ -713,6 +718,9 @@ impl Repo {
     /// it: a diff and a restore read it from git.
     fn local_into_git(&self, local: &gix::Repository, id: &str) -> Result<ObjectId> {
         let id = ObjectId::from_hex(id.as_bytes()).map_err(|_| Error::Git(format!("no version {id}")))?;
+        if id.kind() != local.object_hash() {
+            return Err(Error::Git(format!("no version {id}")));
+        }
         if local.has_object(id) {
             return Ok(id);
         }

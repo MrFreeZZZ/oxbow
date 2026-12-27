@@ -16,17 +16,25 @@ fn opens_from_a_subfolder_and_rejects_plain_folders() {
 }
 
 #[test]
-fn a_sha256_repository_says_so() {
-    let dir = tempfile::tempdir().unwrap();
-    let made = std::process::Command::new("git")
-        .args(["init", "-q", "--object-format=sha256"])
-        .current_dir(dir.path())
-        .status()
-        .unwrap();
-    assert!(made.success());
-    let err = Repo::open(dir.path()).err().unwrap();
-    assert!(matches!(err, Error::Sha256 { .. }), "{err}");
-    assert!(err.to_string().contains("SHA-256"));
+fn opens_sha256_and_sha1_together() {
+    if !support::git_at_least(2, 45) {
+        return;
+    }
+    let mut repos = Vec::new();
+    for hash in ["sha1", "sha256"] {
+        for refs in ["files", "reftable"] {
+            let mut fx = Fixture::with_formats(hash, refs);
+            let id = fx.commit("a", "initial", "Root");
+            let repo = Repo::open(fx.path()).unwrap();
+            repos.push((fx, id, repo));
+        }
+    }
+    for (fx, id, repo) in repos {
+        for tab in [repo, Repo::open(fx.path()).unwrap()] {
+            let history = tab.history(&HistoryOptions::default()).unwrap();
+            assert_eq!(history.head.commit.as_deref(), Some(id.as_str()));
+        }
+    }
 }
 
 #[test]
@@ -1056,7 +1064,11 @@ fn a_quiet_refresh_with_nothing_changed_runs_no_git() {
         };
         repo.history_with(&options, cache, known).unwrap()
     };
-    let asked = |h: &History, what: &str| h.reads.iter().any(|r| r.contains(what));
+    let asked = |h: &History, what: &str| {
+        h.reads
+            .iter()
+            .any(|r| r.contains(what) && !(what == "for-each-ref" && r.contains("%(objectname)%00%(symref)")))
+    };
 
     let first = read(&mut cache, 1, false, None);
     assert!(asked(&first, "status") && asked(&first, "for-each-ref") && !asked(&first, "worktree list"));
@@ -1064,7 +1076,7 @@ fn a_quiet_refresh_with_nothing_changed_runs_no_git() {
 
     // The window came back to the front; the watch noticed nothing.
     let quiet = read(&mut cache, 1, true, Some(&first.key));
-    assert_eq!(quiet.reads, Vec::<String>::new());
+    support::quiet_reads(&fx, &quiet.reads);
     assert!(quiet.unchanged && quiet.same);
     assert_eq!(format!("{:?}", quiet.changes), format!("{:?}", first.changes));
     assert_eq!(quiet.worktrees, first.worktrees);
@@ -1194,7 +1206,7 @@ fn the_changes_come_with_the_history_before_their_lines_are_counted() {
         first.head.commit.as_deref(),
     );
     let quiet = read(&mut cache, true);
-    assert_eq!(quiet.reads, Vec::<String>::new());
+    support::quiet_reads(&fx, &quiet.reads);
     assert!(std::sync::Arc::ptr_eq(quiet.changes.as_ref().unwrap(), &counted));
 
     // The disk changed before the watcher reported it. Status and line counts need fresh data.
@@ -1408,4 +1420,167 @@ fn comparison_dates_include_tips_beyond_the_loaded_page() {
         moved.refs.iter().find(|r| r.name == "origin/aaa").unwrap().tip_time,
         Some(new_time)
     );
+}
+
+#[test]
+fn raw_ref_target_keeps_symbolic_names_and_the_tag_object() {
+    use oxbow_core::repo::RefTarget;
+    let mut fx = Fixture::new();
+    fx.commit("a", "content", "Root");
+    fx.git(&["tag", "-a", "v1", "-m", "annotation"]);
+    fx.git(&["symbolic-ref", "refs/heads/alias", "refs/heads/missing"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    assert_eq!(repo.read_ref_target("refs/heads/missing").unwrap(), None);
+    assert_eq!(
+        repo.read_ref_target("refs/heads/alias").unwrap(),
+        Some(RefTarget::Symbolic("refs/heads/missing".into()))
+    );
+    assert_eq!(
+        repo.read_ref_target("refs/tags/v1").unwrap(),
+        Some(RefTarget::Direct(fx.git(&["rev-parse", "refs/tags/v1"])))
+    );
+}
+
+#[test]
+fn quiet_git_reads_do_not_grow_with_the_number_of_branches() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "initial", "Start");
+    for i in 0..50 {
+        fx.git(&["branch", &format!("topic-{i}")]);
+    }
+    let repo = Repo::open(fx.path()).unwrap();
+    let mut cache = oxbow_core::HistoryCache::default();
+    let options = HistoryOptions {
+        quiet: true,
+        seen: Some(1),
+        ..Default::default()
+    };
+    let first = repo.history_with(&options, &mut cache, None).unwrap();
+    let same = repo.history_with(&options, &mut cache, Some(&first.key)).unwrap();
+    assert!(same.unchanged && same.same);
+    support::quiet_reads(&fx, &same.reads);
+}
+
+#[test]
+fn branch_conditions_follow_checkout_and_detached_history_skips_deleted_branches() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "base", "Root");
+    fx.git(&["config", "includeIf.onbranch:main.path", "on-main"]);
+    fx.write(".git/on-main","[remote \"main-only\"]\n url = ../unused\n[oxbow]\n protectedBranches = topic\n productionBranch = refs/heads/topic\n");
+    fx.git(&["config", "includeIf.gitdir/i:**/REPO/.GIT.path", "by-directory"]);
+    fx.write(".git/by-directory", "[remote \"work\"]\n url = ../other\n");
+    let repo = Repo::open(fx.path()).unwrap();
+    let first = repo.history(&HistoryOptions::default()).unwrap();
+    assert_eq!(first.protected, ["topic"]);
+    assert_eq!(first.remotes, ["main-only", "work"]);
+    assert_eq!(repo.remotes(), ["main-only", "work"]);
+    assert_eq!(repo.production_setting().as_deref(), Some("refs/heads/topic"));
+    let names = |repo: &Repo| {
+        repo.all_fetch_targets()
+            .into_iter()
+            .map(|target| target.name().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&repo), ["main-only", "work"]);
+    fx.git(&["switch", "-c", "temp"]);
+    let switched = repo.reopen().unwrap();
+    assert_eq!(names(&switched), ["work"]);
+    assert_eq!(switched.protected_branches(), ["main", "master"]);
+    assert_eq!(switched.production_setting(), None);
+    fx.git(&["switch", "main"]);
+    let returned = switched.reopen().unwrap();
+    assert_eq!(names(&returned), ["main-only", "work"]);
+    assert_eq!(returned.protected_branches(), ["topic"]);
+    assert_eq!(returned.production_setting().as_deref(), Some("refs/heads/topic"));
+    fx.git(&["switch", "temp"]);
+    fx.git(&["switch", "--detach", "HEAD"]);
+    fx.git(&["branch", "-D", "temp"]);
+    let detached = repo.reopen().unwrap().history(&HistoryOptions::default()).unwrap();
+    assert_eq!(detached.remotes, ["work"]);
+    assert_eq!(detached.previous_branch.as_deref(), Some("main"));
+}
+
+#[test]
+fn cherry_pick_takes_precedence_over_a_broken_revert_head() {
+    let mut fx = Fixture::new();
+    let tip = fx.commit("a", "base", "Root");
+    fx.git(&["update-ref", "CHERRY_PICK_HEAD", &tip]);
+    fx.git(&["symbolic-ref", "REVERT_HEAD", "refs/heads/main"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let op = repo.operation().unwrap().unwrap();
+    assert_eq!(op.kind, oxbow_core::OperationKind::CherryPick);
+    let history = repo.history(&HistoryOptions::default()).unwrap();
+    assert_eq!(history.operation.unwrap().kind, oxbow_core::OperationKind::CherryPick);
+    assert!(!history.reads.iter().any(|r| r.contains("REVERT_HEAD")));
+}
+
+#[test]
+fn dangling_operation_ref_is_not_an_idle_repository() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "first", "Root");
+    fx.git(&["symbolic-ref", "CHERRY_PICK_HEAD", "refs/heads/gone"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    assert!(repo.operation().is_err());
+    let history = repo.history(&HistoryOptions::default()).unwrap();
+    assert!(
+        history
+            .problems
+            .iter()
+            .any(|p| p.part == oxbow_core::history::ReadPart::Operation)
+    );
+    assert!(!oxbow_core::overview::read(fx.path(), &false.into()).is_ok_and(|r| r.operation.is_none()));
+}
+
+#[cfg(unix)]
+#[test]
+fn gitdir_include_matches_a_physical_checkout_under_a_symlinked_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let real = dir.path().join("real");
+    std::fs::create_dir_all(real.join("work")).unwrap();
+    std::os::unix::fs::symlink(&real, &home).unwrap();
+    std::fs::write(
+        real.join(".gitconfig"),
+        "[includeIf \"gitdir:~/work/\"]\n path = by-dir\n",
+    )
+    .unwrap();
+    std::fs::write(real.join("by-dir"), "[remote \"work\"]\n url = ../local\n pushurl = https://github.com/team/physical.git\n[oxbow]\n protectedBranches = topic\n productionBranch = refs/heads/topic\n").unwrap();
+    if !support::in_child(|child| {
+        child
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("TMPDIR", real.join("work").canonicalize().unwrap())
+            .env_remove("GIT_CONFIG_GLOBAL");
+    }) {
+        return;
+    }
+    let mut fx = Fixture::new();
+    fx.commit("a", "first", "Root");
+    support::verify_setting(
+        &mut std::process::Command::new("git"),
+        fx.path(),
+        "remote.work.url",
+        "../local",
+    )
+    .unwrap();
+    let repo = Repo::open(fx.path().canonicalize().unwrap()).unwrap();
+    let mut cache = oxbow_core::HistoryCache::default();
+    let options = HistoryOptions {
+        seen: Some(1),
+        quiet: true,
+        ..Default::default()
+    };
+    let history = repo.history_with(&options, &mut cache, None).unwrap();
+    let same = repo
+        .reopen()
+        .unwrap()
+        .history_with(&options, &mut cache, Some(&history.key))
+        .unwrap();
+    support::quiet_reads(&fx, &same.reads);
+    assert_eq!(history.remotes, ["work"]);
+    assert_eq!(repo.remotes(), ["work"]);
+    assert_eq!(repo.github_repo().unwrap().name, "physical");
+    assert_eq!(repo.all_fetch_targets()[0].name(), "work");
+    assert_eq!(repo.production_setting().as_deref(), Some("refs/heads/topic"));
+    assert_eq!(history.protected, ["topic"]);
 }

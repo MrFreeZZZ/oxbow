@@ -545,6 +545,7 @@ struct Asked {
 
 /// The reads that can run while Git is scanning the working tree.
 struct HistoryMetadata {
+    roots: Option<crate::repo::Roots>,
     head: HeadInfo,
     tag_objects: std::collections::BTreeMap<String, ObjectId>,
     refs: Vec<RefInfo>,
@@ -854,29 +855,25 @@ impl Repo {
         for r in refs {
             (&r.name, r.kind as u8, &r.target).hash(&mut stamp);
         }
-        let settings = self.hash_settings(head, &["branch", "remote"], &mut stamp);
+        let settings = Self::hash_settings(&self.local(), head.branch.as_deref(), &["branch", "remote"], &mut stamp);
         (stamp.finish(), settings)
     }
 
     /// Hash the requested sections from disk, including includes and overrides.
     /// Reuse the same configuration for Compare so external edits take effect on reload.
     pub(crate) fn hash_settings(
-        &self,
-        head: &HeadInfo,
+        local: &gix::Repository,
+        branch: Option<&str>,
         sections: &[&str],
         stamp: &mut impl std::hash::Hasher,
     ) -> Option<gix::config::File> {
         use std::hash::Hash;
-        let local = self.local();
         let files = [
             (local.common_dir().join("config"), gix::config::Source::Local),
             (local.git_dir().join("config.worktree"), gix::config::Source::Worktree),
         ];
-        let branch = head
-            .branch
-            .as_ref()
-            .and_then(|b| gix::refs::FullName::try_from(format!("refs/heads/{b}")).ok());
-        let home = crate::config::home_dir();
+        let branch = branch.and_then(|b| gix::refs::FullName::try_from(format!("refs/heads/{b}")).ok());
+        let home = crate::config::canonical_include_home(local).or_else(crate::config::home_dir);
         let options = gix::config::file::init::Options {
             includes: gix::config::file::includes::Options::follow(
                 gix::config::path::interpolate::Context {
@@ -970,11 +967,15 @@ impl Repo {
     }
 
     fn history_metadata(&self, repo: &gix::Repository, asked: &Asked) -> Result<HistoryMetadata> {
-        let head = self.head()?;
+        let mut roots = self.uses_reftable().then(crate::repo::Roots::default);
         let mut tag_objects = std::collections::BTreeMap::new();
-        let refs = self.read_refs(repo, |name, object| {
+        let refs = self.read_refs(repo, roots.as_mut(), |name, object| {
             tag_objects.insert(name.to_owned(), object);
         })?;
+        let head = match roots.as_mut().and_then(|r| r.head.take()) {
+            Some(head) => head,
+            None => self.head()?, // Unborn HEAD is absent from for-each-ref.
+        };
         let boundary = self.shallow_stamp();
         let (state, settings) = self.state_print(&head, &refs, boundary);
         let (print, main) = self.worktrees_print(&head);
@@ -994,6 +995,7 @@ impl Repo {
             _ => (track(), list()),
         };
         Ok(HistoryMetadata {
+            roots,
             head,
             tag_objects,
             refs,
@@ -1023,6 +1025,7 @@ impl Repo {
             (metadata(), None)
         };
         let HistoryMetadata {
+            roots,
             head,
             tag_objects,
             mut refs,
@@ -1054,13 +1057,20 @@ impl Repo {
         for r in refs.iter_mut().filter(|r| r.kind == RefKind::Local) {
             r.tracking = upstreams.get(&r.name).cloned();
         }
-        let targets = Self::read_fetch_targets(&repo, self.workdir(), None, true);
+        let display = self.display_repo(settings.as_ref())?;
+        let targets = Self::read_fetch_targets(&display, self.workdir(), None, true);
         let remotes: Vec<_> = targets.iter().map(|target| target.name().to_owned()).collect();
-        let stashes = self.stashes()?;
-        let operation = self.operation_with(&head, Some(&refs)).unwrap_or_else(|err| {
-            note(ReadPart::Operation, err);
-            None
-        });
+        let stashes = if roots.as_ref().is_some_and(|r| !r.stash) {
+            Vec::new()
+        } else {
+            self.stashes()?
+        };
+        let operation = self
+            .operation_with(&head, Some(&refs), roots.as_ref())
+            .unwrap_or_else(|err| {
+                note(ReadPart::Operation, err);
+                None
+            });
         let rebasing = operation.as_ref().is_some_and(|op| op.kind == OperationKind::Rebase);
         let bisect = self.bisect().unwrap_or_else(|err| {
             note(ReadPart::Bisect, err);
@@ -1076,7 +1086,7 @@ impl Repo {
                 note(ReadPart::Worktrees, err);
                 Vec::new()
             });
-        let submodules = self.submodule_list().unwrap_or_else(|err| {
+        let submodules = self.submodule_list_at(Some(&head)).unwrap_or_else(|err| {
             note(ReadPart::Submodules, err);
             Vec::new()
         });
@@ -1125,7 +1135,7 @@ impl Repo {
             }
         };
         let dirty = changes.as_ref().is_none_or(|tree| !tree.is_empty());
-        let production = self.production_setting();
+        let production = self.production_from(&display);
         let shallow = repo.is_shallow().map_err(Error::git)?;
 
         let key = rows_key(
@@ -1267,12 +1277,12 @@ impl Repo {
             problems,
             local_tags,
             tag_comparison,
-            fetched: self.fetch_times_of(&remotes, &refs),
+            fetched: self.fetch_times_of(&remotes, &refs, roots.as_ref().is_none_or(|r| r.remote)),
             fetch_targets: targets.iter().map(crate::remote::FetchTarget::pause_id).collect(),
             refs,
             tracking,
             default_remote,
-            protected: self.protected_branches(),
+            protected: self.protection(Some(&display)).unwrap_or_else(|_| vec!["*".into()]),
             remotes,
             stashes,
             rows,
@@ -1756,6 +1766,32 @@ impl Repo {
     /// The branch checked out before `HEAD` was detached, read from `HEAD`'s reflog.
     fn previous_branch(&self, refs: &[RefInfo]) -> Option<String> {
         let repo = self.local();
+        if self.uses_reftable() {
+            let mut found = None;
+            let cmd = crate::cli::GitCommand::new([
+                "log",
+                "-g",
+                "--grep-reflog=^checkout: moving from ",
+                "--format=%gs",
+                "--no-color",
+                "--no-show-signature",
+                "--no-notes",
+                "HEAD",
+                "--",
+            ]);
+            self.read_records(&cmd, None, |line| {
+                if found.is_none()
+                    && let Some((from, _)) = line
+                        .strip_prefix("checkout: moving from ")
+                        .and_then(|s| s.split_once(" to "))
+                    && refs.iter().any(|r| r.kind == RefKind::Local && r.name == from)
+                {
+                    found = Some(from.to_owned());
+                }
+            })
+            .ok()?;
+            return found;
+        }
         let head = repo.find_reference("HEAD").ok()?;
         let mut log = head.log_iter();
         for line in log.rev().ok()?? {
@@ -1852,11 +1888,14 @@ pub fn pick_trunk<'a>(refs: &'a [RefInfo], chosen: Option<&str>) -> Option<&'a R
 impl Repo {
     /// The production branch chosen in Settings, as a full ref name; `None` is Auto.
     pub fn production_setting(&self) -> Option<String> {
-        let repo = self.local();
-        let config = repo.config_snapshot();
-        config
-            .string(PRODUCTION_KEY)
-            .map(|value| value.to_str_lossy().trim().to_owned())
+        self.production_from(&self.display_repo(None).ok()?)
+    }
+
+    fn production_from(&self, local: &gix::Repository) -> Option<String> {
+        self.display_setting(local, PRODUCTION_KEY)
+            .ok()
+            .flatten()
+            .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
     }
 }

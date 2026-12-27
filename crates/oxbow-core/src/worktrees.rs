@@ -65,8 +65,70 @@ impl Repo {
 
     /// git's own list of the worktrees, before their folders are looked at.
     pub(crate) fn listed_worktrees(&self) -> Result<Vec<Worktree>> {
+        if !crate::config::git_at_least(2, 36) {
+            return Ok(self.worktree_records()?.0);
+        }
         let out = self.run(&GitCommand::new(["worktree", "list", "--porcelain", "-z"]))?;
         Ok(parse_list(&out.stdout))
+    }
+
+    /// A partial list is unsafe for moving branches. Count the bare main
+    /// repository too when comparing Git's records with worktrees on disk.
+    pub(crate) fn checked_worktrees(&self) -> Result<(Vec<Worktree>, usize)> {
+        let (trees, count) = self.worktree_records()?;
+        Ok((self.place_worktrees(trees), count))
+    }
+
+    fn worktree_records(&self) -> Result<(Vec<Worktree>, usize)> {
+        let nul = crate::config::git_at_least(2, 36);
+        let mut args = vec!["worktree", "list", "--porcelain"];
+        if nul {
+            args.push("-z");
+        }
+        let out = self.run(&GitCommand::new(args))?;
+        let invalid = || crate::Error::Git("Incomplete Git worktree list.".into());
+        if !out.stderr.is_empty() || out.stdout.contains('\u{fffd}') {
+            return Err(invalid());
+        }
+        // Before -z, paths could contain unescaped line breaks. Require a
+        // complete, unambiguous record layout before using any parsed path.
+        let records = if nul {
+            out.stdout
+        } else if out.stdout.contains(['\0', '\r']) {
+            return Err(invalid());
+        } else {
+            out.stdout.replace('\n', "\0")
+        };
+        let mut count = 0;
+        for record in records.strip_suffix("\0\0").ok_or_else(invalid)?.split("\0\0") {
+            let mut fields = record.split('\0');
+            if fields
+                .next()
+                .and_then(|s| s.strip_prefix("worktree "))
+                .is_none_or(str::is_empty)
+            {
+                return Err(invalid());
+            }
+            let state = fields.next().ok_or_else(invalid)?;
+            if state == "bare" && count == 0 && fields.next().is_none() {
+                count += 1;
+                continue;
+            }
+            if !state.strip_prefix("HEAD ").is_some_and(|id| {
+                id.len() == self.object_hash().len_in_hex() && id.bytes().all(|b| b.is_ascii_hexdigit())
+            }) {
+                return Err(invalid());
+            }
+            let branch = fields.next().ok_or_else(invalid)?;
+            if branch != "detached" && branch.strip_prefix("branch refs/heads/").is_none_or(str::is_empty) {
+                return Err(invalid());
+            }
+            if fields.any(|field| !matches!(field.split(' ').next(), Some("locked" | "prunable"))) {
+                return Err(invalid());
+            }
+            count += 1;
+        }
+        Ok((parse_list(&records), count))
     }
 
     /// Look at the folders of git's list: gone, the one open here, or to be read.
@@ -309,35 +371,47 @@ pub struct GoneWorktree {
 /// worktree's records in the main repository, which tell its branch and recognize the folder
 /// where it was moved.
 pub fn gone_folder(path: &Path, known: &[PathBuf]) -> Option<GoneFolder> {
-    let mut why = match std::fs::metadata(path) {
-        // macOS lets the folder be seen but not read when Oxbow isn't allowed into it.
-        Ok(_) => match std::fs::read_dir(path) {
+    GoneFolders::default().get(path, known)
+}
+
+/// Shared only during a single refresh of the recent folders list.
+#[derive(Default)]
+pub struct GoneFolders {
+    main_branches: std::collections::HashMap<PathBuf, Option<String>>,
+}
+
+impl GoneFolders {
+    pub fn get(&mut self, path: &Path, known: &[PathBuf]) -> Option<GoneFolder> {
+        let mut why = match std::fs::metadata(path) {
+            // macOS lets the folder be seen but not read when Oxbow isn't allowed into it.
+            Ok(_) => match std::fs::read_dir(path) {
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => GoneWhy::NoAccess,
+                _ => return None,
+            },
             Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => GoneWhy::NoAccess,
-            _ => return None,
-        },
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => GoneWhy::NoAccess,
-        Err(_) => GoneWhy::Missing,
-    };
-    let disk = (why == GoneWhy::Missing).then(|| unplugged_disk(path)).flatten();
-    if disk.is_some() {
-        why = GoneWhy::Disk;
+            Err(_) => GoneWhy::Missing,
+        };
+        let disk = (why == GoneWhy::Missing).then(|| unplugged_disk(path)).flatten();
+        if disk.is_some() {
+            why = GoneWhy::Disk;
+        }
+        let record = known.iter().find_map(|dir| WorktreeRecord::of(dir, path));
+        let mut found = None;
+        if why == GoneWhy::Missing
+            && let Some((at, trash)) = record.as_ref().and_then(|r| r.find(path))
+        {
+            why = if trash { GoneWhy::Trash } else { GoneWhy::Moved };
+            found = Some(at.display().to_string());
+        }
+        Some(GoneFolder {
+            path: path.display().to_string(),
+            name: folder_name(&path.display().to_string()),
+            why,
+            disk,
+            found,
+            worktree: record.map(|r| r.about(self)),
+        })
     }
-    let record = known.iter().find_map(|dir| WorktreeRecord::of(dir, path));
-    let mut found = None;
-    if why == GoneWhy::Missing
-        && let Some((at, trash)) = record.as_ref().and_then(|r| r.find(path))
-    {
-        why = if trash { GoneWhy::Trash } else { GoneWhy::Moved };
-        found = Some(at.display().to_string());
-    }
-    Some(GoneFolder {
-        path: path.display().to_string(),
-        name: folder_name(&path.display().to_string()),
-        why,
-        disk,
-        found,
-        worktree: record.map(|r| r.about()),
-    })
 }
 
 /// The folder that was at `old` is at `new` now: check that it is the same folder and point git
@@ -430,16 +504,33 @@ impl WorktreeRecord {
         Some(WorktreeRecord { dir, common, main })
     }
 
-    fn about(&self) -> GoneWorktree {
-        let head = std::fs::read_to_string(self.dir.join("HEAD")).unwrap_or_default();
+    fn about(&self, cache: &mut GoneFolders) -> GoneWorktree {
+        let read = |dir: &Path| {
+            let value = std::fs::read_to_string(dir.join("HEAD")).unwrap_or_default();
+            if value.trim() != "ref: refs/heads/.invalid" {
+                return value;
+            }
+            // The folder may no longer exist. Git can still open its registered metadata.
+            let query = |args: &[&str]| {
+                let command = GitCommand::new(["--git-dir=."].into_iter().chain(args.iter().copied()));
+                crate::cli::run_in(dir, &command, None)
+                    .ok()
+                    .map(|out| out.stdout.trim().to_owned())
+            };
+            query(&["symbolic-ref", "-q", "HEAD"])
+                .map(|name| format!("ref: {name}"))
+                .or_else(|| query(&["rev-parse", "--verify", "HEAD"]))
+                .unwrap_or_default()
+        };
+        let head = read(&self.dir);
         let head = head.trim();
         let branch = branch_of(head);
         GoneWorktree {
-            main_branch: branch_of(
-                std::fs::read_to_string(self.common.join("HEAD"))
-                    .unwrap_or_default()
-                    .trim(),
-            ),
+            main_branch: cache
+                .main_branches
+                .entry(self.common.clone())
+                .or_insert_with(|| branch_of(read(&self.common).trim()))
+                .clone(),
             main: self
                 .main
                 .as_ref()

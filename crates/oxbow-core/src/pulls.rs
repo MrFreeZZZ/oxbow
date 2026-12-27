@@ -8,7 +8,7 @@
 //! ready for review, auto-merge, files viewed and reviews with replies in them.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::cli::GitCommand;
 use crate::error::{Error, Result};
@@ -231,7 +231,7 @@ impl Repo {
                     ))
                     .only_if_ancestor(&local, &tracking),
             );
-        } else if self.branch_in_use(base).ok().flatten().is_none() {
+        } else if matches!(self.branch_in_use(base), Ok(None)) {
             // fetch refuses a base checked out in another worktree itself; this only keeps the
             // refusal from failing the whole step.
             plan.push(
@@ -249,8 +249,14 @@ impl Repo {
     /// still at `sha`, the commit GitHub merged, leaving it for `base` when it is checked out.
     pub(crate) fn plan_delete_merged_branch(&self, base: &str, branch: &str, sha: &str) -> Result<Vec<GitCommand>> {
         let name = format!("refs/heads/{branch}");
-        if !self.has_ref(&name) {
+        if !self.is_full_oid(sha) {
+            return Err(Error::Git("The merged commit needs a full object ID.".into()));
+        }
+        let Some(current) = self.direct_ref(&name)? else {
             return Ok(Vec::new());
+        };
+        if current != sha {
+            return Err(Error::Changed(format!("{branch} changed since the merge.")));
         }
         // update-ref, unlike git branch -D, would pull the branch from under another worktree.
         if let Some(place) = self.branch_in_use(branch)? {
@@ -262,12 +268,22 @@ impl Repo {
             if self.tracked_changes()? {
                 return Err(Error::Git(format!("{branch} has uncommitted changes")));
             }
-            plan.push(GitCommand::new(["switch", base]).comment(format!("leave {branch} to delete it")));
+            plan.push(GitCommand::new(["switch", "--no-guess", base]).comment(format!("leave {branch} to delete it")));
         }
         let short: String = sha.chars().take(7).collect();
-        plan.push(GitCommand::new(["update-ref", "-d", &name, sha]).comment(format!(
-            "only while {branch} is still at {short}, the commit GitHub merged: newer commits keep it"
-        )));
+        plan.push(
+            self.edit_refs(
+                vec![crate::ref_transaction::Edit {
+                    name: name.clone(),
+                    before: Some(current),
+                    after: None,
+                }],
+                "oxbow: delete merged branch",
+            )?
+            .comment(format!(
+                "only while {branch} is still at {short}, the commit GitHub merged: newer commits keep it"
+            )),
+        );
         let configured = |key: &str| {
             self.run(&GitCommand::new([
                 "config".to_owned(),
@@ -291,51 +307,110 @@ impl Repo {
 
     /// How `branch` is in use where deleting or moving it would break something, as git
     /// branch -D sees it: checked out in another worktree, or being rebased or bisected in any.
-    fn branch_in_use(&self, branch: &str) -> Result<Option<String>> {
-        let out = self.run(&GitCommand::new([
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
-            "--git-dir",
-        ]))?;
-        let mut lines = out.stdout.lines().map(|l| PathBuf::from(l.trim()));
-        let (Some(common), Some(here)) = (lines.next(), lines.next()) else {
-            return Ok(None);
-        };
-        let here = here.canonicalize().unwrap_or(here);
-        let mut dirs = vec![common.clone()];
-        if let Ok(entries) = std::fs::read_dir(common.join("worktrees")) {
-            dirs.extend(entries.flatten().map(|e| e.path()));
+    pub(crate) fn branch_in_use(&self, branch: &str) -> Result<Option<String>> {
+        Ok(self.occupied_branches()?.remove(branch))
+    }
+
+    /// Take one snapshot per check. Never share this across prepare.
+    pub(crate) fn occupied_branches(&self) -> Result<HashMap<String, String>> {
+        let mut occupied = HashMap::new();
+        let (trees, expected) = self.checked_worktrees()?;
+        if trees.iter().filter(|tree| tree.current).count() != 1 {
+            return Err(Error::Git("Git did not identify this worktree.".into()));
         }
-        let full = format!("refs/heads/{branch}");
-        for dir in dirs {
-            let read = |name: &str| {
-                std::fs::read_to_string(dir.join(name))
-                    .map(|t| t.trim().to_owned())
-                    .ok()
-            };
-            let elsewhere = dir.canonicalize().unwrap_or_else(|_| dir.clone()) != here;
-            let doing = if elsewhere && read("HEAD").is_some_and(|h| h == format!("ref: {full}")) {
-                "is checked out"
-            } else if ["rebase-merge/head-name", "rebase-apply/head-name"]
-                .iter()
-                .any(|f| read(f).is_some_and(|h| h == full))
+        for tree in trees {
+            if !tree.current
+                && let Some(branch) = tree.branch
             {
-                "is being rebased"
-            } else if read("BISECT_START").is_some_and(|b| b == branch || b == full) {
-                "is being bisected"
-            } else {
-                continue;
+                occupied.insert(branch, format!("is checked out in {}", tree.path));
+            }
+        }
+        let mut args = vec!["rev-parse"];
+        let absolute = crate::config::git_at_least(2, 31);
+        if absolute {
+            args.push("--path-format=absolute");
+        }
+        args.extend(["--git-common-dir", "--git-dir"]);
+        let out = self.run(&GitCommand::new(args))?;
+        let paths = out.stdout.lines().collect::<Vec<_>>();
+        let [common, here] = paths.as_slice() else {
+            return Err(Error::Git("Git did not report both worktree directories.".into()));
+        };
+        if paths
+            .iter()
+            .any(|path| path.is_empty() || (absolute && !Path::new(path).is_absolute()))
+        {
+            return Err(Error::Git("Invalid Git worktree directory.".into()));
+        }
+        let common = self.workdir().join(common);
+        let here = self.workdir().join(here).canonicalize().map_err(Error::git)?;
+        if !out.stderr.is_empty()
+            || here != self.git_dir().canonicalize().map_err(Error::git)?
+            || common.canonicalize().map_err(Error::git)? != self.common_dir().canonicalize().map_err(Error::git)?
+        {
+            return Err(Error::Git("Git reported inconsistent worktree directories.".into()));
+        }
+        let mut dirs = vec![common.clone()];
+        match std::fs::read_dir(common.join("worktrees")) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry.map_err(Error::git)?;
+                    let kind = entry.file_type().map_err(Error::git)?;
+                    if kind.is_dir() {
+                        dirs.push(entry.path());
+                    } else if !kind.is_file() {
+                        return Err(Error::Git("Unexpected entry in Git’s worktree directory.".into()));
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Error::git(e)),
+        }
+        if dirs.len() != expected {
+            return Err(Error::Git("Git reported an inconsistent worktree count.".into()));
+        }
+        for dir in dirs {
+            let read = |name: &str| match std::fs::read_to_string(dir.join(name)) {
+                Ok(text) => Ok(Some(text.trim().to_owned())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(Error::git(e)),
             };
+            let elsewhere = dir.canonicalize().map_err(Error::git)? != here;
             // A linked worktree's folder is named in its gitdir file; the main one holds .git.
-            let folder = match read("gitdir") {
-                Some(file) => Path::new(&file).parent().map(Path::to_path_buf),
+            let folder = match read("gitdir")? {
+                Some(file) => dir
+                    .join(file)
+                    .parent()
+                    .map(|path| path.canonicalize().unwrap_or_else(|_| path.to_owned())),
                 None => dir.parent().map(Path::to_path_buf),
             };
             let place = folder.map_or_else(String::new, |f| format!(" in {}", f.display()));
-            return Ok(Some(format!("{doing}{place}")));
+            let mut add = |name: &str, doing: &str| {
+                occupied
+                    .entry(name.to_owned())
+                    .or_insert_with(|| format!("{doing}{place}"));
+            };
+            if elsewhere
+                && let Some(head) = read("HEAD")?
+                && let Some(name) = head.strip_prefix("ref: refs/heads/")
+            {
+                add(name, "is checked out");
+            }
+            for path in ["rebase-merge/head-name", "rebase-apply/head-name"] {
+                if let Some(head) = read(path)?
+                    && let Some(name) = head.strip_prefix("refs/heads/")
+                {
+                    add(name, "is being rebased");
+                }
+            }
+            if let Some(name) = read("BISECT_START")? {
+                add(&name, "is being bisected");
+                if let Some(short) = name.strip_prefix("refs/heads/") {
+                    add(short, "is being bisected");
+                }
+            }
         }
-        Ok(None)
+        Ok(occupied)
     }
 }
 

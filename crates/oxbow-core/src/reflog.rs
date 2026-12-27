@@ -171,17 +171,18 @@ const CACHE_BYTES: usize = 16 * 1024 * 1024;
 
 struct Reflog {
     stamp: u64,
+    use_git_ancestry: bool,
     // Oldest to newest in each physical log. Only the display order follows timestamps.
     moves: Vec<ReflogEntry>,
     order: Vec<usize>,
     /// For an ambiguous push, the previous log entry and the result of its first ancestry check.
-    pushes: HashMap<usize, OnceLock<bool>>,
+    pushes: HashMap<usize, Arc<OnceLock<bool>>>,
     /// Index of the rewrite immediately after a move. Never bridge unreadable entries.
     newer: HashMap<usize, usize>,
 }
 
 impl Reflog {
-    fn kind(&self, repo: &gix::Repository, i: usize) -> Result<&str> {
+    fn kind(&self, owner: &Repo, repo: &gix::Repository, i: usize) -> Result<&str> {
         let entry = &self.moves[i];
         let Some(answer) = self.pushes.get(&i) else {
             return Ok(&entry.kind);
@@ -189,12 +190,26 @@ impl Reflog {
         let old = &self.moves[i - 1];
         if answer.get().is_none() {
             let rewritten = (old.lost && !entry.lost)
-                || !repo
-                    .is_ancestor(
-                        gix::ObjectId::from_hex(old.id.as_bytes()).map_err(Error::git)?,
-                        gix::ObjectId::from_hex(entry.id.as_bytes()).map_err(Error::git)?,
-                    )
-                    .map_err(Error::git)?;
+                || if self.use_git_ancestry {
+                    let status = owner
+                        .spawn(
+                            &GitCommand::new(["merge-base", "--is-ancestor", &old.id, &entry.id]),
+                            None,
+                        )?
+                        .status;
+                    match status.code() {
+                        Some(0) => false,
+                        Some(1) => true,
+                        _ => return Err(Error::Git("Cannot check push ancestry".into())),
+                    }
+                } else {
+                    !repo
+                        .is_ancestor(
+                            gix::ObjectId::from_hex(old.id.as_bytes()).map_err(Error::git)?,
+                            gix::ObjectId::from_hex(entry.id.as_bytes()).map_err(Error::git)?,
+                        )
+                        .map_err(Error::git)?
+                };
             check_stop()?;
             let _ = answer.set(rewritten);
         }
@@ -208,7 +223,8 @@ impl Reflog {
     fn fits_cache(&self) -> bool {
         let mut bytes = self.moves.capacity() * size_of::<ReflogEntry>()
             + self.order.capacity() * size_of::<usize>()
-            + (self.newer.capacity() + self.pushes.capacity()) * 3 * size_of::<usize>();
+            + (self.newer.capacity() + self.pushes.capacity()) * 3 * size_of::<usize>()
+            + self.pushes.len() * (2 * size_of::<usize>() + size_of::<OnceLock<bool>>());
         for e in &self.moves {
             bytes += [
                 &e.id,
@@ -236,7 +252,7 @@ impl Reflog {
 
 enum Source {
     File(PathBuf),
-    Table(Vec<(gix::ObjectId, String, i64)>),
+    Table(Vec<(gix::ObjectId, String, i64, usize)>),
 }
 
 struct Log {
@@ -252,11 +268,12 @@ impl Log {
         let file = match &self.data {
             Source::File(path) => std::fs::File::open(path).map_err(Error::git)?,
             Source::Table(rows) => {
-                for (i, (oid, message, time)) in rows.iter().rev().enumerate() {
+                let total = rows.last().map_or(0, |row| row.3 + 1);
+                for (oid, message, time, selector) in rows.iter().rev() {
                     check_stop()?;
-                    visit(i, *oid, message.as_bytes().as_bstr(), *time)?;
+                    visit(total - selector - 1, *oid, message.as_bytes().as_bstr(), *time)?;
                 }
-                return Ok(rows.len());
+                return Ok(total);
             }
         };
         let mut reader = BufReader::new(file);
@@ -349,6 +366,25 @@ fn stamp_path(path: &Path, stamp: &mut DefaultHasher) -> Result<bool> {
     Ok(meta.is_file())
 }
 
+fn object_stamp(repo: &gix::Repository, stamp: &mut DefaultHasher) -> Result<()> {
+    // A prune can remove loose objects without touching any ref or log.
+    let objects = repo.common_dir().join("objects");
+    stamp_path(&objects.join("pack"), stamp)?;
+    let mut buckets = Vec::new();
+    for entry in std::fs::read_dir(&objects).map_err(Error::git)? {
+        let name = entry.map_err(Error::git)?.file_name();
+        if name.len() == 2 && name.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit) {
+            buckets.push(name);
+        }
+    }
+    buckets.sort_unstable();
+    for name in buckets {
+        check_stop()?;
+        stamp_path(&objects.join(name), stamp)?;
+    }
+    Ok(())
+}
+
 impl Repo {
     fn logs(&self, local_only: bool, cache: bool) -> Result<(Vec<Log>, u64, bool)> {
         check_stop()?;
@@ -406,29 +442,15 @@ impl Repo {
         if cache {
             (&head.branch, &head.commit, self.shallow_stamp()).hash(&mut stamp);
             stamp_path(&repo.common_dir().join("packed-refs"), &mut stamp)?;
-            // A prune can remove loose objects without touching any ref or log.
-            let objects = repo.common_dir().join("objects");
-            stamp_path(&objects.join("pack"), &mut stamp)?;
-            let mut buckets = Vec::new();
-            for entry in std::fs::read_dir(&objects).map_err(Error::git)? {
-                let name = entry.map_err(Error::git)?.file_name();
-                if name.len() == 2 && name.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit) {
-                    buckets.push(name);
-                }
-            }
-            buckets.sort_unstable();
-            for name in buckets {
-                check_stop()?;
-                stamp_path(&objects.join(name), &mut stamp)?;
-            }
-            self.hash_settings(&head, &["gc"], &mut stamp);
+            object_stamp(&repo, &mut stamp)?;
+            Self::hash_settings(&repo, head.branch.as_deref(), &["gc"], &mut stamp);
         }
         Ok((logs, stamp.finish(), head.commit.is_some()))
     }
 
     /// gix's ref store reads loose and packed references only. Ask Git to walk
     /// reftables, still excluding symbolic refs and streaming the command's output.
-    fn table_logs(&self, local_only: bool) -> Result<(Vec<Log>, u64, bool)> {
+    fn table_names(&self, local_only: bool) -> Result<(String, bool)> {
         let mut args = vec![
             "for-each-ref",
             "--format=%(if)%(symref)%(then)%(else)%(refname)%(end)",
@@ -444,14 +466,58 @@ impl Repo {
                 refs.push('\n');
             }
         })?;
-        let head = self
-            .spawn(&GitCommand::new(["rev-parse", "--verify", "--quiet", "HEAD"]), None)?
-            .status
-            .success();
+        let out = self.spawn(&GitCommand::new(["rev-parse", "--verify", "--quiet", "HEAD"]), None)?;
+        let head = match out.status.code() {
+            Some(0) => true,
+            Some(1) if out.stderr.is_empty() => false,
+            _ => return Err(Error::Git("Cannot read HEAD for the reflog.".into())),
+        };
+        Ok((refs, head))
+    }
+
+    fn table_ids(&self, refs: &str) -> Result<HashSet<gix::ObjectId>> {
+        let mut ids = HashSet::new();
+        if !refs.is_empty() {
+            let cmd = GitCommand::new([
+                "log",
+                "-g",
+                "--stdin",
+                "--no-color",
+                "--no-show-signature",
+                "--no-notes",
+                "--format=%H",
+                "--",
+            ]);
+            self.read_raw_records(&cmd, Some(refs.as_bytes()), |line| {
+                let raw = line
+                    .strip_suffix(b"\n")
+                    .ok_or_else(|| Error::Git("Incomplete reflog ID.".into()))?;
+                let oid = gix::ObjectId::from_hex(raw.strip_suffix(b"\r").unwrap_or(raw)).map_err(Error::git)?;
+                if oid.kind() != self.object_hash() || oid.is_null() {
+                    return Err(Error::Git("Invalid reflog ID.".into()));
+                }
+                ids.insert(oid);
+                Ok(())
+            })?;
+        }
+        Ok(ids)
+    }
+
+    fn table_logs(&self, local_only: bool) -> Result<(Vec<Log>, u64, bool)> {
+        let (mut refs, head) = self.table_names(local_only)?;
         if head {
             refs.push_str("HEAD\n");
         }
-        let mut logs = std::collections::BTreeMap::new();
+        Ok((self.table_entries(&refs)?, 0, head))
+    }
+
+    fn table_entries(&self, refs: &str) -> Result<Vec<Log>> {
+        #[derive(Default)]
+        struct Rows {
+            entries: Vec<(gix::ObjectId, String, i64, usize)>,
+            cursor: usize,
+        }
+        let mut logs = std::collections::BTreeMap::<String, Rows>::new();
         if !refs.is_empty() {
             let mut invalid = false;
             self.read_records(
@@ -474,16 +540,69 @@ impl Repo {
                         let (name, time) = fields.next()?.rsplit_once("@{")?;
                         Some((
                             name,
-                            (id, fields.next()?.to_owned(), time.strip_suffix('}')?.parse().ok()?),
+                            (
+                                id,
+                                fields.next()?.to_owned(),
+                                time.strip_suffix('}')?.parse().ok()?,
+                                0usize,
+                            ),
                         ))
                     };
                     if let Some((name, row)) = parse() {
-                        logs.entry(name.to_owned()).or_insert_with(Vec::new).push(row);
+                        if let Some(rows) = logs.get_mut(name) {
+                            rows.entries.push(row);
+                        } else {
+                            logs.insert(
+                                name.to_owned(),
+                                Rows {
+                                    entries: vec![row],
+                                    cursor: 0,
+                                },
+                            );
+                        }
                     } else {
                         invalid = true;
                     }
                 },
             )?;
+            // Git skips pruned objects. Only the numeric selector, without --date,
+            // retains those gaps. Match physical order per ref, including duplicate OIDs.
+            self.read_records(
+                &GitCommand::new([
+                    "log",
+                    "-g",
+                    "--stdin",
+                    "--no-color",
+                    "--no-show-signature",
+                    "--no-notes",
+                    "--format=%H%x00%gD",
+                    "--",
+                ]),
+                Some(refs.as_bytes()),
+                |line| {
+                    let mut assign = || {
+                        let (id, selector) = line.split_once('\0')?;
+                        let (name, index) = selector.rsplit_once("@{")?;
+                        let index = index.strip_suffix('}')?.parse::<usize>().ok()?;
+                        let Rows {
+                            entries: rows,
+                            cursor: at,
+                        } = logs.get_mut(name)?;
+                        if *at > 0 && rows.get(*at - 1)?.3 >= index {
+                            return None;
+                        }
+                        let row = rows.get_mut(*at)?;
+                        if row.0 != id {
+                            return None;
+                        }
+                        row.3 = index;
+                        *at += 1;
+                        Some(())
+                    };
+                    invalid |= assign().is_none();
+                },
+            )?;
+            invalid |= logs.values().any(|rows| rows.cursor != rows.entries.len());
             if invalid {
                 return Err(Error::Git("Could not read the complete Git reflog.".into()));
             }
@@ -493,14 +612,20 @@ impl Repo {
             .map(|(name, rows)| Log {
                 source: crate::repo::branch_label(&name).to_owned(),
                 remote: name.starts_with("refs/remotes/"),
-                data: Source::Table(rows),
+                data: Source::Table(rows.entries),
             })
             .collect();
-        // A reftable can change without altering any of the loose ref files.
-        Ok((logs, 0, head))
+        Ok(logs)
     }
 
     pub(crate) fn logged_ids(&self) -> Result<HashSet<gix::ObjectId>> {
+        if self.uses_reftable() {
+            let (mut refs, head) = self.table_names(false)?;
+            if head {
+                refs.push_str("HEAD\n");
+            }
+            return self.table_ids(&refs);
+        }
         let mut ids = HashSet::new();
         for log in self.logs(false, false)?.0 {
             log.visit(|_, oid, _, _| {
@@ -556,8 +681,16 @@ impl Repo {
 
     /// Fix a Mistake only wants commits made on HEAD and absent from local branch logs.
     pub(crate) fn detached_commits(&self) -> Result<Vec<ReflogEntry>> {
-        let (logs, _, head) = self.logs(true, false)?;
-        let mut local = HashSet::new();
+        let (logs, head, mut local) = if self.uses_reftable() {
+            let (refs, head) = self.table_names(true)?;
+            if !head {
+                return Ok(Vec::new());
+            }
+            (self.table_entries("HEAD\n")?, head, self.table_ids(&refs)?)
+        } else {
+            let (logs, _, head) = self.logs(true, false)?;
+            (logs, head, HashSet::new())
+        };
         let mut entries = Vec::new();
         for log in logs.iter().filter(|log| log.source != "HEAD") {
             log.visit(|_, oid, _, _| {
@@ -591,16 +724,50 @@ impl Repo {
 
     // Reopen once per read. An old ODB can retain unlinked packs after gc and
     // the replace refs from when the tab opened. Use the same handle for ancestry.
+    fn table_stamp(&self, repo: &gix::Repository) -> Result<u64> {
+        let mut stamp = DefaultHasher::new();
+        for dir in
+            std::iter::once(repo.git_dir()).chain((repo.common_dir() != repo.git_dir()).then_some(repo.common_dir()))
+        {
+            let list = dir.join("reftable/tables.list");
+            if stamp_path(&list, &mut stamp)? {
+                std::fs::read(list).map_err(Error::git)?.hash(&mut stamp);
+            }
+        }
+        self.shallow_stamp().hash(&mut stamp);
+        object_stamp(repo, &mut stamp)?;
+        for section in repo.config_snapshot().plumbing().sections() {
+            let name = section.header().name();
+            if ["gc", "core", "replace", "i18n"]
+                .iter()
+                .any(|n| name.eq_ignore_ascii_case(n.as_bytes()))
+            {
+                section.to_bstring().hash(&mut stamp);
+            }
+        }
+        for key in ["GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS"] {
+            std::env::var_os(key).hash(&mut stamp);
+        }
+        Ok(stamp.finish())
+    }
+
     fn reflog_index(&self) -> Result<(Arc<Reflog>, gix::Repository)> {
         check_stop()?;
         let repo = self.reopen()?.local();
         let generation = self.reflog_cache.lock().unwrap_or_else(|e| e.into_inner()).generation;
-        let (logs, stamp, head) = self.logs(false, true)?;
+        let (mut logs, stamp, mut head) = if self.uses_reftable() {
+            (vec![], self.table_stamp(&repo)?, false)
+        } else {
+            self.logs(false, true)?
+        };
         if stamp != 0
             && let Some(cached) = &self.reflog_cache.lock().unwrap_or_else(|e| e.into_inner()).log
             && cached.stamp == stamp
         {
             return Ok((cached.clone(), repo));
+        }
+        if self.uses_reftable() {
+            (logs, _, head) = self.table_logs(false)?;
         }
         let mut moves = Vec::new();
         let mut encoded = HashMap::new();
@@ -625,7 +792,7 @@ impl Repo {
                     && old.id != entry.id
                     && !entry.parents.contains(&old.id)
                 {
-                    pushes.insert(i, OnceLock::new());
+                    pushes.insert(i, Arc::new(OnceLock::new()));
                 }
             }
         }
@@ -636,15 +803,43 @@ impl Repo {
             let e = &moves[i];
             (std::cmp::Reverse(e.time), e.remote, e.source == "HEAD")
         });
+        let use_git_ancestry = self.uses_reftable()
+            && !pushes.is_empty()
+            && !self
+                .run(&GitCommand::new([
+                    "for-each-ref",
+                    "--count=1",
+                    "--format=%(refname)",
+                    "refs/replace",
+                ]))?
+                .stdout
+                .is_empty();
+        if use_git_ancestry {
+            // Different remotes can log the same push. Share its lazy answer
+            // only in this immutable view, including its replace-ref stamp.
+            let mut pairs = HashMap::new();
+            for (&i, answer) in &mut pushes {
+                let key = (&moves[i - 1].id, &moves[i].id);
+                *answer = pairs.entry(key).or_insert_with(|| answer.clone()).clone();
+            }
+        }
         let result = Arc::new(Reflog {
             stamp,
+            use_git_ancestry,
             moves,
             order,
             pushes,
             newer,
         });
         check_stop()?;
-        if stamp != 0 && result.fits_cache() && self.logs(false, true)?.1 == stamp {
+        if stamp != 0
+            && result.fits_cache()
+            && (if self.uses_reftable() {
+                self.table_stamp(&repo)?
+            } else {
+                self.logs(false, true)?.1
+            }) == stamp
+        {
             check_stop()?;
             let mut cache = self.reflog_cache.lock().unwrap_or_else(|e| e.into_inner());
             if cache.generation == generation {
@@ -720,7 +915,7 @@ impl Repo {
             }
             let display = entries.len() < query.limit.max(1);
             let action = if display || matches!(query.kind.as_str(), "other" | "forcePush") {
-                log.kind(&repo, i)?
+                log.kind(self, &repo, i)?
             } else {
                 &e.kind
             };
@@ -728,7 +923,7 @@ impl Repo {
                 let Some(&next) = log.newer.get(&i) else { continue };
                 if !e.lost
                     || !matches!(query.kind.as_str(), "reset" | "forcePush" | "amend" | "rebase")
-                    || log.kind(&repo, next)? != query.kind
+                    || log.kind(self, &repo, next)? != query.kind
                 {
                     continue;
                 }

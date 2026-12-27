@@ -39,10 +39,17 @@ pub fn read(path: &Path, cancel: &AtomicBool) -> Result<RepoOverview> {
             path: path.display().to_string(),
         });
     }
-    let head = repo.head()?;
+    let head = repo.overview_head()?;
     let (command, filters_disabled) = crate::trust::passive_status(repo.workdir())?;
     let out = repo.run_cancellable(&command, cancel)?;
-    if repo.head()? != head {
+    let local = repo.local();
+    let mut roots = repo.uses_reftable().then(crate::repo::Roots::default);
+    let refs = repo.read_refs(&local, roots.as_mut(), |_, _| {})?;
+    let after = match roots.as_mut().and_then(|r| r.head.take()) {
+        Some(head) => head,
+        None => repo.head()?,
+    };
+    if after != head {
         return Err(Error::Changed(
             "HEAD changed during the read. Refresh to try again.".into(),
         ));
@@ -51,8 +58,7 @@ pub fn read(path: &Path, cancel: &AtomicBool) -> Result<RepoOverview> {
     result.branch = head.branch;
     result.commit = head.commit;
     result.filters_disabled = filters_disabled;
-    let local = repo.local();
-    result.operation = operation(&repo, result.conflicts);
+    result.operation = operation(&repo, result.conflicts, roots.as_ref())?;
     if result.branch.is_none() {
         for state in ["rebase-merge", "rebase-apply"] {
             if let Ok(name) = std::fs::read_to_string(local.git_dir().join(state).join("head-name")) {
@@ -61,7 +67,6 @@ pub fn read(path: &Path, cancel: &AtomicBool) -> Result<RepoOverview> {
             }
         }
     }
-    let refs = repo.refs().unwrap_or_default();
     let production = repo.production_setting();
     let trunk = crate::history::pick_trunk(&refs, production.as_deref());
     result.color = match result.branch.as_deref() {
@@ -71,7 +76,18 @@ pub fn read(path: &Path, cancel: &AtomicBool) -> Result<RepoOverview> {
         }
         Some(name) => crate::graph::color_for_name(name),
     };
-    result.stashes = stash_count(&local, cancel)?;
+    result.stashes = if roots.as_ref().is_some_and(|r| !r.stash) {
+        Some(0)
+    } else if repo.uses_reftable() {
+        Some(
+            repo.run_cancellable(&crate::cli::GitCommand::new(["stash", "list", "--format=%H"]), cancel)?
+                .stdout
+                .lines()
+                .count(),
+        )
+    } else {
+        stash_count(&local, cancel)?
+    };
     // A shallow boundary can make a comparison appear complete even though ancestry is missing.
     if repo.local().is_shallow().map_err(Error::git)? {
         result.ahead = None;
@@ -123,7 +139,7 @@ fn parse(text: &str) -> RepoOverview {
 }
 
 // Metadata alone: the full operation reader loads commit details and may clear old apply state.
-fn operation(repo: &Repo, conflicts: usize) -> Option<String> {
+fn operation(repo: &Repo, conflicts: usize, roots: Option<&crate::repo::Roots>) -> Result<Option<String>> {
     use gix::state::InProgress as State;
     let local = repo.local();
     let label = match local.state() {
@@ -133,11 +149,13 @@ fn operation(repo: &Repo, conflicts: usize) -> Option<String> {
         Some(State::CherryPick | State::CherryPickSequence) => "Cherry-pick paused",
         Some(State::Revert | State::RevertSequence) => "Revert paused",
         Some(State::Bisect) => "Bisect in progress",
+        None if repo.snapshot_operation_ref(roots, "CHERRY_PICK_HEAD")?.is_some() => "Cherry-pick paused",
+        None if repo.snapshot_operation_ref(roots, "REVERT_HEAD")?.is_some() => "Revert paused",
         None if local.git_dir().join("SQUASH_MSG").is_file() => "Squash waiting to be committed",
         None if conflicts > 0 && repo.pending_apply().is_some() => "Stash apply paused",
-        None => return None,
+        None => return Ok(None),
     };
-    Some(label.to_owned())
+    Ok(Some(label.to_owned()))
 }
 
 fn stash_count(local: &gix::Repository, cancel: &AtomicBool) -> Result<Option<usize>> {

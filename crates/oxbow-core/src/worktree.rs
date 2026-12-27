@@ -244,7 +244,9 @@ impl Repo {
         if found != paths.len() {
             return false;
         }
-        let Ok(head) = repo.head_tree() else { return false };
+        let Ok(Some(head)) = self.head_tree(&repo) else {
+            return false;
+        };
         paths.iter().all(|path| {
             head.lookup_entry_by_path(path)
                 .ok()
@@ -1073,7 +1075,7 @@ impl Repo {
             args.push("--cached".into());
             if self.head()?.commit.is_none() {
                 // Nothing committed yet: compare the index with the empty tree.
-                args.push("4b825dc642cb6eb9a060e54bf8d69288fbee4904".into());
+                args.push(self.empty_tree_id());
             }
         }
         if !paths.is_empty() {

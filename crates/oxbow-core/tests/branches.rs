@@ -41,7 +41,7 @@ fn switching_moves_head_and_carries_uncommitted_files() {
     let repo = Repo::open(fx.path()).unwrap();
 
     let plan = repo.plan(&switch("feature/x", false)).unwrap();
-    assert_eq!(plan.commands[0].display(), "git switch feature/x");
+    assert_eq!(plan.commands[0].display(), "git switch --no-guess feature/x");
     repo.perform(&switch("feature/x", false)).unwrap();
     assert_eq!(head(&mut fx), "feature/x");
     assert_eq!(fx.git(&["status", "--porcelain"]), "?? b.txt");
@@ -140,6 +140,7 @@ fn new_branches_are_created_switched_to_and_published() {
 #[test]
 fn a_new_branch_can_start_at_the_fetched_remote_and_leave_the_files_behind() {
     let (remote, mut fx) = with_remote();
+    fx.git(&["config", "branch.autoSetupMerge", "always"]);
     // A teammate pushes to main; this clone hasn't fetched it yet.
     let other = tempfile::tempdir().unwrap();
     let url = remote.path().join("acme.git");
@@ -410,8 +411,95 @@ fn detaching_and_keeping_commits_made_without_a_branch() {
         keep: Some("experiment".into()),
     };
     let displays: Vec<String> = repo.plan(&keep).unwrap().commands.iter().map(|c| c.display()).collect();
-    assert_eq!(displays, ["git branch experiment", "git switch main"]);
+    assert_eq!(displays, ["git branch experiment", "git switch --no-guess main"]);
     repo.perform(&keep).unwrap();
     assert_eq!(head(&mut fx), "main");
     assert_eq!(fx.git(&["rev-parse", "experiment"]), experiment);
+}
+
+#[test]
+fn switch_does_not_recreate_a_missing_local_branch_or_stash() {
+    let (_remote, mut fx) = with_remote();
+    fx.git(&["switch", "-c", "work"]);
+    fx.write("a.txt", "private");
+    let repo = Repo::open(fx.path()).unwrap();
+    let action = switch("main", true);
+    repo.plan(&action).unwrap();
+    fx.git(&["branch", "-D", "main"]);
+    assert!(repo.perform(&action).is_err());
+    assert_eq!(head(&mut fx), "work");
+    assert_eq!(fx.git(&["stash", "list"]), "");
+    assert_eq!(fx.git(&["branch", "--list", "main"]), "");
+    assert_eq!(std::fs::read(fx.path().join("a.txt")).unwrap(), b"private");
+}
+
+#[test]
+fn track_reports_a_missing_upstream_even_when_switch_succeeds() {
+    let (_remote, mut fx) = with_remote();
+    fx.git(&["switch", "-c", "work"]);
+    fx.git(&["branch", "-D", "main"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    fx.write(".git/config.lock", "locked");
+    let result = repo.perform(&Action::Track {
+        remote: "origin".into(),
+        branch: "main".into(),
+        stash: false,
+    });
+    assert!(result.is_err());
+    if support::git_at_least(2, 98) || head(&mut fx) == "main" {
+        assert_eq!(head(&mut fx), "main");
+        assert!(result.unwrap_err().to_string().contains("upstream"));
+        assert_eq!(fx.git(&["for-each-ref", "--format=%(upstream)", "refs/heads/main"]), "");
+    }
+}
+
+#[test]
+fn implicit_branch_start_checks_the_original_local_upstream() {
+    for switch in [false, true] {
+        for (detached, locked) in [(false, false), (true, false), (false, true)] {
+            let mut fx = Fixture::new();
+            fx.commit("a", "base", "Root");
+            fx.git(&["config", "branch.autoSetupMerge", "always"]);
+            if detached {
+                fx.git(&["switch", "--detach"]);
+            }
+            if locked {
+                fx.write(".git/config.lock", "busy");
+            }
+            let repo = Repo::open(fx.path()).unwrap();
+            let result = repo.perform(&Action::CreateBranch {
+                name: "created".into(),
+                start: None,
+                switch,
+                publish: None,
+                fetch: None,
+                stash: false,
+            });
+            if locked && !support::git_at_least(2, 98) {
+                assert!(result.is_err());
+                continue;
+            }
+            assert_eq!(
+                head(&mut fx),
+                if switch {
+                    "created"
+                } else if detached {
+                    ""
+                } else {
+                    "main"
+                }
+            );
+            assert_eq!(fx.git(&["rev-parse", "created"]), fx.git(&["rev-parse", "main"]));
+            let upstream = fx.git(&["for-each-ref", "--format=%(upstream)", "refs/heads/created"]);
+            if locked {
+                let err = result.unwrap_err().to_string();
+                assert!(err.contains("upstream") && err.contains("main"), "{err}");
+                assert!(err.contains(if switch { "Switched to" } else { "Created" }));
+                assert_eq!(upstream, "");
+            } else {
+                result.unwrap();
+                assert_eq!(upstream, if detached { "" } else { "refs/heads/main" });
+            }
+        }
+    }
 }

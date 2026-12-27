@@ -18,7 +18,7 @@ impl Repo {
             let at = content.find(hash).unwrap_or(0);
             let range = (at, at + hash.len());
             let hex = hash.bytes().all(|b| b.is_ascii_hexdigit());
-            if hex && hash.len() == 40 {
+            if hex && hash.len() == local.object_hash().len_in_hex() {
                 let lower = hash.to_lowercase();
                 if let Some(first) = seen.get(&lower) {
                     check.warn(
@@ -47,7 +47,7 @@ impl Repo {
                 }
                 continue;
             }
-            let found = (hex && hash.len() >= 4 && hash.len() < 40)
+            let found = (hex && hash.len() >= 4 && hash.len() < local.object_hash().len_in_hex())
                 .then(|| local.rev_parse_single(hash).ok())
                 .flatten()
                 .and_then(|id| local.find_commit(id.detach()).ok());

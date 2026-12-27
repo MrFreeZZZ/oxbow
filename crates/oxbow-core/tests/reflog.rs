@@ -412,7 +412,12 @@ fn clone_default_branch_has_one_remote_move_per_update() {
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(page.total, 2);
+    let expected = repo
+        .run(&oxbow_core::GitCommand::new(["log", "-g", "--format=%H", remote, "--"]))
+        .unwrap();
+    let ids = expected.stdout.lines().collect::<Vec<_>>();
+    assert_eq!(page.total, ids.len());
+    assert_eq!(page.entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ids);
     assert!(page.entries.iter().all(|e| e.source == "origin/main"));
     assert_eq!(page.entries[0].id, base);
     assert_eq!(page.entries[1].id, next);
@@ -438,24 +443,10 @@ fn a_merge_push_through_the_second_parent_is_a_fast_forward() {
         ..Default::default()
     };
     assert_eq!(repo.reflog_page(&query).unwrap().total, 0);
-    fx.git(&["update-ref", "-m", "update by push", remote, &base]);
-    let path = fx.path().join(".git/logs").join(remote);
-    let mut lines = std::fs::read_to_string(&path)
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    let last = lines.last_mut().unwrap();
-    let timestamp = last
-        .split("> ")
-        .nth(1)
-        .unwrap()
-        .split_whitespace()
-        .next()
-        .unwrap()
-        .to_string();
-    *last = last.replace(&timestamp, "1600000000");
-    std::fs::write(path, format!("{}\n", lines.join("\n"))).unwrap();
+    fx.git_at(
+        &["update-ref", "-m", "update by push", remote, &base],
+        "1600000000 +0000",
+    );
     let page = repo.reflog_page(&query).unwrap();
     assert_eq!(page.total, 2);
     assert_eq!(page.entries[0].id, merge);
@@ -540,8 +531,10 @@ fn a_missing_object_keeps_older_selectors_and_a_cancelled_query_never_uses_cache
     let lost = fx.commit("a", "missing", "Pruned");
     fx.git(&["reset", "--hard", &base]);
     let path = fx.path().join(".git/logs/HEAD");
-    let log = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, format!("{log}invalid line\n")).unwrap();
+    if !fx.path().join(".git/reftable").is_dir() {
+        let log = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{log}invalid line\n")).unwrap();
+    }
     let repo = Repo::open(fx.path()).unwrap();
     let q = oxbow_core::reflog::ReflogQuery {
         source: "head".into(),
@@ -577,7 +570,7 @@ fn linked_worktrees_have_distinct_head_logs_and_shared_branch_logs() {
 
 #[test]
 fn reftable_repositories_use_gits_reflog_reader_when_supported() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::files();
     let base = fx.commit("a", "base", "Root");
     let lost = fx.commit("a", "new", "Lost");
     fx.git(&["reset", "--hard", &base]);
@@ -606,12 +599,29 @@ fn reflog_and_fix_skip_a_pruned_pack_but_keep_the_other_detached_commit() {
 
     // Keep an old log pointing into a pack that Git has just removed.
     let path = fx.path().join(".git/logs/HEAD");
-    let log = std::fs::read(&path).unwrap();
+    let table = fx.path().join(".git/reftable");
+    let saved = if table.is_dir() {
+        std::fs::read_dir(&table)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>()
+    } else {
+        vec![path]
+    };
+    let logs = saved
+        .into_iter()
+        .map(|p| {
+            let data = std::fs::read(&p).unwrap();
+            (p, data)
+        })
+        .collect::<Vec<_>>();
     fx.git(&["tag", "keep", &kept]);
     fx.git(&["reflog", "expire", "--expire=now", "--all"]);
     fx.git(&["gc", "--prune=now"]);
     fx.git(&["tag", "-d", "keep"]);
-    std::fs::write(path, log).unwrap();
+    for (path, log) in logs {
+        std::fs::write(path, log).unwrap();
+    }
     assert!(
         repo.run(&oxbow_core::GitCommand::new(["cat-file", "-e", &gone]))
             .is_err()

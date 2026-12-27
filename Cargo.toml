@@ -10,6 +10,6 @@ publish = false
 
 [workspace.dependencies]
 oxbow-core = { path = "crates/oxbow-core" }
-gix = "0.91.0"
+gix = { version = "0.91.0", features = ["sha256"] }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 thiserror = "2.0.21"

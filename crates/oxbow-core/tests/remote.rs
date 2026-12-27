@@ -125,7 +125,7 @@ fn timer_auth_failure_is_attributed_only_to_a_single_failed_remote() {
         ("/forbidden/", "403 forbidden"),
     ]);
     let mut source = Fixture::new();
-    source.commit("a.txt", "one", "Init");
+    let source_tip = source.commit("a.txt", "one", "Init");
     let mut local = Fixture::new();
     local.git(&["config", "credential.helper", ""]);
     local.git(&["remote", "add", "origin", &format!("{address}/private")]);
@@ -150,7 +150,7 @@ fn timer_auth_failure_is_attributed_only_to_a_single_failed_remote() {
     assert!(filtered.command.args.ends_with(&["--".into(), "my-origin".into()]));
     assert_eq!(filtered.targets.len(), 1);
     repo.run(&filtered.command).unwrap();
-    assert!(local.git(&["rev-parse", "refs/remotes/my-origin/main"]).len() == 40);
+    assert_eq!(local.git(&["rev-parse", "refs/remotes/my-origin/main"]), source_tip);
 
     local.git(&["remote", "add", "other", &format!("{address}/missing")]);
     let repo = repo.reopen().unwrap();
@@ -278,6 +278,10 @@ struct Team {
 
 impl Team {
     fn new() -> Self {
+        Self::with_local(Fixture::new())
+    }
+
+    fn with_local(mut me: Fixture) -> Self {
         let remote = tempfile::tempdir().unwrap();
         let url = remote.path().join("acme.git");
         let status = std::process::Command::new("git")
@@ -288,7 +292,6 @@ impl Team {
         assert!(status.success());
         let url = url.to_str().unwrap();
 
-        let mut me = Fixture::new();
         me.commit("a.txt", "one\n", "Root");
         me.git(&["remote", "add", "origin", url]);
         me.git(&["push", "-q", "-u", "origin", "main"]);
@@ -377,7 +380,7 @@ fn pull_logs_fetch_head_when_git_refuses_two_rebase_targets() {
             assert!(failure.output.contains("Cannot rebase onto multiple branches."));
             assert_eq!(repo.head().unwrap().commit, base);
             let entries = oxbow_core::console::entries(Some(&linked));
-            let entry = entries.last().unwrap();
+            let entry = entries.iter().find(|entry| entry.title == "Pull fixture").unwrap();
             let note = entry.note.as_deref().unwrap();
             assert!(!entry.gitoxide);
             assert!(note.starts_with("FETCH_HEAD before:"), "{note}");
@@ -1006,10 +1009,17 @@ fn an_abort_whose_record_cant_be_tidied_is_still_in_the_operation_log() {
     let (team, repo, record) = a_copy_whose_record_cant_be_written();
     let logged = repo.operation_log().unwrap().len();
 
+    assert!(repo.read_ref_target("CHERRY_PICK_HEAD").unwrap().is_some());
     let err = repo.perform(&Action::Abort).unwrap_err();
     writable(&record);
     assert!(err.to_string().contains("replay"), "{err}");
-    assert!(!team.me.path().join(".git/CHERRY_PICK_HEAD").exists());
+    assert_eq!(
+        Repo::open(team.me.path())
+            .unwrap()
+            .read_ref_target("CHERRY_PICK_HEAD")
+            .unwrap(),
+        None
+    );
     assert_eq!(repo.operation_log().unwrap().len(), logged + 1);
 }
 
@@ -1874,7 +1884,13 @@ fn push_requires_a_complete_nonzero_lease_and_an_unambiguous_destination() {
             merge_request: None,
         })
     };
-    let sha = "a".repeat(64);
+    let sha = repo.head().unwrap().commit.unwrap();
+    let wrong = if sha.len() == 40 {
+        format!("{sha}{}", "a".repeat(24))
+    } else {
+        sha[..40].to_string()
+    };
+    assert!(plan("main", wrong).is_err());
     assert!(
         plan("main", sha.clone()).unwrap().commands[0]
             .args
@@ -1888,7 +1904,7 @@ fn push_requires_a_complete_nonzero_lease_and_an_unambiguous_destination() {
 
 #[test]
 fn reftable_pull_keeps_automatic_updates_off_for_a_backup_in_range() {
-    let mut team = Team::new();
+    let mut team = Team::with_local(Fixture::files());
     team.me.commit("local", "first", "Local");
     team.me.git(&["branch", "backup/main-before-rebase"]);
     team.me.git(&["config", "rebase.updateRefs", "true"]);
@@ -1974,4 +1990,34 @@ fn both_combined_pushes_recheck_the_reviewed_head() {
         assert!(matches!(repo.perform(&action), Err(oxbow_core::Error::Changed(_))));
     }
     assert!(repo.operation_log().unwrap().is_empty());
+}
+
+#[test]
+fn worktree_remotes_without_urls_do_not_hide_normal_fetch_targets() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "root", "Root");
+    fx.git(&["config", "extensions.worktreeConfig", "true"]);
+    fx.git(&["config", "--worktree", "remote.origin.url", "../normal"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let before = repo.all_fetch_targets();
+    assert_eq!(before.len(), 1);
+    fx.git(&["config", "remote.only.fetch", "+refs/heads/*:refs/remotes/only/*"]);
+    fx.git(&["config", "remote.extra.pushurl", "../push"]);
+    fx.git(&["config", "remote.other.url", "../gone"]);
+    fx.git(&["config", "--worktree", "remote.other.url", ""]);
+    fx.git(&["config", "includeIf.gitdir:**/repo/.git.path", "included"]);
+    fx.write(".git/included", "[remote \"nested.name\"]\n pushurl = ../two\n");
+    let all = repo.reopen().unwrap().all_fetch_targets();
+    assert_eq!(
+        all.iter().map(|t| t.name()).collect::<Vec<_>>(),
+        ["extra", "nested.name", "only", "origin", "other"]
+    );
+    assert_eq!(all[3].pause_id(), before[0].pause_id());
+    for name in ["only", "extra", "other", "nested.name"] {
+        assert_eq!(fx.git(&["remote", "get-url", "--", name]), name);
+    }
+    fx.git(&["config", "url.../real.insteadOf", "../normal"]);
+    let rewritten = repo.reopen().unwrap().all_fetch_targets();
+    assert_eq!(rewritten.len(), 5);
+    assert_ne!(rewritten[3].pause_id(), before[0].pause_id());
 }

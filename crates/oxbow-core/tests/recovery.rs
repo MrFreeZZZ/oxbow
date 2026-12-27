@@ -20,6 +20,7 @@ fn recover_a_dropped_stash_with_new_files_without_applying_it() {
     assert!(found.commits.is_empty());
     assert!(repo.commit_detail(&id).unwrap().files.iter().any(|f| f.path == "extra"));
     let action = Action::StashStore {
+        drop_id: None,
         recovery: true,
         id: id.clone(),
         message: "On main: Keep me".into(),
@@ -64,6 +65,7 @@ fn scan_finds_an_unlogged_commit_and_skips_reflog_entries_and_snapshots() {
     assert!(rows.commits.iter().all(|e| e.summary != "Reset me"));
     assert!(
         repo.plan(&Action::StashStore {
+            drop_id: None,
             recovery: true,
             id: merge,
             message: "Not a stash".into()
@@ -238,6 +240,7 @@ fn stash_visited_in_head_is_recoverable_only_after_it_is_dropped() {
     assert_eq!(scan.stashes.len(), 1);
     assert_eq!(scan.stashes[0].id, id);
     repo.perform(&Action::StashStore {
+        drop_id: None,
         id: id.clone(),
         message: scan.stashes[0].summary.clone(),
         recovery: true,
@@ -373,7 +376,7 @@ fn octopus_merge_is_neither_a_stash_nor_a_source_of_untracked_files() {
 
 #[test]
 fn reftable_keeps_live_stashes_and_their_parents_out_of_recovery() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::files();
     fx.commit("a", "base", "Start");
     for name in ["first", "second"] {
         fx.write("a", name);

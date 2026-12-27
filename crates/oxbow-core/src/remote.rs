@@ -201,7 +201,9 @@ impl Repo {
     }
 
     fn fetch_targets_for(&self, remote: Option<&str>, include_skipped: bool) -> Vec<FetchTarget> {
-        let repo = self.local();
+        let Ok(repo) = self.display_repo(None) else {
+            return Vec::new();
+        };
         Self::read_fetch_targets(&repo, self.workdir(), remote, include_skipped)
     }
 
@@ -212,6 +214,9 @@ impl Repo {
         include_skipped: bool,
     ) -> Vec<FetchTarget> {
         let config = repo.config_snapshot();
+        if crate::config::needs_git(repo, "remote.") {
+            return effective_fetch_targets(workdir, remote, include_skipped).unwrap_or_default();
+        }
         let names = match remote {
             Some(name) => vec![name.to_owned()],
             None => repo.remote_names().iter().map(|name| name.to_string()).collect(),
@@ -268,6 +273,88 @@ impl Repo {
             })
             .collect()
     }
+}
+
+/// Let the selected Git evaluate conditional includes in the actual worktree.
+/// Resolve the rewritten URL without contacting a server. An unreadable
+/// setting must not authorize a timer fetch.
+fn effective_fetch_targets(dir: &Path, remote: Option<&str>, include_skipped: bool) -> Result<Vec<FetchTarget>> {
+    let read =
+        |args: &[&str]| crate::cli::run_in(dir, &GitCommand::new(args.iter().copied()), None).map(|out| out.stdout);
+    let config = crate::config::selected_config(dir, r"^(remote\.|url\..*\.insteadof$)")?;
+    #[derive(Default)]
+    struct Target<'a> {
+        address: Option<&'a str>,
+        skip: bool,
+        fetch: Vec<gix::refspec::RefSpec>,
+    }
+    let mut by_name = std::collections::BTreeMap::<&str, Target<'_>>::new();
+    let mut rewrite = false;
+    for row in config.split_terminator('\0') {
+        let (key, value) = row.split_once('\n').unwrap_or((row, "true"));
+        if key.starts_with("url.") {
+            rewrite = true;
+            continue;
+        }
+        let Some((name, key)) = key.strip_prefix("remote.").and_then(|rest| rest.rsplit_once('.')) else {
+            continue;
+        };
+        if remote.is_some_and(|r| r != name) {
+            continue;
+        }
+        let target = by_name.entry(name).or_default();
+        match key {
+            // The first URL wins, unless an empty value clears all earlier URLs.
+            "url" if value.is_empty() => target.address = None,
+            "url" => {
+                target.address.get_or_insert(value);
+            }
+            "skipfetchall" | "skipdefaultupdate" => {
+                target.skip = match value.to_ascii_lowercase().as_str() {
+                    "yes" | "true" | "on" | "1" => true,
+                    "no" | "false" | "off" | "0" | "" => false,
+                    _ => return Err(Error::Git(format!("Invalid remote setting for {name}."))),
+                }
+            }
+            "fetch" => target.fetch.push(
+                gix::refspec::parse(value.into(), gix::refspec::parse::Operation::Fetch)
+                    .map_err(Error::git)?
+                    .to_owned(),
+            ),
+            _ => {}
+        }
+    }
+    let mut targets = Vec::new();
+    for (name, target) in by_name {
+        if remote.is_none() && !include_skipped && target.skip {
+            continue;
+        }
+        let resolved;
+        let address = if rewrite {
+            resolved = read(&["remote", "get-url", "--", name])?;
+            resolved.trim_end()
+        } else {
+            // As with git remote get-url, a remote with no fetch URL
+            // (including an explicit reset) uses its own name.
+            target.address.unwrap_or(name)
+        };
+        let refspecs = target.fetch;
+        let url = gix::url::parse(address.as_bytes()).map_err(Error::git)?;
+        let local_path = (url.scheme == gix::url::Scheme::File && url.host.is_none())
+            .then(|| gix::path::from_bstr(url.path.as_bstr()).ok())
+            .flatten()
+            .map(|path| {
+                let path = dir.join(path);
+                path.canonicalize().unwrap_or(path)
+            });
+        targets.push(FetchTarget {
+            name: name.into(),
+            url: Some(url),
+            local_path,
+            refspecs,
+        });
+    }
+    Ok(targets)
 }
 
 /// The upstream of the checked-out branch and how far apart the two are.
@@ -731,8 +818,7 @@ impl Repo {
     /// source commit and the branch's tip before the Continue.
     pub(crate) fn replay_in_progress(&self) -> Option<(String, String, String)> {
         let branch = self.head().ok()?.branch?;
-        let source = std::fs::read_to_string(self.git_file("CHERRY_PICK_HEAD").ok()?).ok()?;
-        let source = source.trim().to_owned();
+        let source = self.operation_ref("CHERRY_PICK_HEAD").ok()??;
         if !self.replay_record(&branch).contains(&format!("pick {source}")) {
             return None;
         }
@@ -981,13 +1067,29 @@ impl Repo {
     /// Whether the hook `name` is installed and hooks are on in Settings, honoring
     /// `core.hooksPath`.
     pub(crate) fn has_hook(&self, name: &str) -> bool {
-        if !crate::config::run_hooks() {
+        if !crate::config::run_hooks() || crate::trust::is_restricted(self.workdir()) {
             return false;
+        }
+        if crate::config::git_at_least(2, 54) {
+            return self.run(&GitCommand::new(["hook", "list", name])).is_ok_and(|out| {
+                out.stdout.lines().any(|line| {
+                    !line.is_empty() && !line.starts_with("disabled\t") && !line.starts_with("event-disabled\t")
+                })
+            });
         }
         let Ok(out) = self.run(&GitCommand::new(["rev-parse", "--git-path", &format!("hooks/{name}")])) else {
             return false;
         };
-        self.workdir().join(out.stdout.trim()).is_file()
+        crate::trust::runnable(&self.workdir().join(out.stdout.trim()))
+    }
+
+    pub(crate) fn hook_enabled(&self, name: &str) -> Result<bool> {
+        let key = format!("hook.{name}.enabled");
+        match self.run(&GitCommand::new(["config", "--includes", "--type=bool", "--get", &key])) {
+            Ok(out) => Ok(out.stdout.trim() == "true"),
+            Err(Error::Command { code: Some(1), .. }) => Ok(true),
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -1213,8 +1315,11 @@ pub(crate) fn fetch_head_diagnostics(git_dir: &Path) -> String {
     let targets = bytes
         .split(|&b| b == b'\n')
         .filter(|line| {
-            line.get(..40).is_some_and(|id| id.iter().all(u8::is_ascii_hexdigit))
-                && !line[40..].starts_with(b"\tnot-for-merge\t")
+            let mut fields = line.splitn(3, |b| *b == b'\t');
+            let (Some(id), Some(marker), Some(_)) = (fields.next(), fields.next(), fields.next()) else {
+                return false;
+            };
+            matches!(id.len(), 40 | 64) && id.iter().all(u8::is_ascii_hexdigit) && marker != b"not-for-merge"
         })
         .count();
     let modified = meta
@@ -1278,6 +1383,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(fetch_head_diagnostics(dir.path()), "missing");
         let path = dir.path().join("FETCH_HEAD");
+        for width in [40, 64] {
+            let hash = "b".repeat(width);
+            std::fs::write(
+                &path,
+                format!("{hash}\t\turl\n{hash}\tnot-for-merge\turl\n{hash}0\t\tbad\n"),
+            )
+            .unwrap();
+            assert!(fetch_head_diagnostics(dir.path()).ends_with("1 merge target"));
+        }
         let id = "a".repeat(40);
         let contents = format!(
             "{id}\t\tsecret-url\n{id}\tnot-for-merge\tsecret-url\n{bad}\n{id}\t\t{long}\n",

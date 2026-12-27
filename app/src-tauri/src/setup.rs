@@ -182,6 +182,13 @@ fn created(
 }
 
 #[test]
+fn create_does_not_remember_a_repository_that_won_the_init_race() {
+    let path = Path::new("occupied");
+    let error = oxbow_core::Error::Git("File exists".into());
+    assert!(created(path, Err(error), |_| panic!("unexpected trust record")).is_err());
+}
+
+#[test]
 fn a_blocked_first_commit_still_returns_and_remembers_the_created_repo() {
     use oxbow_core::Error;
     let path = Path::new("example");

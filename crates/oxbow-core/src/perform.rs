@@ -102,10 +102,20 @@ impl Repo {
         };
         names
             .iter()
-            .map(|name| match std::fs::read_to_string(dir.join(name)) {
-                Ok(data) if !data.trim().is_empty() && data.trim().lines().all(crate::cli::is_oid) => Ok(Some(data)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                _ => Err(secrets::changed()),
+            .map(|name| {
+                if self.uses_reftable()
+                    && !dir.join(name).try_exists().map_err(|_| secrets::changed())?
+                    && matches!(*name, "CHERRY_PICK_HEAD" | "REBASE_HEAD" | "REVERT_HEAD")
+                {
+                    return self.operation_ref(name).map_err(|_| secrets::changed());
+                }
+                match std::fs::read_to_string(dir.join(name)) {
+                    Ok(data) if !data.trim().is_empty() && data.trim().lines().all(|id| self.is_full_oid(id)) => {
+                        Ok(Some(data))
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    _ => Err(secrets::changed()),
+                }
             })
             .collect()
     }
@@ -370,7 +380,7 @@ impl Repo {
         let mut attempt = crate::cli::stoppable(cancel, || Attempt::begin(self, action, backup, without_undo))?;
         crate::cli::stoppable(cancel, || attempt.prepare_fix(self))?;
         if let Action::AddToCommit { commit, .. } = action
-            && (!crate::cli::is_oid(commit) || self.rev(commit).as_ref() != Some(commit))
+            && (!self.is_full_oid(commit) || self.rev(commit).as_ref() != Some(commit))
         {
             return Err(secrets::changed());
         }
@@ -891,11 +901,71 @@ impl Repo {
                     }
                     let command = crate::ssh::interactive(command);
                     on_event(ActionEvent::command(command.display()));
+                    if let Action::Push { branch, .. } = action
+                        && command.subcommand() == Some("push")
+                    {
+                        self.check_push_submodules(branch)?;
+                    }
+                    if at == 0 || command.subcommand() == Some("push") {
+                        self.check_protected(action)?;
+                    }
+                    if let Action::PullRequestMerged { remote, base, .. } = action
+                        && at > 0
+                        && self
+                            .plan_pull_request_merged(remote, base)?
+                            .get(at)
+                            .is_none_or(|step| step.args != command.args)
+                    {
+                        return Err(Error::Changed(format!(
+                            "The checkout of {base} changed. Check the worktrees before updating it."
+                        )));
+                    }
+                    if let Action::DeleteMergedBranch { base, branch, sha } = action {
+                        let name = format!("refs/heads/{branch}");
+                        if command.subcommand() == Some("config") {
+                            if self.read_ref_target(&name)?.is_some() {
+                                return Err(Error::Changed(format!("{branch} reappeared. Its settings were kept.")));
+                            }
+                        } else if self
+                            .plan_delete_merged_branch(base, branch, sha)?
+                            .first()
+                            .is_none_or(|step| step.subcommand() != command.subcommand())
+                        {
+                            return Err(Error::Changed(format!("{branch} changed before deletion.")));
+                        }
+                    }
+                    if let Some(backup) = attempt.backup {
+                        let created = at > 0;
+                        if self.direct_ref(&format!("refs/heads/{}", backup.name))?.as_ref()
+                            != created.then_some(&backup.commit)
+                            || (!created || at == 1)
+                                && match &backup.source {
+                                    Some(source) => {
+                                        self.direct_ref(&format!("refs/heads/{source}"))?.as_ref()
+                                            != Some(&backup.commit)
+                                    }
+                                    None => self.head()?.commit.as_ref() != Some(&backup.commit),
+                                }
+                        {
+                            return Err(Error::Changed(
+                                "The source or backup changed. Review the operation again.".into(),
+                            ));
+                        }
+                    }
                     if command.subcommand() == Some("add") && matches!(action, Action::Fix { .. }) {
                         if let Action::Fix { expect, .. } = action {
                             self.check_fix(expect)?;
                         }
                         crate::cli::stoppable(cancel, || attempt.verify_retry(self))?;
+                    }
+                    if let Action::StashStore {
+                        id,
+                        message,
+                        recovery: false,
+                        drop_id,
+                    } = action
+                    {
+                        self.verify_drop(drop_id.as_deref(), id, message, &self.stash_records()?)?;
                     }
                     if let Some(expected) = &command.expected_stashes
                         && self.stash_records()? != *expected
@@ -957,6 +1027,7 @@ impl Repo {
                     {
                         self.begin_squash(branch, source)?;
                     }
+                    let implicit_start = self.implicit_branch_start(action, &command)?;
                     if checked.is_none_or(|c| c.list.is_none()) || command.subcommand() == Some("commit") {
                         *started = true;
                     }
@@ -1016,6 +1087,16 @@ impl Repo {
                             });
                         }
                     }
+                    // With a locked config, branch may exit nonzero after creating the
+                    // ref, while switch can report success for the same partial result.
+                    if matches!(ran, Err(Error::Command { .. }))
+                        && command.subcommand() == Some("branch")
+                        && let Some((_, tip)) = &implicit_start
+                        && let Action::CreateBranch { name, .. } = action
+                        && self.direct_ref(&crate::repo::local_branch_ref(name))?.as_ref() == Some(tip)
+                    {
+                        self.verify_branch_step(action, &command, implicit_start.as_ref())?;
+                    }
                     let out = ran.inspect_err(|_| {
                         if let Some(start) = &fix_start {
                             self.note_fix_rest(action, start.clone(), &commands, at);
@@ -1026,6 +1107,7 @@ impl Repo {
                             self.remember_apply(id, *pop, &in_the_way);
                         }
                     })?;
+                    self.verify_branch_step(action, &command, implicit_start.as_ref())?;
                     if let Some(before) = &stash_before
                         && command.args.first().is_some_and(|a| a == "stash")
                     {
@@ -1156,6 +1238,100 @@ impl Repo {
         }
     }
 
+    fn implicit_branch_start(&self, action: &Action, command: &GitCommand) -> Result<Option<(String, String)>> {
+        let Action::CreateBranch { name, start: None, .. } = action else {
+            return Ok(None);
+        };
+        if !matches!(command.subcommand(), Some("branch" | "switch"))
+            || command.args.iter().any(|arg| arg == "--no-track")
+            || self.effective_value("branch.autoSetupMerge")?.as_deref() != Some("always")
+            || self.read_ref_target(&crate::repo::local_branch_ref(name))?.is_some()
+        {
+            return Ok(None);
+        }
+        let head = self.head()?;
+        Ok(head
+            .branch
+            .zip(head.commit)
+            .map(|(branch, tip)| (crate::repo::local_branch_ref(&branch), tip)))
+    }
+
+    fn verify_branch_step(
+        &self,
+        action: &Action,
+        command: &GitCommand,
+        implicit_start: Option<&(String, String)>,
+    ) -> Result<()> {
+        let switched = command.subcommand() == Some("switch");
+        let (branch, expected, stash) = match action {
+            Action::Track { remote, branch, stash } if switched => {
+                (branch, Some(format!("refs/remotes/{remote}/{branch}")), *stash)
+            }
+            Action::CreateBranch {
+                name,
+                publish: Some(remote),
+                ..
+            } if command.subcommand() == Some("push") => (name, Some(format!("refs/remotes/{remote}/{name}")), false),
+            Action::CreateBranch {
+                name,
+                stash,
+                start: None,
+                ..
+            } if switched || command.subcommand() == Some("branch") => {
+                (name, implicit_start.map(|(branch, _)| branch.clone()), *stash)
+            }
+            Action::CreateBranch { name, stash, .. } if switched || command.subcommand() == Some("branch") => {
+                let start = command
+                    .args
+                    .last()
+                    .filter(|s| s.starts_with("refs/heads/") || s.starts_with("refs/remotes/"));
+                let mode = self
+                    .effective_value("branch.autoSetupMerge")?
+                    .unwrap_or_else(|| "true".into());
+                let expected = start
+                    .filter(|s| {
+                        !command.args.iter().any(|v| v == "--no-track")
+                            && (mode == "always"
+                                || (s.starts_with("refs/remotes/")
+                                    && matches!(mode.as_str(), "true" | "yes" | "on" | "1")))
+                    })
+                    .cloned();
+                (name, expected, *stash)
+            }
+            _ => return Ok(()),
+        };
+        if switched && self.head()?.branch.as_ref() != Some(branch) {
+            return Err(Error::Changed(format!(
+                "Git did not switch to {branch}. Check the current branch before continuing."
+            )));
+        }
+        if let Some(expected) = expected {
+            let reference = crate::repo::local_branch_ref(branch);
+            let actual = self
+                .run(&GitCommand::new(["for-each-ref", "--format=%(upstream)", &reference]))?
+                .stdout;
+            if actual.trim_end() != expected {
+                let done = if switched {
+                    "Switched to"
+                } else if command.subcommand() == Some("push") {
+                    "Published"
+                } else {
+                    "Created"
+                };
+                let kept = if stash {
+                    " Your changes are still in the stash."
+                } else {
+                    ""
+                };
+                return Err(Error::Git(format!(
+                    "{done} {branch}. The upstream {} wasn’t set. Check the configuration lock and set the upstream on {branch}.{kept}",
+                    crate::repo::branch_label(&expected)
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn check_empty_commit_state(&self, command: &GitCommand) -> Result<()> {
         if command.subcommand() != Some("commit")
             || !command.args.windows(2).any(|args| args == ["--allow-empty", "--only"])
@@ -1168,13 +1344,13 @@ impl Repo {
                     .into(),
             ));
         }
-        if self.config_bool("hook.prepare-commit-msg.enabled") == Some(false)
+        if !self.hook_enabled("prepare-commit-msg")?
             && (command
                 .args
                 .iter()
                 .take_while(|arg| *arg != "-m")
                 .any(|arg| arg == "--no-verify")
-                || self.config_bool("hook.commit-msg.enabled") == Some(false))
+                || !self.hook_enabled("commit-msg")?)
         {
             return Err(Error::Git(
                 "Git's hook settings disable the file check for a commit without changes".into(),

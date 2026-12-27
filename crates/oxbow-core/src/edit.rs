@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::{GitCommand, literal};
 use crate::error::{Error, Result};
-use crate::oplog::{EMPTY_TREE, short_id};
+use crate::oplog::short_id;
 use crate::repo::Repo;
 
 /// A file's patch bigger than this isn't applied from here: it goes to git on standard input,
@@ -182,7 +182,7 @@ impl Repo {
             self.parents(commit)?
                 .into_iter()
                 .next()
-                .unwrap_or_else(|| EMPTY_TREE.to_owned())
+                .unwrap_or_else(|| self.empty_tree_id())
         };
         let mut args = patch_args(export);
         let mut range = vec![parent, commit.to_owned(), "--".to_owned()];

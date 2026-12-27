@@ -34,10 +34,15 @@ impl Repo {
     /// When each remote was last fetched, in the order of `remotes()`.
     pub fn fetch_times(&self) -> Vec<RemoteFetch> {
         let refs = self.refs().unwrap_or_default();
-        self.fetch_times_of(&self.remotes(), &refs)
+        self.fetch_times_of(&self.remotes(), &refs, true)
     }
 
-    pub(crate) fn fetch_times_of(&self, remotes: &[String], refs: &[RefInfo]) -> Vec<RemoteFetch> {
+    pub(crate) fn fetch_times_of(
+        &self,
+        remotes: &[String],
+        refs: &[RefInfo],
+        has_remote_refs: bool,
+    ) -> Vec<RemoteFetch> {
         if remotes.is_empty() {
             return Vec::new();
         }
@@ -91,6 +96,34 @@ impl Repo {
             let _ = std::fs::write(&record_path, text);
         }
 
+        let mut table = std::collections::HashMap::new();
+        if self.uses_reftable() && has_remote_refs {
+            let cmd = crate::cli::GitCommand::new([
+                "log",
+                "-g",
+                "--remotes",
+                "--date=unix",
+                "--format=%gD%x00%gs",
+                "--no-color",
+                "--no-notes",
+                "--no-show-signature",
+                "--",
+            ]);
+            if self
+                .read_records(&cmd, None, |line| {
+                    if let Some((selector, message)) = line.split_once('\0')
+                        && let Some((name, time)) = selector.rsplit_once("@{")
+                        && !table.contains_key(name)
+                        && let Some(time) = time.strip_suffix('}').and_then(|time| time.parse::<i64>().ok())
+                    {
+                        table.insert(name.to_owned(), by_fetch(message).then_some(time));
+                    }
+                })
+                .is_err()
+            {
+                table.clear();
+            }
+        }
         remotes
             .iter()
             .map(|remote| {
@@ -101,7 +134,13 @@ impl Repo {
                     .filter(|r| r.kind == RefKind::Remote && r.name.starts_with(&prefix))
                     .map(|r| format!("refs/remotes/{}", r.name))
                     .chain([format!("refs/remotes/{remote}/HEAD")])
-                    .filter_map(|name| last_fetch_move(&repo, &name))
+                    .filter_map(|name| {
+                        if self.uses_reftable() {
+                            table.get(&name).copied().flatten()
+                        } else {
+                            last_fetch_move(&repo, &name)
+                        }
+                    })
                     .max();
                 RemoteFetch {
                     remote: remote.clone(),
@@ -119,12 +158,15 @@ fn last_fetch_move(repo: &gix::Repository, name: &str) -> Option<i64> {
     let mut lines = platform.rev().ok()??;
     let line = lines.next()?.ok()?;
     let message = line.message.to_string();
-    let by_fetch = ["fetch", "pull", "clone"].iter().any(|verb| {
+    by_fetch(&message).then_some(line.signature.time.seconds)
+}
+
+fn by_fetch(message: &str) -> bool {
+    ["fetch", "pull", "clone"].iter().any(|verb| {
         message
             .strip_prefix(verb)
             .is_some_and(|rest| rest.starts_with([':', ' ']))
-    });
-    by_fetch.then_some(line.signature.time.seconds)
+    })
 }
 
 /// The time `FETCH_HEAD` was written and the addresses it names, normalized.

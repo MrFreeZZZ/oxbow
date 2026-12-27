@@ -84,9 +84,10 @@ function writeEdits(repo, edits) {
   for (let i = 1; i < edits; i++) writeFileSync(join(repo, file(i)), (edits === 10000 ? 'updated ' : 'changed ') + i + '\n');
 }
 
-export function fixture(repo, s) {
+export function fixture(repo, s, hash = process.env.GIT_DEFAULT_HASH ?? 'sha1') {
   mkdirSync(repo);
-  git(repo, ['init', '-q', '-b', 'main']);
+  git(repo, ['init', '-q', '-b', 'main', '--object-format=' + hash]);
+  assert.equal(git(repo, ['rev-parse', '--show-object-format']).trim(), hash);
   for (const [key, value] of [['user.name', 'Test'], ['user.email', 'qa@example.invalid'], ['gc.auto', '0']]) {
     git(repo, ['config', '--local', key, value]);
   }
@@ -279,6 +280,7 @@ function details(row, entries, nextWall) {
 // Validate outside all click timers. Operation Log retains the tree of every intermediate index,
 // including transitions in the middle of a burst that cannot be sampled by polling git status.
 function validate(repo, rows) {
+  const hash = git(repo, ['rev-parse', '--show-object-format']).trim();
   const log = jsonLines(join(repo, '.git/oxbow/oplog.jsonl'));
   assert.equal(log.length, rows.length, 'Operation Log length');
   const commits = new Set();
@@ -292,7 +294,7 @@ function validate(repo, rows) {
     const { code, path } = row;
     if (code === 'C') {
       const [sha, parent, tree, subject] = git(repo, ['show', '-s', '--format=%H%n%P%n%T%n%s', e.headAfter.commit]).split('\n');
-      verifyCommit({ previous: head, subject: row.subject, tree: index }, { sha, parent, tree, subject });
+      verifyCommit({ hash, previous: head, subject: row.subject, tree: index }, { sha, parent, tree, subject });
       assert.ok(!commits.has(sha));
       commits.add(sha);
       if (row.mode === 'warm') {
@@ -303,6 +305,7 @@ function validate(repo, rows) {
       }
       head = sha;
       clean = tree;
+      row.object_format = hash;
       row.sha = sha;
     } else if ('Uahl'.includes(code)) {
       index = clean;

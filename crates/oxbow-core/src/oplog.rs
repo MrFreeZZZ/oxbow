@@ -35,8 +35,6 @@ use crate::repo::{Repo, branch_label};
 pub const OPLOG_REF: &str = "refs/oxbow/oplog";
 /// Untracked files bigger than this stay out of snapshots, and an undo never deletes them.
 pub const MAX_UNTRACKED: u64 = 50 * 1024 * 1024;
-/// The empty tree, for a working copy or staging area with nothing in it.
-pub(crate) const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// Below this many tracked edits, a cold snapshot keeps the regular whole-tree pass.
 pub const MIN_COLD_EDITS: usize = 1_024;
 /// Below this many tracked edits, rehashing the files costs less than validating a saved index.
@@ -118,6 +116,9 @@ pub struct OpEntry {
     pub head_after: HeadState,
     pub refs: Vec<RefMove>,
     pub stash: Option<StashMove>,
+    /// Connect a Put Back request to the exact Drop that produced the toast.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drop_id: Option<String>,
     pub before: Trees,
     pub after: Trees,
     /// Until when the step can be gone back to, in seconds since the Unix epoch: the sooner of
@@ -654,9 +655,9 @@ impl Repo {
         args.extend(["-m".to_owned(), message]);
         let id = self.run(&identity(GitCommand::new(args)))?.stdout.trim().to_owned();
         // The tip goes back to HEAD's commit, so `git log --all` shows no extra commit. Both in
-        // one git where it can (2.27+): one transaction after the other.
+        // one git where it can (2.30+): one transaction after the other.
         match &after.head.commit {
-            Some(head) if crate::config::git_at_least(2, 27) => {
+            Some(head) if crate::config::git_at_least(2, 30) => {
                 let input =
                     format!("start\nupdate {OPLOG_REF} {id}\ncommit\nstart\nupdate {OPLOG_REF} {head}\ncommit\n");
                 self.run_with_input(
@@ -698,6 +699,15 @@ impl Repo {
             head_after: after.head.clone(),
             refs,
             stash,
+            drop_id: match action {
+                Action::StashDrop { drop_id, .. }
+                | Action::StashStore {
+                    drop_id,
+                    recovery: false,
+                    ..
+                } => drop_id.clone(),
+                _ => None,
+            },
             before: before.trees.clone(),
             after: after.trees.clone(),
             expires: 0,
@@ -806,6 +816,7 @@ impl Repo {
 
         let now = self.all_refs()?;
         let mut commands = Vec::new();
+        let mut edits = Vec::new();
         for (name, target) in &point.refs {
             let (name, target) = (name.as_str(), target.as_ref());
             if now.get(name) == target {
@@ -815,18 +826,19 @@ impl Repo {
             if let Some(branch) = name.strip_prefix("refs/heads/") {
                 check_branch(branch)?;
             }
-            let short = short_ref(name);
-            commands.push(match target {
-                Some(id) => GitCommand::new(["update-ref", "-m", "oxbow: restore", name, id.as_str()]).comment(
-                    if now.contains_key(name) {
-                        format!("{short} goes back to {}", short_id(id))
-                    } else {
-                        format!("{short} comes back at {}", short_id(id))
-                    },
-                ),
-                None => GitCommand::new(["update-ref", "-m", "oxbow: restore", "-d", name])
-                    .comment(format!("{short} did not exist then")),
+            let before = now.get(name).cloned();
+            edits.push(crate::ref_transaction::Edit {
+                name: name.into(),
+                before,
+                after: target.cloned(),
             });
+        }
+        if !edits.is_empty() {
+            self.check_ref_edits(&edits)?;
+            commands.push(
+                self.edit_refs(edits, "oxbow: restore")?
+                    .comment("restore the reviewed references together"),
+            );
         }
 
         let current = self.head_state()?;
@@ -868,6 +880,9 @@ impl Repo {
         let mut skipped = String::new();
         let mut assumed = String::new();
         if local.index_path().exists() {
+            if !self.is_full_oid(&trees.worktree) || !self.is_full_oid(index) {
+                return Err(Error::Git("Incompatible snapshot object format.".into()));
+            }
             let target_files = local
                 .find_tree(gix::ObjectId::from_hex(trees.worktree.as_bytes()).map_err(Error::git)?)
                 .map_err(Error::git)?;
@@ -913,16 +928,21 @@ impl Repo {
                 flags_at += 1;
             }
         }
-        commands.push(
-            GitCommand::new([
-                "restore",
-                &format!("--source={}", trees.worktree),
-                "--worktree",
-                "--",
-                ":/",
-            ])
-            .comment("your files as they were"),
-        );
+        // After read-tree, :/ must match a path in the saved index or the
+        // saved files. An empty source alone still removes tracked files.
+        let empty = self.empty_tree_id();
+        if trees.worktree != empty || index != empty {
+            commands.push(
+                GitCommand::new([
+                    "restore",
+                    &format!("--source={}", trees.worktree),
+                    "--worktree",
+                    "--",
+                    ":/",
+                ])
+                .comment("your files as they were"),
+            );
+        }
         if !skipped_present.is_empty() {
             commands.push(
                 GitCommand::new(
@@ -1032,6 +1052,7 @@ impl Repo {
         let log = read_log(&self.oplog_file(), oldest)?;
         let local = self.snapshot_objects()?;
         let step = &log.entries[log.position(&local, id, oldest)?];
+        let mut root_commit = false;
         let (from, to) = match source {
             OperationSource::Commit => {
                 // Like History, compare the resulting commit with its first parent, even for Amend.
@@ -1041,15 +1062,14 @@ impl Repo {
                     .clone()
                     .ok_or_else(|| Error::Git("This step has no resulting commit.".into()))?;
                 let commit = crate::commit::find_commit(&local, &id)?;
-                let parent = commit
-                    .parent_ids()
-                    .next()
-                    .map_or_else(|| EMPTY_TREE.to_owned(), |p| p.to_string());
+                let parent = commit.parent_ids().next();
+                root_commit = parent.is_none();
+                let parent = parent.map_or_else(|| self.empty_tree_id(), |p| p.to_string());
                 (parent, id)
             }
             OperationSource::Head => (
-                step.head_before.commit.clone().unwrap_or_else(|| EMPTY_TREE.to_owned()),
-                step.head_after.commit.clone().unwrap_or_else(|| EMPTY_TREE.to_owned()),
+                step.head_before.commit.clone().unwrap_or_else(|| self.empty_tree_id()),
+                step.head_after.commit.clone().unwrap_or_else(|| self.empty_tree_id()),
             ),
             OperationSource::Index => step
                 .before
@@ -1062,7 +1082,9 @@ impl Repo {
             }
             OperationSource::Worktree => (step.before.worktree.clone(), step.after.worktree.clone()),
         };
-        self.snapshot_files(from, to)
+        let mut comparison = self.snapshot_files(from, to)?;
+        comparison.root_commit = root_commit;
+        Ok(comparison)
     }
 
     /// The repository now beside how it was before step `id`, or right after it with `after`:
@@ -1118,6 +1140,7 @@ impl Repo {
             .collect();
         crate::cli::check_stop()?;
         Ok(crate::Comparison {
+            root_commit: false,
             base_id: then.clone(),
             target_id: now.clone(),
             merge_base: None,
@@ -1770,10 +1793,13 @@ impl Repo {
                 )?;
             }
         }
-        let add = if reveal.is_empty() {
-            GitCommand::new(["add", "-u"])
-        } else {
+        // Since Git 2.34, add also checks the cone even when Git has already
+        // cleared skip-worktree on a file that reappeared outside it.
+        let sparse = !reveal.is_empty() || self.git_dir().join("info/sparse-checkout").try_exists().map_err(io)?;
+        let add = if sparse && crate::config::version_at_least(&crate::config::git_version()?, 2, 34) {
             GitCommand::new(["add", "--sparse", "-u"])
+        } else {
+            GitCommand::new(["add", "-u"])
         };
         self.run(&with_scratch(add))?;
         Ok(())
@@ -1796,7 +1822,11 @@ impl Repo {
         let out = self.run(&with_scratch(GitCommand::new(["write-tree"])))?;
         let tree = out.stdout.trim();
         // With nothing at all to write, the scratch index has no entries: the empty tree.
-        Ok(if tree.is_empty() { EMPTY_TREE } else { tree }.to_owned())
+        Ok(if tree.is_empty() {
+            self.empty_tree_id()
+        } else {
+            tree.to_owned()
+        })
     }
 
     /// Read in Oxbow, as `git symbolic-ref HEAD` and `git rev-parse HEAD` would say it.
@@ -1854,6 +1884,50 @@ impl Repo {
         Ok(out)
     }
 
+    pub(crate) fn verify_drop(
+        &self,
+        drop_id: Option<&str>,
+        id: &str,
+        message: &str,
+        current: &[StashRecord],
+    ) -> Result<()> {
+        let changed = || Error::Changed("Couldn’t verify the dropped stash. Check Stashes before trying again.".into());
+        let token = drop_id.filter(|s| !s.is_empty()).ok_or_else(changed)?;
+        let oldest = oldest_step_time();
+        let log = read_log(&self.oplog_file(), oldest)?;
+        let mut matches = log
+            .entries
+            .iter()
+            .filter(|entry| entry.drop_id.as_deref() == Some(token));
+        let drop = matches.next().ok_or_else(changed)?;
+        if matches.next().is_some()
+            || drop.failed
+            || drop.kind != "drop"
+            || !drop.available(&self.snapshot_objects()?, oldest)
+        {
+            return Err(changed());
+        }
+        let state = drop.stash.as_ref().ok_or_else(changed)?;
+        let removed = state.before.iter().enumerate().any(|(i, entry)| {
+            entry.id == id
+                && entry.message == message
+                && state.before[..i]
+                    .iter()
+                    .chain(&state.before[i + 1..])
+                    .eq(state.after.iter())
+        });
+        if !removed || !current.ends_with(&state.after) {
+            return Err(changed());
+        }
+        if current[..current.len() - state.after.len()]
+            .iter()
+            .any(|entry| entry.id == id)
+        {
+            return Err(Error::Changed("This stash is already back in Stashes.".into()));
+        }
+        Ok(())
+    }
+
     /// The stash list, newest first, as `git log -g refs/stash` gives it: read in Oxbow.
     pub(crate) fn stash_records(&self) -> Result<Vec<StashRecord>> {
         Ok(self
@@ -1885,6 +1959,9 @@ impl Repo {
             .into_iter()
             .filter_map(|id| {
                 let oid = gix::ObjectId::from_hex(id.as_bytes()).ok()?;
+                if oid.kind() != repo.object_hash() {
+                    return None;
+                }
                 let header = repo.find_header(oid).ok()?;
                 Some((id.clone(), header.kind().to_string()))
             })
@@ -2046,7 +2123,7 @@ impl Repo {
                         ResetMode::Mixed => "Mixed",
                         ResetMode::Hard => "Hard",
                     },
-                    if commit.len() == 40 {
+                    if matches!(commit.len(), 40 | 64) {
                         short_id(commit)
                     } else {
                         commit.clone()
@@ -2240,6 +2317,7 @@ impl Repo {
             let tree = |id: &str| {
                 gix::ObjectId::from_hex(id.as_bytes())
                     .ok()
+                    .filter(|id| id.kind() == repo.object_hash())
                     .and_then(|id| repo.find_tree(id).ok())
             };
             let (Some(a), Some(b)) = (tree(a), tree(b)) else {
@@ -2312,7 +2390,7 @@ pub(crate) fn expiry_days(value: &str) -> Option<u32> {
 
 /// Shorten full object IDs for display; keep ref names and revision expressions intact.
 pub(crate) fn short_id(id: &str) -> String {
-    let full = id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    let full = matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
     if full { id[..7].to_owned() } else { id.to_owned() }
 }
 

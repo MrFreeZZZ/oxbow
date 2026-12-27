@@ -249,30 +249,95 @@ pub fn git_info() -> GitInfo {
     }
 }
 
-/// The version of the `git` Oxbow runs, asked once for each program chosen in Settings: an
-/// Undo snapshot asks it every step. Not kept while git doesn't run.
-fn git_version() -> Option<String> {
-    static KNOWN: std::sync::Mutex<Option<(Option<PathBuf>, String)>> = std::sync::Mutex::new(None);
-    let program = PROGRAM.read().expect("git program lock").clone();
-    if let Ok(known) = KNOWN.lock()
-        && let Some((of, version)) = &*known
-        && *of == program
+/// PATH and the file behind a configured path can both change without a
+/// Settings change (notably a Homebrew upgrade through a symlink).
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub(crate) struct Program {
+    path: PathBuf,
+    modified: std::time::SystemTime,
+    length: u64,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+pub(crate) fn program() -> Option<Program> {
+    let path = PROGRAM.read().ok()?.clone().or_else(|| find_on_path("git"))?;
+    if !path.is_absolute() {
+        return None;
+    }
+    let file = path.metadata().ok()?;
+    #[cfg(unix)]
     {
-        return Some(version.clone());
+        use std::os::unix::fs::PermissionsExt;
+        if file.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
     }
-    let version = git_info().version?;
-    if let Ok(mut known) = KNOWN.lock() {
-        *known = Some((program, version.clone()));
+    Some(Program {
+        path,
+        modified: file.modified().ok()?,
+        length: file.len(),
+        #[cfg(unix)]
+        identity: {
+            use std::os::unix::fs::MetadataExt;
+            (file.dev(), file.ino(), file.ctime(), file.ctime_nsec())
+        },
+    })
+}
+
+pub(crate) fn git_build() -> Result<std::sync::Arc<str>> {
+    type Build = (Program, std::sync::Arc<str>);
+    static KNOWN: std::sync::Mutex<Option<Build>> = std::sync::Mutex::new(None);
+    let selected = program();
+    if let Ok(known) = KNOWN.lock()
+        && let Some((of, build)) = &*known
+        && Some(of) == selected.as_ref()
+    {
+        return Ok(build.clone());
     }
-    Some(version)
+    let build: std::sync::Arc<str> = run_global(&["version", "--build-options"])?.into();
+    if selected != program() {
+        return Err(Error::Changed("Git changed while checking its build options.".into()));
+    }
+    if let Some(selected) = selected
+        && let Ok(mut known) = KNOWN.lock()
+    {
+        *known = Some((selected, build.clone()));
+    }
+    Ok(build)
+}
+
+pub(crate) fn git_version() -> Result<String> {
+    let build = git_build()?;
+    let version = build
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("git version "))
+        .unwrap_or("");
+    if version
+        .split(['.', ' ', '-'])
+        .take(2)
+        .filter_map(|s| s.parse::<u32>().ok())
+        .count()
+        != 2
+    {
+        return Err(Error::Git("Git did not report its version.".into()));
+    }
+    Ok(version.to_owned())
 }
 
 /// Whether the `git` Oxbow runs is at least `major.minor`; `false` when it does not run.
 pub(crate) fn git_at_least(major: u32, minor: u32) -> bool {
-    let Some(version) = git_version() else {
+    let Ok(version) = git_version() else {
         return false;
     };
-    let mut parts = version.split(['.', ' ']).map(|part| part.parse::<u32>().unwrap_or(0));
+    version_at_least(&version, major, minor)
+}
+
+pub(crate) fn version_at_least(version: &str, major: u32, minor: u32) -> bool {
+    let mut parts = version
+        .split(['.', ' ', '-'])
+        .map(|part| part.parse::<u32>().unwrap_or(0));
     let found = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
     found >= (major, minor)
 }
@@ -288,6 +353,90 @@ pub fn find_on_path(name: &str) -> Option<PathBuf> {
         let exe = dir.join(format!("{name}.exe"));
         exe.is_file().then_some(exe)
     })
+}
+
+/// Git interprets command-line overrides after all includes. Bound the work
+/// even for a malformed GIT_CONFIG_COUNT and keep unrelated overrides cheap.
+fn config_override(prefix: &str) -> bool {
+    if std::env::var_os("GIT_CONFIG_PARAMETERS").is_some() {
+        return true;
+    }
+    let Some(count) = std::env::var_os("GIT_CONFIG_COUNT") else {
+        return false;
+    };
+    let Some(count) = count
+        .to_str()
+        .and_then(|n| n.parse::<usize>().ok())
+        .filter(|&n| n <= 1024)
+    else {
+        return true;
+    };
+    (0..count).any(|i| {
+        std::env::var(format!("GIT_CONFIG_KEY_{i}")).map_or(true, |key| {
+            [prefix, "include"]
+                .iter()
+                .any(|p| key.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p)))
+                || (prefix == "remote." && key.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("url.")))
+        })
+    })
+}
+
+/// Git expands ~/ against the real home directory. gix otherwise misses
+/// checkouts opened by their physical path beneath a symlinked HOME.
+pub(crate) fn canonical_include_home(repo: &gix::Repository) -> Option<PathBuf> {
+    if repo
+        .config_snapshot()
+        .plumbing()
+        .sections_by_name("includeIf")
+        .into_iter()
+        .flatten()
+        .any(|section| {
+            section
+                .header()
+                .subsection_name()
+                .is_some_and(|s| s.starts_with(b"gitdir:~/") || s.starts_with(b"gitdir/i:~/"))
+        })
+    {
+        let home = home_dir()?;
+        let resolved = gix::path::realpath(&home).ok()?;
+        return (resolved != home).then_some(resolved);
+    }
+    None
+}
+
+pub(crate) fn needs_git(repo: &gix::Repository, prefix: &str) -> bool {
+    if config_override(prefix) || !matches!(repo.git_dir().join("config.worktree").try_exists(), Ok(false)) {
+        return true;
+    }
+    let config = repo.config_snapshot();
+    config
+        .plumbing()
+        .sections_by_name("includeIf")
+        .into_iter()
+        .flatten()
+        .any(|section| {
+            let Some(condition) = section.header().subsection_name() else {
+                return true;
+            };
+            !condition.starts_with(b"gitdir:")
+                && !condition.starts_with(b"gitdir/i:")
+                && !condition.starts_with(b"onbranch:")
+        })
+}
+
+/// Keep an empty match distinct from malformed output or an error loading includes.
+pub(crate) fn selected_config(dir: &Path, pattern: &str) -> Result<String> {
+    let cmd = GitCommand::new(["config", "--includes", "--null", "--get-regexp", pattern]);
+    match crate::cli::run_in(dir, &cmd, None) {
+        Ok(out) if out.stdout.ends_with('\0') && out.stderr.is_empty() && !out.stdout.contains('\u{fffd}') => {
+            Ok(out.stdout)
+        }
+        Ok(_) => Err(Error::Git("Incomplete Git configuration.".into())),
+        Err(Error::Command {
+            code: Some(1), output, ..
+        }) if output.trim().is_empty() => Ok(String::new()),
+        Err(err) => Err(err),
+    }
 }
 
 /// Which config file a value is read from or written to.
@@ -414,9 +563,79 @@ impl Repo {
 
     /// The value git uses for `key` here, from whichever file sets it.
     pub fn config_value(&self, key: &str) -> Option<String> {
-        self.run(&GitCommand::new(["config", "--get", key]))
+        self.effective_value(key)
             .ok()
-            .map(|out| out.stdout.trim().to_owned())
+            .flatten()
+            .map(|value| value.trim().to_owned())
+    }
+
+    /// gix sees reftable's placeholder HEAD, so evaluate onbranch using the
+    /// actual HEAD. History has already resolved these includes for tracking.
+    pub(crate) fn display_repo(&self, resolved: Option<&gix::config::File>) -> Result<gix::Repository> {
+        self.display_from(self.local(), resolved)
+    }
+
+    fn display_from(
+        &self,
+        mut local: gix::Repository,
+        resolved: Option<&gix::config::File>,
+    ) -> Result<gix::Repository> {
+        let on_branch = |file: &gix::config::File| {
+            file.sections_by_name("includeIf").into_iter().flatten().any(|section| {
+                section
+                    .header()
+                    .subsection_name()
+                    .is_some_and(|s| s.starts_with(b"onbranch:"))
+            })
+        };
+        let conditional = self.uses_reftable() && on_branch(local.config_snapshot().plumbing());
+        if conditional || canonical_include_home(&local).is_some() {
+            let resolve = |branch: Option<&str>| {
+                Self::hash_settings(&local, branch, &[], &mut std::hash::DefaultHasher::new())
+                    .ok_or_else(|| Error::Git("Cannot resolve branch configuration.".into()))
+            };
+            let config = match resolved {
+                Some(settings) => settings.clone(),
+                None if conditional => resolve(self.head()?.branch.as_deref())?,
+                None => {
+                    // A gitdir include under the real HOME may itself introduce onbranch.
+                    let file = resolve(None)?;
+                    if on_branch(&file) {
+                        resolve(self.head()?.branch.as_deref())?
+                    } else {
+                        file
+                    }
+                }
+            };
+            let mut snapshot = local.config_snapshot_mut();
+            *snapshot = config;
+            snapshot.commit().map_err(Error::git)?;
+        }
+        Ok(local)
+    }
+
+    /// Avoid spawning Git during quiet history refreshes for simple configurations.
+    /// Mutating operations must always re-read the effective value through Git.
+    pub(crate) fn display_setting(&self, local: &gix::Repository, key: &str) -> Result<Option<String>> {
+        let config = local.config_snapshot();
+        if needs_git(local, key) {
+            return self.effective_value(key);
+        }
+        Ok(config.string(key).map(|value| value.to_str_lossy().into_owned()))
+    }
+
+    /// Keep a missing key distinct from an explicit empty value and from an unreadable include.
+    pub(crate) fn effective_value(&self, key: &str) -> Result<Option<String>> {
+        match self.run(&GitCommand::new(["config", "--includes", "--null", "--get", key])) {
+            Ok(out) => Ok(Some(
+                out.stdout
+                    .strip_suffix('\0')
+                    .ok_or_else(|| Error::Git(format!("Couldn’t read {key}")))?
+                    .to_owned(),
+            )),
+            Err(Error::Command { code: Some(1), .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// The commit message template of this worktree, cleaned as text for the commit form.
@@ -517,12 +736,13 @@ impl Repo {
     /// Re-read addresses for forge discovery even when a terminal edited the config.
     /// Keep Git's interpretation of conditional includes and worktree overrides.
     pub(crate) fn forge_remotes(&self) -> Result<Vec<RemoteInfo>> {
-        let repo = Repo::open(self.workdir())?.local();
-        let config = repo.config_snapshot();
-        let file = config.plumbing();
-        if file.sections_by_name("includeIf").is_some() || repo.git_dir().join("config.worktree").exists() {
+        let local = gix::discover(self.workdir()).map_err(Error::git)?;
+        let repo = self.display_from(local, None)?;
+        if needs_git(&repo, "remote.") {
             return self.remotes_info();
         }
+        let config = repo.config_snapshot();
+        let file = config.plumbing();
         let mut entries = Vec::new();
         for section in file.sections_by_name("remote").into_iter().flatten() {
             let Some(name) = section.header().subsection_name() else {
@@ -555,8 +775,11 @@ impl Repo {
             r"^remote\..*\.(url|pushurl)$",
         ]));
         // Exit code 1: no remote has an address.
-        let Ok(out) = out else { return Ok(Vec::new()) };
-        Ok(parse_remotes(&out.stdout))
+        match out {
+            Ok(out) => Ok(parse_remotes(&out.stdout)),
+            Err(Error::Command { code: Some(1), .. }) => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
     }
 
     /// Compare the configured fetch addresses without contacting any remote or keeping its URLs in Console.
@@ -843,6 +1066,15 @@ fn fingerprint(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_versions_cross_the_major_boundary() {
+        assert!(version_at_least("2.98-rc0", 2, 98));
+        assert!(version_at_least("3.0.0", 2, 98));
+        assert!(version_at_least("3.0.0-rc0", 3, 0));
+        assert!(!version_at_least("2.98.0", 3, 0));
+        assert!(!version_at_least("2.54.0 (Apple Git-157)", 2, 98));
+    }
 
     #[test]
     fn the_github_sign_in_goes_only_to_github_over_https() {

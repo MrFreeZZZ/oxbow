@@ -142,7 +142,7 @@ impl Repo {
                 .find_map(|kind| refs.iter().find(|r| r.kind == *kind && r.target == sha))
                 .map_or_else(|| short(sha), |r| r.name.clone())
         };
-        let start_is_branch = !(start.len() == 40 && start.bytes().all(|b| b.is_ascii_hexdigit()));
+        let start_is_branch = !self.is_full_oid(&start);
         let testing = self.head().ok().and_then(|h| h.commit);
 
         let mut candidates = Vec::new();
@@ -456,7 +456,7 @@ impl Repo {
     pub fn plan_bisect_reset(&self) -> Result<Vec<GitCommand>> {
         let back = self.bisect()?.map(|b| b.start);
         let mut commands = vec![GitCommand::new(["bisect", "reset"]).comment(match &back {
-            Some(start) if start.len() == 40 => format!("back to {}, where it started", short(start)),
+            Some(start) if self.is_full_oid(start) => format!("back to {}, where it started", short(start)),
             Some(start) => format!("back to {start}, where it started"),
             None => "back to where it started".to_owned(),
         })];

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
+import * as ts from "./transpile.ts";
 
 test("History Search releases its catalog when suggestions are unavailable", (t) => {
   const app = readFileSync(new URL("../src/App.svelte", import.meta.url), "utf8");
@@ -78,4 +79,40 @@ test("History Search releases its catalog when suggestions are unavailable", (t)
     assert.ok(search.cached().every((value: unknown) => value === null));
   }
   assert.equal(builds, 5);
+});
+
+test("Search and Lens keep full IDs and refuse ambiguous Lens shortcuts", async () => {
+  function load(name: string) {
+    const source = readFileSync(new URL(`../src/lib/${name}.svelte.ts`, import.meta.url), "utf8")
+      .replace(/^import .*$/gm, "").replace(/^export /gm, "");
+    const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+    const compiled = compileModule(js, { filename: name + ".svelte.js", generate: "client" }).js.code;
+    return Function("$", "windowApi", compiled.replace(/^import .*$/gm, "") + ";return " + (name === "lens" ? "lens" : "new Search()"))(runtime, {});
+  }
+  const lens = load("lens");
+  const search = load("search");
+  for (const width of [40, 64]) {
+    const id = "a".repeat(width);
+    const rows = [{ id }, { id: "a".repeat(7) + "b".repeat(width - 7) }];
+    lens.know({ refs: [], get rows() { throw Error("exact match scanned history"); }, row: () => rows[0] });
+    assert.equal(lens.find(id)?.row.id, id);
+    lens.know({ refs: [], rows: [...rows, {get id() { throw Error("scanned past ambiguity"); }}], row: () => undefined });
+    assert.equal(lens.find(id.slice(0, 7)), null);
+    lens.know({ refs: [], rows, row: (oid: string) => rows.find((row) => row.id === oid) });
+    assert.equal(lens.find(id)?.row.id, id);
+    assert.equal(lens.find(id.slice(0, 7)), null);
+    assert.equal(lens.find(id.slice(0, 8))?.row.id, id);
+    search.input = "sha:" + id;
+    assert.equal(search.looksLikeSha, true);
+    await search.run(rows);
+    assert.deepEqual([...search.result.hits].map((hit) => hit.id), [id]);
+    search.input = "sha:aaaa";
+    await search.run(rows);
+    assert.equal(search.result.hits.length, 2);
+  }
+  for (const size of [3, 65]) {
+    search.input = "a".repeat(size);
+    assert.equal(search.looksLikeSha, false);
+    assert.equal(lens.find(search.input), null);
+  }
 });

@@ -20,7 +20,7 @@ export function tokens(display: string) {
     word,
     text: word.text,
     bold: word.kind === "program",
-    color: word.kind === "arg" && /^[0-9a-f]{7,40}$/.test(word.text) ? SHA : COLORS[word.kind],
+    color: word.kind === "arg" && /^[0-9a-f]{7,64}$/.test(word.text) ? SHA : COLORS[word.kind],
   }));
 }
 
@@ -138,4 +138,16 @@ export function tilde(path: string, home: string): string {
   const base = home.endsWith(sep) ? home.slice(0, -1) : home;
   if (path === base) return "~";
   return path.startsWith(base + sep) ? "~" + path.slice(base.length) : path;
+}
+
+const MASK = "••••••";
+/** Parts of an output line: masked secrets and commit ids get their own color. */
+export function outputParts(text: string): { text: string; kind: "text" | "mask" | "sha" }[] {
+  const out: { text: string; kind: "text" | "mask" | "sha" }[] = [];
+  // A commit id stands alone, as in `7a6ce6d..d7855a5`; hex in a path or a word stays text.
+  for (const piece of text.split(/(••••••|(?<![\w/-])[0-9a-f]{7,64}(?![\w/-]))/)) {
+    if (!piece) continue;
+    out.push({ text: piece, kind: piece === MASK ? "mask" : /^[0-9a-f]{7,64}$/.test(piece) && /\d/.test(piece) ? "sha" : "text" });
+  }
+  return out;
 }
