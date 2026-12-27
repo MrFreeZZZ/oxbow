@@ -859,6 +859,46 @@ test("downloaded artifacts are isolated before merging and unexpected files cann
   assert.throws(() => mergePackages(download, join(root, "bad"), info, 2));
 });
 
+test("Git compatibility counts version skips across the Git 3.0 boundary", t => {
+  const cwd = mkdtempSync(join(tmpdir(), "oxbow-git-counts-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "git"), `#!/bin/sh
+case "$1" in
+  version) echo "git version $TEST_VERSION" ;;
+  rev-parse) echo HEAD ;;
+  init) ;;
+  -C) case "$4" in
+    --show-object-format) echo sha1 ;;
+    --show-ref-format|--show-ref-storage-format|--show-object-storage-format) echo files ;;
+    *) exit 1 ;;
+  esac ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+  writeFileSync(join(cwd, "cargo"), `#!/bin/sh
+echo 'test disabled_hook_is_not_blamed_for_cleanup ... ok'
+echo 'test reftable_keeps_live_stashes_and_their_parents_out_of_recovery ... ok'
+echo 'test candidate_pages_cover_every_tip_once ... ok'
+echo 'test timing ... ignored'
+echo 'test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out'
+`, { mode: 0o755 });
+  for (const [version, skips, partial] of [
+    ["2.48.0", 2, true], ["2.49.0", 1, false], ["2.50.1 (Apple Git-155)", 1, false],
+    ["2.97.0", 1, false], ["2.98.0", 0, false], ["3.0.0", 0, false],
+  ]) {
+    const legacy = skips > 0;
+    execFileSync("bash", [resolve("scripts/git-compatibility.sh"), "sha1", "files", legacy ? "legacy" : version], {
+      cwd, env: { HOME: cwd, TMPDIR: cwd, PATH: `${cwd}:${process.env.PATH}`, TEST_VERSION: version },
+    });
+    const dir = legacy ? "legacy-sha1-files" : "sha1-files";
+    const counts = readFileSync(join(cwd, "target/git-compatibility", dir, "counts.log"), "utf8");
+    for (const suite of ["core", "app", "protected"]) {
+      assert.ok(counts.includes(`${suite}: ${3 - skips} passed, 0 failed, 1 ignored, ${skips} version skips`), version);
+    }
+    assert.equal(counts.includes("only the migration step skipped"), partial, version);
+  }
+});
+
 test("Git coverage compares the whole change with a successful push or the PR base", t => {
   const cwd = mkdtempSync(join(tmpdir(), "oxbow-git-scope-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));

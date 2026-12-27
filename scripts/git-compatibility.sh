@@ -25,6 +25,7 @@ unset GIT_CONFIG_GLOBAL GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
   command -v git
   git version --build-options
 } | tee "$out/formats.log"
+git_version=$(git version)
 case "$version" in
   legacy)
     [[ "$hash:$refs" == sha1:files ]]
@@ -35,7 +36,7 @@ case "$version" in
     flag=--show-ref-format
     ;;
   *)
-    [[ "$(git version)" == "git version $version" ]]
+    [[ "$git_version" == "git version $version" ]]
     export GIT_DEFAULT_REF_STORAGE_FORMAT="$refs"
     flag=--show-ref-storage-format
     ;;
@@ -53,7 +54,8 @@ esac
 } | tee -a "$out/formats.log"
 
 failed=0
-minor=$(git version | cut -d. -f2)
+IFS=. read -r major minor _ <<< "${git_version#git version }"
+[[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ ]]
 # Rust's harness reports a version-gated early return as a pass. Keep the tests
 # enabled, but distinguish those returns from exercised cases in the artifact.
 run_suite() {
@@ -64,7 +66,7 @@ run_suite() {
     failed=1
     grep -E 'FAILED|panicked|^error' "$log" || tail -30 "$log"
   fi
-  awk -v suite="$name" -v minor="$minor" '
+  awk -v suite="$name" -v major="$major" -v minor="$minor" '
     BEGIN {
       minimum["disabled_hook_is_not_blamed_for_cleanup"] = 98
       minimum["host_include_is_rechecked_before_force_push"] = 98
@@ -78,6 +80,9 @@ run_suite() {
       minimum["reftable_keeps_live_stashes_and_their_parents_out_of_recovery"] = 49
       minimum["reftable_repositories_use_gits_reflog_reader_when_supported"] = 49
       minimum["reftable_pull_keeps_automatic_updates_off_for_a_backup_in_range"] = 49
+    }
+    function older_than(major_min, minor_min) {
+      return major < major_min || (major == major_min && minor < minor_min)
     }
     # A test can re-exec its own binary with --exact. Only the last summary
     # before the next Cargo target describes the whole suite.
@@ -96,12 +101,11 @@ run_suite() {
     }
     / \.\.\. ignored/ {print}
     /^test .* \.\.\. ok$/ {
-      required = minimum[$2]
-      if (minor < required) {
+      if ($2 in minimum && older_than(2, minimum[$2])) {
         skipped++
-        printf "%s skipped: requires Git 2.%d\n", $2, required
+        printf "%s skipped: requires Git 2.%d\n", $2, minimum[$2]
       }
-      if (minor < 49 && $2 == "candidate_pages_cover_every_tip_once")
+      if (older_than(2, 49) && $2 == "candidate_pages_cover_every_tip_once")
         print "candidate pages: only the migration step skipped (requires Git 2.49)"
     }
     END {
