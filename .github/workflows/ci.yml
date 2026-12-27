@@ -88,6 +88,9 @@ jobs:
         working-directory: app
 
   git-compatibility:
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/git-compatibility.yml
     with:
       revision: ${{ github.sha }}

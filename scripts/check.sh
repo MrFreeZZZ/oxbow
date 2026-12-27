@@ -41,7 +41,7 @@ if [ ${#groups[@]} -eq 0 ] || [ "${groups[0]}" = auto ]; then
     grep -qE '^(app/mockups/|scripts/mockups\.mjs)' <<<"$files" && groups+=(mockups)
     grep -qE '^(crates/|Cargo\.|rust-toolchain\.toml|rustfmt\.toml)' <<<"$files" && groups+=(core)
     grep -qE '^(app/src-tauri/|Cargo\.|rust-toolchain\.toml|scripts/tauri-mcp[./])' <<<"$files" && groups+=(tauri)
-    grep -qE '^(app/src-tauri/update-channels\.json|\.github/workflows/|app/e2e/(commitPerf|diffSyntaxPerf)\.mjs|scripts/(check\.sh|diff-syntax-perf\.|commit-perf\.|release\.|macos-(package|runner)\.|versioning\.|publish-release\.|updater-test\.))' <<<"$files" && groups+=(release)
+    grep -qE '^(app/src-tauri/update-channels\.json|\.github/workflows/|app/e2e/(commitPerf|diffSyntaxPerf)\.mjs|scripts/(check\.sh|diff-syntax-perf\.|commit-perf\.|git-compatibility|release\.|macos-(package|runner)\.|versioning\.|publish-release\.|updater-test\.))' <<<"$files" && groups+=(release)
     if [ ${#groups[@]} -eq 0 ]; then
       echo "check: no applicable automatic checks"
       exit 0

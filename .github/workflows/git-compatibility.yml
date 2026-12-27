@@ -14,7 +14,34 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  scope:
+    name: Check Git compatibility scope
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      required: ${{ steps.scope.outputs.required }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      - id: scope
+        env:
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
+          REVISION: ${{ inputs.revision }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/git-compatibility-scope.mjs
+
   formats:
+    needs: scope
+    if: needs.scope.outputs.required != 'false'
     name: Git ${{ matrix.git }} (${{ matrix.hash }}, ${{ matrix.refs }})
     strategy:
       fail-fast: false

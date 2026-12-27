@@ -8,6 +8,7 @@ import test from "node:test";
 import { distributionPlan, selectArtifacts, mergePackages, buildConfig, macBundleVersion, macInfoPlist, verifyMacVersions, collect, identity, manifest, platforms, verifyArtifact, verifyBuildMetadata } from "./release.mjs";
 import { previewDecision, validatePublished } from "./publish-release.mjs";
 import { migration, nextVersion, publishedBase, resolveVersions } from "./versioning.mjs";
+import { compatibilityRequired } from "./git-compatibility-scope.mjs";
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const id = Buffer.from("0102030405060708", "hex");
@@ -858,7 +859,59 @@ test("downloaded artifacts are isolated before merging and unexpected files cann
   assert.throws(() => mergePackages(download, join(root, "bad"), info, 2));
 });
 
-test("Preview requires the shared Git matrix on the resolved commit before packaging", () => {
+test("Git coverage compares the whole change with a successful push or the PR base", t => {
+  const cwd = mkdtempSync(join(tmpdir(), "oxbow-git-scope-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  git("init", "-q", "--object-format=sha1");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  function commit(path) {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), path);
+    git("add", "-A");
+    git("commit", "-qm", "Change");
+    return git("rev-parse", "HEAD");
+  }
+  const base = commit("crates/core.rs");
+  const ui = commit("app/src/App.svelte");
+  const docs = commit("docs/guide.md");
+  const run = { id: 12, event: "push", conclusion: "success", head_branch: "preview", head_sha: base };
+  const job = { name: "distribute / git-compatibility / Check Git compatibility scope", conclusion: "success", head_sha: base };
+  const calls = [];
+  const api = path => {
+    calls.push(path);
+    return path.includes("/jobs?") ? { jobs: [job] } : { workflow_runs: [run] };
+  };
+  const push = { event: "push", branch: "preview", revision: docs, api, cwd };
+  assert.equal(compatibilityRequired(push), false);
+  assert.match(calls[0], /preview\.yml\/runs\?branch=preview&event=push&status=success/);
+  assert.match(calls[1], /runs\/12\/jobs/);
+  assert.equal(compatibilityRequired({ ...push, event: "workflow_dispatch" }), true);
+  assert.equal(compatibilityRequired({ ...push, api: () => { throw new Error("offline"); } }), true);
+  job.conclusion = "skipped";
+  assert.equal(compatibilityRequired(push), true);
+  job.conclusion = "success";
+  run.head_branch = "main";
+  assert.equal(compatibilityRequired({ ...push, branch: "main" }), false);
+  assert.match(calls.at(-2), /ci\.yml\/runs\?branch=main&/);
+  run.head_branch = "preview";
+  const pr = { cwd, event: "pull_request", prBase: ui, revision: docs };
+  assert.equal(compatibilityRequired(pr), false);
+  assert.equal(compatibilityRequired({ ...pr, prBase: sha }), true);
+  assert.equal(compatibilityRequired({ ...pr, prBase: docs, revision: ui }), true);
+  // A later UI-only push must not hide an unverified core change.
+  commit("crates/new.rs");
+  assert.equal(compatibilityRequired({ ...push, revision: commit("app/src/app.css") }), true);
+  git("mv", "crates/core.rs", "docs/moved.md");
+  assert.equal(compatibilityRequired({ ...pr, prBase: git("rev-parse", "HEAD"), revision: commit("README.md") }), true);
+  for (const path of ["Cargo.lock", "app/package.json", "app/src-tauri/src/main.rs", ".github/workflows/ci.yml", "unknown"]) {
+    const prBase = git("rev-parse", "HEAD");
+    assert.equal(compatibilityRequired({ ...pr, prBase, revision: commit(path) }), true, path);
+  }
+});
+
+test("Preview requires the shared Git workflow on the resolved commit before packaging", () => {
   const workflow = name => readFileSync(`.github/workflows/${name}.yml`, "utf8");
   const distribution = workflow("distribution");
   const call = source => source.match(/^  git-compatibility:\n((?:    .*\n)+)/m)[1];
@@ -870,6 +923,10 @@ test("Preview requires the shared Git matrix on the resolved commit before packa
   assert.match(call(distribution), /needs: resolve\s+if: inputs.channel == 'preview'/);
   assert.match(call(distribution), /revision: \$\{\{ needs\.resolve\.outputs\.sha \}\}/);
   const matrix = workflow("git-compatibility");
+  assert.match(matrix, /name: Check Git compatibility scope/);
+  assert.match(matrix, /fetch-depth: 0/);
+  assert.match(matrix, /run: node scripts\/git-compatibility-scope\.mjs/);
+  assert.match(matrix, /formats:\s+needs: scope\s+if: needs.scope.outputs.required != 'false'/);
   assert.match(matrix, /ref: \$\{\{ inputs\.revision \}\}/);
   assert.match(matrix, /fail-fast: false/);
   assert.match(matrix, /hash: \[sha1, sha256\]\s+refs: \[files, reftable\]/);
