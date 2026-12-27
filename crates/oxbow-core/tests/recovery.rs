@@ -378,10 +378,12 @@ fn octopus_merge_is_neither_a_stash_nor_a_source_of_untracked_files() {
 fn reftable_keeps_live_stashes_and_their_parents_out_of_recovery() {
     let mut fx = Fixture::files();
     fx.commit("a", "base", "Start");
+    let mut ids = Vec::new();
     for name in ["first", "second"] {
         fx.write("a", name);
         fx.write("extra", name);
         fx.git(&["stash", "push", "-u", "-m", name]);
+        ids.push(fx.git(&["rev-parse", "refs/stash"]));
     }
     if !fx.migrate_to_reftable() {
         return;
@@ -389,9 +391,31 @@ fn reftable_keeps_live_stashes_and_their_parents_out_of_recovery() {
     let repo = Repo::open(fx.path()).unwrap();
     let scan = repo.recovery_scan(|_| {}).unwrap();
     assert!(scan.stashes.is_empty() && scan.commits.is_empty());
-    assert_eq!(repo.stashes().unwrap()[1].id, fx.git(&["rev-parse", "stash@{1}"]));
-    fx.git(&["stash", "drop", "stash@{1}"]);
-    assert_eq!(repo.recovery_scan(|_| {}).unwrap().stashes.len(), 1);
+    let stashes = repo.stashes().unwrap();
+    assert_eq!(stashes.len(), 2);
+    assert_eq!(stashes[0].id, ids[1]);
+    assert_eq!(stashes[1].id, ids[0]);
+    // Git 2.50 can resolve the older selector to the newest entry after migration.
+    let apply = Action::StashApply {
+        index: 1,
+        id: ids[0].clone(),
+        pop: true,
+        keep_index: false,
+    };
+    if fx.git(&["rev-parse", "stash@{1}"]) == ids[0] {
+        repo.plan(&apply).unwrap();
+        fx.git(&["stash", "drop", "stash@{1}"]);
+    } else {
+        let error = repo.perform(&apply).unwrap_err();
+        assert!(error.to_string().contains("could not resolve stash@{1}"), "{error}");
+        assert_eq!(repo.stashes().unwrap(), stashes);
+        assert_eq!(fx.git(&["status", "--porcelain"]), "");
+        // Delete by reflog position without relying on revision lookup.
+        fx.git(&["reflog", "delete", "--rewrite", "--updateref", "refs/stash@{1}"]);
+    }
+    let recovered = repo.recovery_scan(|_| {}).unwrap().stashes;
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].id, ids[0]);
 }
 
 #[test]

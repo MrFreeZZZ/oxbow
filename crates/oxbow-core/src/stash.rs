@@ -63,20 +63,33 @@ pub(crate) struct PendingApply {
 impl Repo {
     /// The id of `stash@{index}`, checked against `id` so an action never hits a stash that moved.
     pub(crate) fn stash_ref(&self, index: usize, id: &str) -> Result<String> {
-        let name = format!("stash@{{{index}}}");
         match self.stashes()?.into_iter().find(|s| s.index == index) {
-            Some(stash) if stash.id == id => Ok(name),
+            Some(stash) if stash.id == id => self.checked_stash_name(index, id),
             _ => Err(Error::Git(format!(
-                "{name} is not the stash you picked any more; reload and try again"
+                "stash@{{{index}}} is not the stash you picked any more; reload and try again"
             ))),
         }
     }
 
+    // After a reftable migration Git 2.50 can list the correct reflog but
+    // resolve an older selector to the tip when applying or popping it.
+    fn checked_stash_name(&self, index: usize, id: &str) -> Result<String> {
+        let name = format!("stash@{{{index}}}");
+        if self.uses_reftable() && self.rev(&name).as_deref() != Some(id) {
+            return Err(Error::Git(format!(
+                "Git could not resolve {name} to the selected stash. Reload the list or update Git."
+            )));
+        }
+        Ok(name)
+    }
+
     /// The current `stash@{n}` of the stash with this id.
-    pub(crate) fn stash_name(&self, id: &str) -> Option<String> {
-        let stashes = self.stashes().ok()?;
-        let stash = stashes.iter().find(|s| s.id == id)?;
-        Some(format!("stash@{{{}}}", stash.index))
+    pub(crate) fn stash_name(&self, id: &str) -> Result<Option<String>> {
+        self.stashes()?
+            .into_iter()
+            .find(|s| s.id == id)
+            .map(|stash| self.checked_stash_name(stash.index, id))
+            .transpose()
     }
 
     pub(crate) fn stash_files(&self, id: &str) -> Result<StashFiles> {
@@ -225,7 +238,7 @@ impl Repo {
             );
         }
         if pending.pop
-            && let Some(name) = self.stash_name(&pending.id)
+            && let Some(name) = self.stash_name(&pending.id)?
         {
             commands.push(
                 GitCommand::new(["stash", "drop", "--quiet", &name])

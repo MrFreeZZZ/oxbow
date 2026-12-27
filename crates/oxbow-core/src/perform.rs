@@ -1054,9 +1054,15 @@ impl Repo {
                         && self.conflicted_paths().is_ok_and(|p| p.is_empty())
                     {
                         if let Error::Command { output, .. } = error
-                            && self.repo_index_lock(error).is_some()
+                            && let Some(path) = self
+                                .repo_index_lock(error)
+                                .map(str::to_owned)
+                                .or_else(|| self.stash_write_lock(output))
                         {
-                            return Err(Error::StashKeptByIndexLock(output.clone()));
+                            return Err(Error::StashKeptByIndexLock {
+                                output: output.clone(),
+                                path,
+                            });
                         }
                         return Err(Error::StashKept);
                     }

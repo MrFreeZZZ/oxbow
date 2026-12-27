@@ -380,7 +380,7 @@ impl Repo {
     pub(crate) fn bisect_stash(&self) -> Option<String> {
         let id = std::fs::read_to_string(self.git_dir().join(STASH_NOTE)).ok()?;
         let id = id.trim();
-        self.stash_name(id).map(|_| id.to_owned())
+        self.stashes().ok()?.into_iter().find(|s| s.id == id).map(|s| s.id)
     }
 
     /// Note the stash just made before a bisect, when there is a new one since `before`.
@@ -461,7 +461,7 @@ impl Repo {
             None => "back to where it started".to_owned(),
         })];
         if let Some(id) = self.bisect_stash()
-            && let Some(name) = self.stash_name(&id)
+            && let Some(name) = self.stash_name(&id)?
         {
             commands.push(
                 GitCommand::new(["stash", "pop", "--index", &name])

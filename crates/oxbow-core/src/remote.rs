@@ -130,6 +130,20 @@ pub fn successful_fetch_targets<'a>(targets: &'a [FetchTarget], error: Option<&E
 }
 
 impl Repo {
+    // Older Git only reports a failed write on stash pop. Require a real
+    // lock beside this worktree's index before offering lock recovery.
+    pub(crate) fn stash_write_lock(&self, output: &str) -> Option<String> {
+        if !output.lines().any(|line| line.trim() == "error: could not write index") {
+            return None;
+        }
+        let lock = self.git_path("index").ok()?.with_added_extension("lock");
+        let lock = lock.parent()?.canonicalize().ok()?.join(lock.file_name()?);
+        if !lock.symlink_metadata().ok()?.is_file() {
+            return None;
+        }
+        lock.to_str().map(str::to_owned)
+    }
+
     pub(crate) fn repo_index_lock<'a>(&self, error: &'a Error) -> Option<&'a str> {
         let lock = index_lock_path(error)?;
         let expected = self.git_path("index").ok()?.with_added_extension("lock");
@@ -528,7 +542,7 @@ impl Repo {
             {
                 "This server does not support atomic pushes. No branches changed. Review and push the branches individually.".to_owned()
             }
-            Error::Command { output, .. } | Error::StashKeptByIndexLock(output) => output.trim().to_owned(),
+            Error::Command { output, .. } | Error::StashKeptByIndexLock { output, .. } => output.trim().to_owned(),
             // Nothing ran: the sheet lists the lines instead.
             Error::Secrets(_) => String::new(),
             // The end of what the check printed; git did not run.
@@ -1200,7 +1214,7 @@ pub fn classify_failure(error: &Error, pushing_with_hook: bool) -> FailureKind {
         Error::Check(_) => return FailureKind::Check,
         Error::CommitIdentity => return FailureKind::CommitIdentity,
         Error::Changed(_) => return FailureKind::Changed,
-        Error::StashKept | Error::StashKeptByIndexLock(_) => return FailureKind::StashKept,
+        Error::StashKept | Error::StashKeptByIndexLock { .. } => return FailureKind::StashKept,
         Error::NoUndo(..) => return FailureKind::NoUndo,
         Error::PartlyDone { .. } => return FailureKind::PartlyDone,
         _ => return FailureKind::Other,
@@ -1246,7 +1260,8 @@ pub fn classify_failure(error: &Error, pushing_with_hook: bool) -> FailureKind {
 
 pub(crate) fn index_lock_path(error: &Error) -> Option<&str> {
     let output = match error {
-        Error::Command { output, .. } | Error::StashKeptByIndexLock(output) => output,
+        Error::StashKeptByIndexLock { path, .. } => return Some(path),
+        Error::Command { output, .. } => output,
         _ => return None,
     };
     output.lines().find_map(|line| {
@@ -1342,6 +1357,25 @@ pub(crate) fn fetch_head_diagnostics(git_dir: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_legacy_stash_write_error_needs_a_regular_index_lock() {
+        let fx = crate::secrets::support::Fixture::new();
+        let repo = Repo::open(fx.path()).unwrap();
+        let lock = fx.path().canonicalize().unwrap().join(".git/index.lock");
+        let output = "error: could not write index\nThe stash entry is kept in case you need it again.";
+        assert_eq!(repo.stash_write_lock(output), None);
+        std::fs::write(&lock, "busy").unwrap();
+        assert_eq!(repo.stash_write_lock("error: patch failed"), None);
+        assert_eq!(repo.stash_write_lock(output).as_deref(), lock.to_str());
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), "busy");
+        #[cfg(unix)]
+        {
+            std::fs::rename(&lock, lock.with_extension("other")).unwrap();
+            std::os::unix::fs::symlink(lock.with_extension("other"), &lock).unwrap();
+            assert_eq!(repo.stash_write_lock(output), None);
+        }
+    }
 
     #[test]
     fn multiple_rebase_targets_are_classified_only_from_the_pull_command() {

@@ -64,8 +64,8 @@ pub enum Error {
     )]
     StashKept,
     /// The steps ran, but Git could not acquire the index lock when bringing the stash back.
-    #[error("the steps ran, but your uncommitted files are still in the stash: {0}")]
-    StashKeptByIndexLock(String),
+    #[error("the steps ran, but your uncommitted files are still in the stash: {output}")]
+    StashKeptByIndexLock { output: String, path: String },
     /// The state before the action couldn't be saved for Undo, so it did not run: it can run
     /// again without Undo once that is chosen.
     #[error("Oxbow couldn't save the state for Undo, so nothing ran: {0}")]
