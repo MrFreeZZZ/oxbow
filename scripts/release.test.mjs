@@ -873,10 +873,16 @@ test("Preview requires the shared Git matrix on the resolved commit before packa
   assert.match(matrix, /ref: \$\{\{ inputs\.revision \}\}/);
   assert.match(matrix, /fail-fast: false/);
   assert.match(matrix, /hash: \[sha1, sha256\]\s+refs: \[files, reftable\]/);
-  assert.match(matrix, /git: legacy\s+hash: sha1\s+refs: files/);
-  const gate = distribution.slice(distribution.indexOf("  gate:"), distribution.indexOf("  package-route:"));
-  assert.match(gate, /needs: \[.*git-compatibility.*\]/);
-  assert.match(gate, /\(\(inputs.channel == 'preview' && needs.git-compatibility.result == 'success'\) \|\|\s*\(inputs.channel == 'release' && needs.git-compatibility.result == 'skipped'\)\) &&/);
+  assert.match(matrix, /git: legacy\s+hash: sha1\s+refs: files\s+os: macos-15/);
+  assert.match(matrix, /DEVELOPER_DIR=\/Applications\/Xcode_26\./);
+  for (const [start, end] of [["test-route", "macos-tests"], ["gate", "package-route"]]) {
+    const job = distribution.slice(distribution.indexOf("  " + start + ":"), distribution.indexOf("  " + end + ":"));
+    assert.match(job, /needs: \[.*git-compatibility.*\]/);
+    assert.match(job, /!cancelled\(\)/);
+    assert.ok(job.replace(/\s+/g, " ").includes(
+      "((inputs.channel == 'preview' && needs.git-compatibility.result == 'success') || " +
+      "(inputs.channel == 'release' && needs.git-compatibility.result == 'skipped'))"));
+  }
 });
 
 test("the pre-checkout guard enforces exact case for refs and controller modes", t => {

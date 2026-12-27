@@ -27,7 +27,7 @@ jobs:
           - git: legacy
             hash: sha1
             refs: files
-            os: macos-26
+            os: macos-15
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,7 +47,12 @@ jobs:
           echo "$RUNNER_TEMP/git/bin" >> "$GITHUB_PATH"
       - name: Use Apple Git
         if: runner.os == 'macOS'
-        run: echo /usr/bin >> "$GITHUB_PATH"
+        # The default Xcode on macOS 15 ships Git 2.39, below the legacy range.
+        run: |
+          export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+          xcrun git version
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          echo /usr/bin >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.100.1

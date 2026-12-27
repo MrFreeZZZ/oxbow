@@ -169,8 +169,13 @@ jobs:
 
   test-route:
     name: Select Mac for tests
-    needs: resolve
-    if: needs.resolve.outputs.enabled == 'true'
+    # A queued matrix runner can keep the public run queued. The Mac accepts
+    # requests only from an in-progress attempt.
+    needs: [resolve, git-compatibility]
+    if: >-
+      ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.enabled == 'true' &&
+      ((inputs.channel == 'preview' && needs.git-compatibility.result == 'success') ||
+      (inputs.channel == 'release' && needs.git-compatibility.result == 'skipped')) }}
     environment: mac-controller
     runs-on: ubuntu-22.04
     timeout-minutes: 80
