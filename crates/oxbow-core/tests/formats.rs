@@ -65,7 +65,12 @@ fn init_clone_and_linked_worktree_use_the_requested_formats() {
 #[test]
 fn wrong_defaults_and_missing_settings_are_detected() {
     if !support::in_child(|cmd| {
-        cmd.env("GIT_DEFAULT_HASH", "sha1")
+        // Removing GIT_CONFIG_COUNT must leave no inherited default branch.
+        cmd.env_remove("GIT_CONFIG")
+            .env_remove("GIT_CONFIG_PARAMETERS")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_DEFAULT_HASH", "sha1")
             .env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", "init.defaultBranch")
             .env("GIT_CONFIG_VALUE_0", "main");
