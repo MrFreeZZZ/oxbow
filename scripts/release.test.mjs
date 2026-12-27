@@ -858,6 +858,27 @@ test("downloaded artifacts are isolated before merging and unexpected files cann
   assert.throws(() => mergePackages(download, join(root, "bad"), info, 2));
 });
 
+test("Preview requires the shared Git matrix on the resolved commit before packaging", () => {
+  const workflow = name => readFileSync(`.github/workflows/${name}.yml`, "utf8");
+  const distribution = workflow("distribution");
+  const call = source => source.match(/^  git-compatibility:\n((?:    .*\n)+)/m)[1];
+  for (const source of [workflow("ci"), distribution]) {
+    assert.match(call(source), /uses: \.\/\.github\/workflows\/git-compatibility\.yml/);
+    assert.doesNotMatch(call(source), /secrets:|continue-on-error:/);
+  }
+  assert.match(call(workflow("ci")), /revision: \$\{\{ github\.sha \}\}/);
+  assert.match(call(distribution), /needs: resolve\s+if: inputs.channel == 'preview'/);
+  assert.match(call(distribution), /revision: \$\{\{ needs\.resolve\.outputs\.sha \}\}/);
+  const matrix = workflow("git-compatibility");
+  assert.match(matrix, /ref: \$\{\{ inputs\.revision \}\}/);
+  assert.match(matrix, /fail-fast: false/);
+  assert.match(matrix, /hash: \[sha1, sha256\]\s+refs: \[files, reftable\]/);
+  assert.match(matrix, /git: legacy\s+hash: sha1\s+refs: files/);
+  const gate = distribution.slice(distribution.indexOf("  gate:"), distribution.indexOf("  package-route:"));
+  assert.match(gate, /needs: \[.*git-compatibility.*\]/);
+  assert.match(gate, /\(\(inputs.channel == 'preview' && needs.git-compatibility.result == 'success'\) \|\|\s*\(inputs.channel == 'release' && needs.git-compatibility.result == 'skipped'\)\) &&/);
+});
+
 test("the pre-checkout guard enforces exact case for refs and controller modes", t => {
   const workflow = readFileSync(".github/workflows/distribution.yml", "utf8");
   const guard = workflow.match(/id: mode[\s\S]*?run: \|\n((?:          .*\n)+)/);

@@ -88,57 +88,9 @@ jobs:
         working-directory: app
 
   git-compatibility:
-    name: Git ${{ matrix.git }} (${{ matrix.hash }}, ${{ matrix.refs }})
-    strategy:
-      fail-fast: false
-      matrix:
-        git: ["2.98.0"]
-        hash: [sha1, sha256]
-        refs: [files, reftable]
-        os: [ubuntu-22.04]
-        include:
-          - git: legacy
-            hash: sha1
-            refs: files
-            os: macos-15
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - name: Build the tested Git release
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libcurl4-openssl-dev libexpat1-dev gettext
-          cd "$RUNNER_TEMP"
-          curl -fLSs --retry 3 https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.98.0.tar.xz -o git.tar.xz
-          echo "e47d8a27b093a7f1c3bb7dd0b11af9a9f187b14b62349033f45e7e3c7ad15725  git.tar.xz" | sha256sum -c -
-          tar -xf git.tar.xz
-          make -C git-2.98.0 -j4 prefix="$RUNNER_TEMP/git" NO_TCLTK=YesPlease install
-          echo "$RUNNER_TEMP/git/bin" >> "$GITHUB_PATH"
-      - name: Use Apple Git
-        if: runner.os == 'macOS'
-        run: echo /usr/bin >> "$GITHUB_PATH"
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: 1.100.1
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26.15.1
-          cache: npm
-          cache-dependency-path: app/package-lock.json
-      - run: npm ci && npm run build
-        working-directory: app
-      - name: Check Git formats, core, app and protected defaults
-        run: scripts/git-compatibility.sh "${{ matrix.hash }}" "${{ matrix.refs }}" "${{ matrix.git }}"
-      - uses: actions/upload-artifact@v7.0.2
-        if: always()
-        with:
-          name: git-${{ matrix.git }}-${{ matrix.hash }}-${{ matrix.refs }}
-          path: target/git-compatibility/
-          if-no-files-found: error
+    uses: ./.github/workflows/git-compatibility.yml
+    with:
+      revision: ${{ github.sha }}
 
   app:
     name: Package check (${{ matrix.name }})

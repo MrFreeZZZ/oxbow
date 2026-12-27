@@ -160,6 +160,13 @@ jobs:
       - run: npm audit --audit-level=moderate
         working-directory: app
 
+  git-compatibility:
+    needs: resolve
+    if: inputs.channel == 'preview'
+    uses: ./.github/workflows/git-compatibility.yml
+    with:
+      revision: ${{ needs.resolve.outputs.sha }}
+
   test-route:
     name: Select Mac for tests
     needs: resolve
@@ -237,7 +244,7 @@ jobs:
 
   gate:
     name: Require checks and selected macOS tests
-    needs: [resolve, checks, test-route, macos-tests]
+    needs: [resolve, checks, git-compatibility, test-route, macos-tests]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-22.04
     steps:
@@ -245,6 +252,8 @@ jobs:
         env:
           VALID: >-
             ${{ needs.resolve.result == 'success' && needs.checks.result == 'success' &&
+            ((inputs.channel == 'preview' && needs.git-compatibility.result == 'success') ||
+            (inputs.channel == 'release' && needs.git-compatibility.result == 'skipped')) &&
             ((needs.resolve.outputs.enabled == 'false' && needs.test-route.result == 'skipped' && needs.macos-tests.result == 'success') ||
             (needs.test-route.result == 'success' && ((needs.test-route.outputs.executor == 'local' && needs.macos-tests.result == 'skipped') ||
             (needs.test-route.outputs.executor == 'hosted' && needs.macos-tests.result == 'success')))) }}

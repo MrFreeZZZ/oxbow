@@ -19,10 +19,19 @@ export GIT_DEFAULT_HASH="$hash"
 unset GIT_DEFAULT_REF_FORMAT GIT_DEFAULT_REF_STORAGE_FORMAT GIT_DEFAULT_OBJECT_STORAGE_FORMAT
 unset GIT_REF_STORAGE_FORMAT GIT_REFERENCE_BACKEND GIT_OBJECT_STORAGE_FORMAT GIT_OBJECT_DIRECTORY
 unset GIT_CONFIG_GLOBAL GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+{
+  git rev-parse --verify HEAD
+  uname -smr
+  command -v git
+  git version --build-options
+} | tee "$out/formats.log"
 case "$version" in
   legacy)
     [[ "$hash:$refs" == sha1:files ]]
-    git version | grep -Eq '^git version 2\.(4[5-9]|[5-8][0-9]|9[0-7])\.'
+    if ! grep -Eq '^git version 2\.(4[5-9]|[5-8][0-9]|9[0-7])\.' "$out/formats.log"; then
+      echo "The legacy check requires Git 2.45 through 2.97." >&2
+      exit 1
+    fi
     flag=--show-ref-format
     ;;
   *)
@@ -33,10 +42,6 @@ case "$version" in
 esac
 
 {
-  git rev-parse --verify HEAD
-  uname -smr
-  command -v git
-  git version --build-options
   git init -q "$HOME/probe"
   actual_hash=$(git -C "$HOME/probe" rev-parse --show-object-format)
   actual_refs=$(git -C "$HOME/probe" rev-parse "$flag")
@@ -45,7 +50,7 @@ esac
   if [[ "$version" != legacy ]]; then
     [[ "$(git -C "$HOME/probe" rev-parse --show-object-storage-format)" == files ]]
   fi
-} | tee "$out/formats.log"
+} | tee -a "$out/formats.log"
 
 failed=0
 minor=$(git version | cut -d. -f2)
