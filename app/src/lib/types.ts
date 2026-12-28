@@ -46,6 +46,26 @@ export interface FavoriteSnapshot {
   preferences: { sort: FavoriteSort; collapsed: FavoriteKey["kind"][] };
 }
 
+export type FavoriteTarget = Omit<FavoriteEntry, "id" | "addedAt" | "addedOrder" | "note" | "noteRevision">;
+
+export type FavoriteChange =
+  | { kind: "add"; target: FavoriteTarget & { sourceOid?: string }; note: string }
+  | { kind: "edit"; id: string; expectedNoteRevision: number; note: string }
+  | { kind: "remove"; id: string }
+  | { kind: "undoRemove"; entry: FavoriteEntry; previousPartner: { id: string; key: FavoriteKey } | null }
+  | { kind: "restoreDraft"; entry: FavoriteEntry; note: string }
+  | { kind: "relink"; id: string; expectedKey: FavoriteKey; target: FavoriteTarget }
+  | { kind: "undoRelink"; id: string; expectedKey: FavoriteKey; originalTarget: FavoriteTarget }
+  | { kind: "refreshLinks" }
+  | { kind: "setPreferences"; preferences: FavoriteSnapshot["preferences"] }
+  | { kind: "clear" };
+
+export interface FavoriteRequest {
+  repositoryKey: string;
+  expectedRevision: number;
+  change: FavoriteChange;
+}
+
 export interface Segment {
   from: number;
   to: number;

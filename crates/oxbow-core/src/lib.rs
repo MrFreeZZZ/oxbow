@@ -17,6 +17,7 @@ pub mod config;
 pub mod console;
 pub mod edit;
 pub mod error;
+mod favorites;
 pub mod fetched;
 pub mod filehistory;
 pub mod fix;

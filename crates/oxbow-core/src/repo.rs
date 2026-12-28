@@ -203,8 +203,12 @@ impl Repo {
         gix::ObjectId::empty_tree(self.object_hash()).to_string()
     }
 
-    pub(crate) fn is_full_oid(&self, value: &str) -> bool {
-        value.len() == self.object_hash().len_in_hex()
+    pub fn oid_hex_len(&self) -> usize {
+        self.object_hash().len_in_hex()
+    }
+
+    pub fn is_full_oid(&self, value: &str) -> bool {
+        value.len() == self.oid_hex_len()
             && value.bytes().all(|c| c.is_ascii_hexdigit())
             && value.bytes().any(|c| c != b'0')
     }

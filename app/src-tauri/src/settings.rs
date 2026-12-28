@@ -2,7 +2,8 @@
 // from the defaults. A file Oxbow can't read is never written over, so saving one setting can't
 // wipe out the others, and a write goes through a file beside it, so it is never left half done.
 
-use std::io::{Read, Write};
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -21,6 +22,54 @@ pub(crate) fn read_limited(file: &Path, max: usize) -> std::io::Result<String> {
         return Err(std::io::Error::other("File too large"));
     }
     Ok(text)
+}
+
+fn open_existing(path: &Path) -> io::Result<Option<File>> {
+    match File::open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+// Readers never create files. For an older history without a lock, coordinate via
+// the JSON file until the first writer installs the permanent sibling.
+pub(crate) fn read_guard(file: &Path) -> io::Result<Option<File>> {
+    let path = file.with_extension("lock");
+    let guard = if let Some(guard) = open_existing(&path)? {
+        guard
+    } else {
+        let Some(legacy) = open_existing(file)? else {
+            return Ok(None);
+        };
+        legacy.lock_shared()?;
+        if !path.try_exists()? {
+            return Ok(Some(legacy));
+        }
+        drop(legacy);
+        File::open(path)?
+    };
+    guard.lock_shared()?;
+    Ok(Some(guard))
+}
+
+pub(crate) fn write_guard(file: &Path) -> io::Result<File> {
+    std::fs::create_dir_all(file.parent().expect("config directory"))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let guard = options.open(file.with_extension("lock"))?;
+    guard.lock()?;
+    // Drain readers that started before the sibling existed. Release this handle
+    // before renaming the JSON on Windows. New readers wait on the sibling.
+    if let Some(legacy) = open_existing(file)? {
+        legacy.lock()?;
+    }
+    Ok(guard)
 }
 
 struct Cache {

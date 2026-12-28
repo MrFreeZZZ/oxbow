@@ -13,6 +13,7 @@ const read = (path: string) => fs.readFileSync(new URL(path, import.meta.url), "
   const names = list.slice("generate_handler![".length, list.indexOf("]")).match(/[a-z_0-9]+(::[a-z_0-9]+)*/g) ?? [];
   const commands = new Set(names.map((name) => name.split("::").pop()!));
   const api = read("../src/lib/api.ts");
+  assert.match(api, /"favorites-relink-required": null;/);
   const wrapped = new Set([...api.matchAll(/invoke(?:<[\s\S]*?>)?\(\s*"([a-z_0-9]+)"/g)].map((m) => m[1]));
   for (const name of ["theme_catalog", "theme_payload"]) assert.ok(commands.has(name), name);
   assert.ok(commands.size > 100, `only ${commands.size} commands found in main.rs`);
@@ -49,4 +50,17 @@ function interfaces(source: string): Map<string, Map<string, boolean>> {
     const missing = [...declared].filter(([f, optional]) => !optional && !fields.includes(f)).map(([f]) => f);
     assert.deepEqual(missing, [], `${name}: types.ts expects fields the core doesn't send`);
   }
+}
+
+{
+  const shapes = JSON.parse(read("contract.json")) as Record<string, string[]>;
+  assert.deepEqual(shapes.FavoriteSnapshot, ["entries", "preferences", "repositoryKey", "revision"]);
+  assert.deepEqual(shapes.FavoriteRequest, ["change", "expectedRevision", "repositoryKey"]);
+  const source = read("../src/lib/types.ts");
+  const variants = (name: string) => [...source.split(`export type ${name} =`)[1].split("\n\n")[0]
+    .matchAll(/kind: "(\w+)"/g)].map(match => match[1]).sort();
+  assert.deepEqual(variants("FavoriteKey"), ["branch", "commit", "file"]);
+  assert.deepEqual(variants("FavoriteChange"), [
+    "add", "clear", "edit", "refreshLinks", "relink", "remove", "restoreDraft", "setPreferences", "undoRelink", "undoRemove",
+  ]);
 }

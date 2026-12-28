@@ -53,3 +53,12 @@ export function favoriteIndex(entries: readonly FavoriteEntry[], refs: readonly 
 
   return { entryFor, canAdd, linkedRef: (ref: string) => links.get(ref) };
 }
+
+const noteLimit = 16 * 1024;
+const utf8 = new TextEncoder();
+
+export function favoriteNote(input: string) {
+  const text = input.trim() ? input : "";
+  const bytes = utf8.encode(text).length;
+  return { text, bytes, showCount: bytes >= Math.ceil(noteLimit * 9 / 10), tooLong: bytes > noteLimit };
+}

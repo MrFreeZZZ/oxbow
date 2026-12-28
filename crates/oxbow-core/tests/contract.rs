@@ -198,7 +198,36 @@ fn shapes() -> BTreeMap<&'static str, Vec<String>> {
         ("LineNote", fields(at(&check, "/notes/0"))),
         ("CompareCandidate", fields(at(&candidates, "/0"))),
         ("WorkingComparison", fields(&working)),
-        // These two envelopes belong to the shell. Its tests verify their keys against this fixture.
+        // These envelopes belong to the shell. Its tests verify their keys against this fixture.
+        (
+            "FavoriteSnapshot",
+            ["entries", "preferences", "repositoryKey", "revision"]
+                .map(String::from)
+                .to_vec(),
+        ),
+        (
+            "FavoriteRequest",
+            ["change", "expectedRevision", "repositoryKey"]
+                .map(String::from)
+                .to_vec(),
+        ),
+        (
+            "FavoriteEntry",
+            [
+                "addedAt",
+                "addedOrder",
+                "author",
+                "commitTime",
+                "id",
+                "key",
+                "label",
+                "lastLinkedRef",
+                "note",
+                "noteRevision",
+            ]
+            .map(String::from)
+            .to_vec(),
+        ),
         ("ComparisonHistory", vec!["items".into(), "revision".into()]),
         (
             "CompareCandidatesPage",

@@ -11,11 +11,11 @@ use oxbow_core::{Action, Failure, Plan};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
-use crate::CommandResult;
 use crate::console_window::ConsoleRequests;
 use crate::repos::tell_others;
 use crate::session::{RepoRequest, Session, at, current, logged, read, workdir_key};
 use crate::turns::{GiveWay, Running};
+use crate::{CommandResult, favorites};
 
 /// Closing an old sheet must not revoke a newer prompt for this worktree.
 #[tauri::command]
@@ -215,7 +215,16 @@ async fn run_action(
                     .map(|()| String::new())
                     .map_err(|err| Box::new(repo.explain_failure(&action, &err)));
             };
+            let mut rename = if matches!(action, Action::RenameBranch { .. }) {
+                let file = progress.ensure_open().and_then(|_| favorites::location(&progress));
+                favorites::Rename::prepare(file, &repo, &action)
+            } else {
+                None
+            };
             let mut emit = |event| {
+                if let Some(rename) = &mut rename {
+                    rename.observe(&event);
+                }
                 progress.progress("action-event", event);
             };
             let fresh;
@@ -243,6 +252,23 @@ async fn run_action(
                     successful_fetch_targets(&targets, result.as_ref().err()),
                 );
                 notify_fetch_resumed(&events, &progress, repo, resumed);
+            }
+            if let Some(rename) = rename {
+                let snapshot = rename.finish(
+                    repo,
+                    result.is_ok(),
+                    || progress.ensure_open(),
+                    |event, payload| {
+                        if let Some(address) = &progress.address {
+                            events
+                                .state::<Session>()
+                                .emit_repo(&events, address, event, payload, true);
+                        }
+                    },
+                );
+                if let Some(snapshot) = snapshot {
+                    let _ = favorites::publish(&progress, &snapshot, true);
+                }
             }
             result.map_err(|err| Box::new(repo.explain_failure(&action, &err)))
         });

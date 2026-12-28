@@ -10,6 +10,7 @@ mod commit_summary_window;
 mod conflicts;
 mod console_window;
 mod drafts;
+mod favorites;
 mod git_config;
 mod gitlab_accounts;
 mod history;
@@ -234,6 +235,8 @@ fn main() {
             trusted::untrust_repo,
             repos::initial_repo,
             recent::recent_repos,
+            favorites::favorites,
+            favorites::change_favorite,
             recent_comparisons::recent_comparisons,
             recent_comparisons::remember_comparison,
             recent_comparisons::remove_recent_comparison,

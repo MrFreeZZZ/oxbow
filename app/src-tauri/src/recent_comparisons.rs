@@ -1,8 +1,8 @@
 //! Saved comparison requests for each working directory, shared across repository tabs.
 
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::fs::File;
-use std::io;
 use std::path::Path;
 use std::sync::RwLock;
 
@@ -12,6 +12,7 @@ use tauri::{Emitter, Manager};
 
 use crate::CommandResult;
 use crate::session::{RepoRequest, Session};
+use crate::settings::{read_guard, write_guard};
 
 const FILE: &str = "recent-comparisons.json";
 const LIMIT: usize = 5;
@@ -121,54 +122,6 @@ fn load(file: &Path) -> CommandResult<BTreeMap<String, Vec<Query>>> {
             (!items.is_empty()).then_some((key, items))
         })
         .collect())
-}
-
-fn open_existing(path: &Path) -> io::Result<Option<File>> {
-    match File::open(path) {
-        Ok(file) => Ok(Some(file)),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err),
-    }
-}
-
-// Readers never create files. For an older history without a lock, coordinate via
-// the JSON file until the first writer installs the permanent sibling.
-fn read_guard(file: &Path) -> io::Result<Option<File>> {
-    let path = file.with_extension("lock");
-    let guard = if let Some(guard) = open_existing(&path)? {
-        guard
-    } else {
-        let Some(legacy) = open_existing(file)? else {
-            return Ok(None);
-        };
-        legacy.lock_shared()?;
-        if !path.try_exists()? {
-            return Ok(Some(legacy));
-        }
-        drop(legacy);
-        File::open(path)?
-    };
-    guard.lock_shared()?;
-    Ok(Some(guard))
-}
-
-fn write_guard(file: &Path) -> io::Result<File> {
-    std::fs::create_dir_all(file.parent().expect("config directory"))?;
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).truncate(false).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let guard = options.open(file.with_extension("lock"))?;
-    guard.lock()?;
-    // Drain readers that started before the sibling existed. Release this handle
-    // before renaming the JSON on Windows. New readers wait on the sibling.
-    if let Some(legacy) = open_existing(file)? {
-        legacy.lock()?;
-    }
-    Ok(guard)
 }
 
 fn read(file: &Path, key: &str) -> CommandResult<History> {

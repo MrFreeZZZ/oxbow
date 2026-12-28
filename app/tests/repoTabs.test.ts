@@ -888,13 +888,17 @@ test("A → B → A leaves History, diff, fetch, Stop, and notices with their or
   await b.fetchInBackground(null, 1, false);
   const notice = { session: 1, event: "repo-touched", payload: null } as const;
   tabs.receive(notice);
+  const relink = { session: 1, event: "favorites-relink-required", payload: null } as const;
+  tabs.receive(relink);
+  assert.equal(state.active, 2);
+  assert.deepEqual(notices, [notice, relink]);
   await tabs.receive({ session: 1, event: "repo-activate-request", payload: null });
   await b.stopFetch(1);
   delayed.resolve({ ...history, rows: [], focus: null });
   await pending;
   await api.openRepo("/legacy");
   assert.equal(state.active, 1);
-  assert.deepEqual(notices, [notice]);
+  assert.deepEqual(notices, [notice, relink]);
   assert.deepEqual(calls, [
     ["activate_repo_tab", 1], ["history", 1], ["activate_repo_tab", 2],
     ["fetch_in_background", 2], ["activate_repo_tab", 1], ["stop_fetch", 2],

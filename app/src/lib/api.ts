@@ -14,6 +14,8 @@ import type { SettingsTarget } from "./settingsNavigation";
 import type { RepositoryTabTagId, TabTagStyle } from "./repositoryTabTags";
 import type {
   AllSettings,
+  FavoriteRequest,
+  FavoriteSnapshot,
   SecretPatternProblem,
   ActionEvent,
   OutsideChange,
@@ -177,6 +179,7 @@ interface RepoEventPayload {
   "fetch-event": { fetch: number | null; remote: string | null; event: ActionEvent };
   "outside-change": OutsideChange;
   "repo-touched": null;
+  "favorites-relink-required": null;
   "menu-command": string;
   "open-file-error": string;
   "repo-activate-request": null;
@@ -256,6 +259,8 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   repositoryOverview: (id: string) => invoke<OverviewRow[]>("repository_overview", { id }),
   cancelRepositoryOverview: (id: string) => invoke<void>("cancel_repository_overview", { id }),
   recentRepos: () => invoke<RecentRepo[]>("recent_repos"),
+  favorites: () => invoke<FavoriteSnapshot>("favorites"),
+  changeFavorite: (request: FavoriteRequest) => invoke<FavoriteSnapshot>("change_favorite", { request }),
   recentComparisons: (canonicalPath: string) => invoke<ComparisonHistory>("recent_comparisons", { canonicalPath }),
   rememberComparison: (canonicalPath: string, query: ComparisonQuery) =>
     invoke<ComparisonHistory>("remember_comparison", { canonicalPath, query }),

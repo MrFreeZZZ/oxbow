@@ -81,6 +81,29 @@
     "secretsTruncated",
     "ssh"
   ],
+  "FavoriteEntry": [
+    "addedAt",
+    "addedOrder",
+    "author",
+    "commitTime",
+    "id",
+    "key",
+    "label",
+    "lastLinkedRef",
+    "note",
+    "noteRevision"
+  ],
+  "FavoriteRequest": [
+    "change",
+    "expectedRevision",
+    "repositoryKey"
+  ],
+  "FavoriteSnapshot": [
+    "entries",
+    "preferences",
+    "repositoryKey",
+    "revision"
+  ],
   "FileChange": [
     "additions",
     "binary",

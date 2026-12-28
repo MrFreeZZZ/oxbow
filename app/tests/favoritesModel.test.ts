@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { WORKTREE_ID, type FavoriteEntry, type FavoriteKey, type RefInfo } from "../src/lib/types.ts";
-import { branchKey, commitKey, favoriteIndex, keyOf } from "../src/lib/favorites/model.ts";
+import { branchKey, commitKey, favoriteIndex, favoriteNote, keyOf } from "../src/lib/favorites/model.ts";
 import { selectFavorites, type FavoriteFact } from "../src/lib/favorites/selectors.ts";
 
 const sha1 = "abcd" + "1".repeat(36);
@@ -253,4 +253,14 @@ test("commit date uses the original tip and current path facts, leaving unknown 
   assert.deepEqual(groups.branch.map(e => e.id), ["remote", "local"]);
   assert.deepEqual(groups.file.map(e => e.id), ["later", "known", "unknown"]);
   assert.deepEqual(groups.commit.map(e => e.id), ["newer", "older"]);
+});
+
+test("favorite notes use UTF-8 bytes and only normalize blank text", () => {
+  const prefix = "🌟".repeat(3686);
+  assert.deepEqual(favoriteNote(prefix + "a"), { text: prefix + "a", bytes: 14745, showCount: false, tooLong: false });
+  assert.equal(favoriteNote(prefix + "ё").showCount, true);
+  assert.equal(favoriteNote("ё".repeat(8192)).tooLong, false);
+  assert.equal(favoriteNote("ё".repeat(8192) + "a").tooLong, true);
+  assert.equal(favoriteNote(" \t\r\n").text, "");
+  assert.equal(favoriteNote(" a\n ").text, " a\n ");
 });
