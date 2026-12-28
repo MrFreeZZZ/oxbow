@@ -6,6 +6,12 @@ on:
       revision:
         required: true
         type: string
+      legacy_in_mac_tests:
+        type: boolean
+        default: false
+    outputs:
+      required:
+        value: ${{ jobs.scope.outputs.required }}
 
 permissions:
   contents: read
@@ -50,11 +56,10 @@ jobs:
         hash: [sha1, sha256]
         refs: [files, reftable]
         os: [ubuntu-22.04]
-        include:
-          - git: legacy
-            hash: sha1
-            refs: files
-            os: macos-15
+        # Preview runs Apple Git on its selected Mac. CI stays on GitHub.
+        include: >-
+          ${{ fromJSON(inputs.legacy_in_mac_tests && '[]' ||
+          '[{"git":"legacy","hash":"sha1","refs":"files","os":"macos-15"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

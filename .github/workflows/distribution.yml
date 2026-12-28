@@ -166,6 +166,7 @@ jobs:
     uses: ./.github/workflows/git-compatibility.yml
     with:
       revision: ${{ needs.resolve.outputs.sha }}
+      legacy_in_mac_tests: true
 
   test-route:
     name: Select Mac for tests
@@ -183,6 +184,7 @@ jobs:
       executor: ${{ steps.route.outputs.executor }}
     env:
       PHASE: tests
+      GIT_LEGACY: ${{ needs.git-compatibility.outputs.required }}
     steps:
       - &controller-checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -216,7 +218,7 @@ jobs:
 
   macos-tests:
     name: Tests (macOS)
-    needs: [resolve, test-route]
+    needs: [resolve, git-compatibility, test-route]
     if: >-
       ${{ !cancelled() && needs.resolve.result == 'success' &&
       ((needs.resolve.outputs.enabled == 'false' && needs.test-route.result == 'skipped') ||
@@ -246,6 +248,17 @@ jobs:
       - run: npm run build
         working-directory: app
       - run: cargo test -p oxbow-core -p oxbow-app
+      - name: Check Git legacy
+        id: legacy
+        if: inputs.channel == 'preview' && needs.git-compatibility.outputs.required != 'false'
+        run: PATH="/usr/bin:$PATH" scripts/git-compatibility.sh sha1 files legacy
+      - name: Upload Git legacy logs
+        if: always() && (steps.legacy.outcome == 'success' || steps.legacy.outcome == 'failure')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: git-legacy-sha1-files
+          path: target/git-compatibility/legacy-sha1-files/
+          if-no-files-found: error
 
   gate:
     name: Require checks and selected macOS tests

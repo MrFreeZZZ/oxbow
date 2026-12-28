@@ -8,7 +8,7 @@ import test from "node:test";
 import { decide, prepare, runPhase, github, execute } from "./macos-runner.mjs";
 
 const sha = "a".repeat(40);
-const policy = "098cc112f438b35fde076ea9e563da8ecd5e9b52";
+const policy = "0790748ae029c0dd433bca53c3a016930fb63f8a";
 const repository = { id: 1501045709, full_name: "MrFreeZZZ/oxbow-build" };
 const runner = { id: 2, name: "oxbow-mac", busy: false, status: "online",
   labels: ["self-hosted", "macOS", "ARM64", "oxbow-mac"].map(name => ({ name })) };
@@ -59,14 +59,14 @@ test("known results take priority, timeouts fail and final decisions never reope
   }
 });
 
-function context(phase = "tests", channel = "preview") {
+function context(phase = "tests", channel = "preview", legacy = "true") {
   const preview = channel === "preview";
   const ref = preview ? "refs/heads/preview" : "refs/tags/v2026.12.0";
   const outputs = { sha, version: preview ? "2026.12.0-preview.1021" : "2026.12.0",
     tag: preview ? "preview-" + sha : "v2026.12.0", epoch: "1797500000", base_release: "2026.11.3",
     commits_since_release: "72", matrix: JSON.stringify({ include: (preview ? [arm] : [arm, intel, "linux-x86_64", "windows-x86_64"]).map(platform => ({ platform })) }) };
-  const { resolve, digest } = prepare(channel, outputs);
-  return { OXBOW_LOCAL_MAC: "all", FORCE_HOSTED: "false", MAC_RESOLVE: resolve, MAC_DIGEST: digest, PHASE: phase,
+  const { resolve, digest } = prepare(channel, outputs, { phase, gitLegacy: legacy });
+  return { OXBOW_LOCAL_MAC: "all", FORCE_HOSTED: "false", MAC_RESOLVE: resolve, MAC_DIGEST: digest, PHASE: phase, GIT_LEGACY: legacy,
     RUNNER_OS: "Linux", RUNNER_ENVIRONMENT: "github-hosted", GITHUB_REPOSITORY: "MrFreeZZZ/oxbow", GITHUB_REPOSITORY_ID: "1405592001",
     GITHUB_EVENT_NAME: "push", GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "2", GITHUB_REF: ref, GITHUB_SHA: sha,
     GITHUB_WORKFLOW_REF: "MrFreeZZZ/oxbow/.github/workflows/" + channel + ".yml@" + ref };
@@ -87,6 +87,7 @@ function fixture(env = context()) {
       if (conclusion === "success") {
         const steps = env.PHASE === "tests" ? ["Test core and application"] :
           ["Verify and package Apple Silicon", "Verify and package Intel", "Upload the complete unsigned transfer"];
+        if (JSON.parse(env.MAC_RESOLVE).git_legacy === "true") steps.push("Check Git legacy");
         job.steps = steps.map(name => ({ name, conclusion }));
       }
     },
@@ -105,6 +106,31 @@ function fixture(env = context()) {
     } };
   return f;
 }
+
+test("Preview binds Git legacy to the authorized test request and checks the private result", async () => {
+  const required = context();
+  const skipped = context("tests", "preview", "false");
+  assert.equal(JSON.parse(required.MAC_RESOLVE).git_legacy, "true");
+  assert.equal(context("tests", "preview", "").MAC_DIGEST, required.MAC_DIGEST);
+  assert.equal(context("tests", "preview", "unknown").MAC_DIGEST, required.MAC_DIGEST);
+  assert.notEqual(required.MAC_DIGEST, skipped.MAC_DIGEST);
+  for (const conclusion of ["skipped", "failure", "missing"]) {
+    const f = fixture(required);
+    f.finish();
+    f.job.steps = f.job.steps.filter(step => step.name !== "Check Git legacy");
+    if (conclusion !== "missing") f.job.steps.push({ name: "Check Git legacy", conclusion });
+    assert.equal((await runPhase(f.env, f)).action, "fail");
+  }
+  assert.equal(Object.hasOwn(JSON.parse(context("package").MAC_RESOLVE), "git_legacy"), false);
+  const mismatch = fixture({ ...skipped, GIT_LEGACY: "true" });
+  await assert.rejects(runPhase(mismatch.env, mismatch), /Invalid Mac controller/);
+  assert.equal(mismatch.calls.length, 0);
+  for (const env of [required, skipped, context("tests", "release")]) {
+    const f = fixture(env);
+    f.finish();
+    assert.equal((await runPhase(env, f)).action, "accept");
+  }
+});
 
 test("off, unknown mode, release in preview mode and force_hosted bypass all private calls", async () => {
   for (const change of [{ OXBOW_LOCAL_MAC: "" }, { OXBOW_LOCAL_MAC: "other" }, { OXBOW_LOCAL_MAC: "off" },

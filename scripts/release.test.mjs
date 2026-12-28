@@ -970,7 +970,19 @@ test("Preview requires the shared Git workflow on the resolved commit before pac
   assert.match(matrix, /ref: \$\{\{ inputs\.revision \}\}/);
   assert.match(matrix, /fail-fast: false/);
   assert.match(matrix, /hash: \[sha1, sha256\]\s+refs: \[files, reftable\]/);
-  assert.match(matrix, /git: legacy\s+hash: sha1\s+refs: files\s+os: macos-15/);
+  assert.match(matrix, /legacy_in_mac_tests:\s+type: boolean\s+default: false/);
+  assert.match(matrix, /value: \$\{\{ jobs\.scope\.outputs\.required \}\}/);
+  const include = matrix.match(/fromJSON\(inputs\.legacy_in_mac_tests && '\[\]' \|\|\s+'([^']+)'\)/);
+  assert.ok(include);
+  assert.deepEqual(JSON.parse(include[1]), [{ git: "legacy", hash: "sha1", refs: "files", os: "macos-15" }]);
+  assert.doesNotMatch(call(workflow("ci")), /legacy_in_mac_tests/);
+  assert.match(call(distribution), /legacy_in_mac_tests: true/);
+  assert.match(distribution, /PHASE: tests\s+GIT_LEGACY: \$\{\{ needs\.git-compatibility\.outputs\.required \}\}/);
+  const hosted = distribution.slice(distribution.indexOf("  macos-tests:"), distribution.indexOf("  gate:"));
+  assert.match(hosted, /needs: \[resolve, git-compatibility, test-route\]/);
+  assert.match(hosted, /if: inputs.channel == 'preview' && needs.git-compatibility.outputs.required != 'false'\s+run: PATH="\/usr\/bin:\$PATH" scripts\/git-compatibility.sh sha1 files legacy/);
+  assert.match(hosted, /name: git-legacy-sha1-files/);
+  assert.doesNotMatch(hosted, /continue-on-error/);
   assert.match(matrix, /DEVELOPER_DIR=\/Applications\/Xcode_26\./);
   for (const [start, end] of [["test-route", "macos-tests"], ["gate", "package-route"]]) {
     const job = distribution.slice(distribution.indexOf("  " + start + ":"), distribution.indexOf("  " + end + ":"));

@@ -13,7 +13,7 @@ const source = "MrFreeZZZ/oxbow";
 const build = "MrFreeZZZ/oxbow-build";
 const buildId = 1501045709;
 const workflow = 458331536;
-const policy = "098cc112f438b35fde076ea9e563da8ecd5e9b52";
+const policy = "0790748ae029c0dd433bca53c3a016930fb63f8a";
 const grace = 120000;
 const poll = 15000;
 const workLimit = phase => phase === "tests" ? 3600000 : 7200000;
@@ -25,13 +25,20 @@ function check(ok) {
   if (!ok) throw Error("Invalid Mac controller input or response");
 }
 
-export function prepare(channel, outputs, pilotKey, transfer) {
+function legacyScope(channel, phase, required) {
+  if (channel !== "preview" || phase !== "tests") return undefined;
+  // Only a verified frontend or documentation change can skip the check.
+  return required === "false" ? "false" : "true";
+}
+
+export function prepare(channel, outputs, { pilotKey, transfer, phase, gitLegacy } = {}) {
   const { sha, version, tag, epoch, base_release, commits_since_release } = outputs;
   const info = identity(channel, version, sha, tag);
   const all = JSON.parse(outputs.matrix).include.map(item => item.platform);
   check(isDeepStrictEqual(all, platforms[channel]));
   const matrix = all.filter(name => name.startsWith("darwin-"));
-  const resolve = JSON.stringify({ repository: source, ...info, epoch, base_release, commits_since_release, matrix, pilot_key: pilotKey, transfer });
+  const resolve = JSON.stringify({ repository: source, ...info, epoch, base_release, commits_since_release,
+    matrix, pilot_key: pilotKey, transfer, git_legacy: legacyScope(channel, phase, gitLegacy) });
   return { resolve, digest: digest(resolve) };
 }
 
@@ -43,6 +50,7 @@ function request(env) {
       /^[a-f0-9]{64}$/.test(spec.transfer.sha256));
   } else check(!Object.hasOwn(spec, "transfer"));
   const { channel, version, sha, tag } = spec;
+  check(spec.git_legacy === legacyScope(channel, phase, env.GIT_LEGACY));
   identity(channel, version, sha, tag);
   check(spec.repository === source && digest(resolve) === env.MAC_DIGEST &&
     isDeepStrictEqual(spec.matrix, platforms[channel].filter(name => name.startsWith("darwin-"))));
@@ -233,6 +241,7 @@ export async function runPhase(env, options = {}) {
     package: ["Verify and package Apple Silicon", "Upload the complete unsigned transfer"],
     notarize: ["Require isolated bridge account", "Request verified signature from local service", "Upload notarized transfer"],
   }[phase];
+  if (req.spec.git_legacy === "true") required.push("Check Git legacy");
   if (phase === "package" && req.spec.channel === "release") required.push("Verify and package Intel");
   const session = { target, requestId: req.id, required, sent: state.sent };
   const inputs = { request_id: req.id, phase, start_by: new Date(state.sent + grace).toISOString(), resolve: req.resolve };
@@ -443,8 +452,10 @@ if (import.meta.main) {
     const env = process.env;
     if (process.argv[2] === "prepare") {
       const transfer = env.PHASE === "notarize" ? { id: env.TRANSFER_ID, sha256: env.TRANSFER_SHA256?.replace(/^sha256:/, "") } : undefined;
-      const prepared = prepare(env.CHANNEL, JSON.parse(env.RESOLVED),
-        env.OXBOW_PILOT === "true" ? publicKey() : undefined, transfer);
+      const prepared = prepare(env.CHANNEL, JSON.parse(env.RESOLVED), {
+        pilotKey: env.OXBOW_PILOT === "true" ? publicKey() : undefined, transfer,
+        phase: env.PHASE, gitLegacy: env.GIT_LEGACY,
+      });
       appendFileSync(env.GITHUB_OUTPUT, `resolve=${prepared.resolve}\ndigest=${prepared.digest}\n`);
     } else if (process.argv[2] === "run") {
       const controller = new AbortController();
