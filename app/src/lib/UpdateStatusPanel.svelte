@@ -57,7 +57,7 @@
         {/if}
         {#if updates.status?.state === "downloading"}<button class="button small" onclick={() => updates.cancel()}>Cancel</button>{/if}
         {#if updates.status?.state === "downloadFailed" && updates.canDownload}<button class="button small primary" disabled={updates.loading} onclick={() => updates.download()}>Retry Download</button>{/if}
-        {#if updates.ready || updates.installed}<button class="button small primary" disabled={updates.loading || updates.busy} onclick={() => updates.install()}>{updates.installed ? "Restart Now" : "Restart & Install"}</button>{/if}
+        {#if updates.ready || updates.installed}<button class="button small primary update-cta" disabled={updates.loading || updates.busy} onclick={() => updates.install()}>{updates.installed ? "Restart Now" : "Restart & Install"}</button>{/if}
       </div>
     </div>
   {/if}
