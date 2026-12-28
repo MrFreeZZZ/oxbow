@@ -42,6 +42,13 @@ export class FavoritesState {
   get refsReady() { return this.#refs !== null; }
   get session(): object | null { return this.#opened; }
   get revision() { return this.snapshot?.revision; }
+  get preferences() {
+    for (let i = this.#pending.length - 1; i >= 0; i--) {
+      const change = this.#pending[i];
+      if (change.kind === "setPreferences") return change.preferences;
+    }
+    return this.snapshot?.preferences;
+  }
 
   #visible = $derived.by(() => {
     const entries = this.snapshot?.entries ?? [];
@@ -179,7 +186,7 @@ export class FavoritesState {
     if (!tab || this.status !== "ready") throw conflict;
     const { external, git } = tab;
     const gitBound = change.kind === "refreshLinks" || change.kind === "add" || change.kind === "relink";
-    const optimistic = change.kind === "add" || change.kind === "remove";
+    const optimistic = change.kind === "add" || change.kind === "remove" || change.kind === "setPreferences";
     if (optimistic) this.#pending = [...this.#pending, change];
     const write = tab.queue.then(async () => {
       const before = this.snapshot;

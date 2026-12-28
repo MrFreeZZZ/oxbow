@@ -123,9 +123,9 @@
     /** Confirm and run a change to the repository. */
     run: (request: Request | Promise<Request>) => void;
     /** The screen shown next to the sidebar. */
-    view: "history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "reviews" | "ci" | "browse";
+    view: "history" | "favorites" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "reviews" | "ci" | "browse";
     onCi: (status: "" | "running" | "latest") => void;
-    onView: (view: "history" | "stashes" | "oplog" | "local" | "reviews") => void;
+    onView: (view: "history" | "favorites" | "stashes" | "oplog" | "local" | "reviews") => void;
     /** Open the uncommitted changes in the details panel, next to History. */
     onChanges: () => void;
     /** On the Stashes screen a stash in the list is picked there instead of in History. */
@@ -865,6 +865,11 @@
       <button class={["item", { current: view === "history" && !showingChanges }]} onclick={() => onView("history")}>
         <LucideIcon name="history" />
         <span class="grow">History</span>
+      </button>
+      <button class={["item", { current: view === "favorites" }]} onclick={() => onView("favorites")}>
+        <LucideIcon name="star" />
+        <span class="grow">Favorites</span>
+        {#if scope.favorites.count}<span class="sidebar-count">{scope.favorites.count}</span>{/if}
       </button>
       <!-- Always here, as in the design: the same panel as the row of uncommitted changes above HEAD. -->
       <button

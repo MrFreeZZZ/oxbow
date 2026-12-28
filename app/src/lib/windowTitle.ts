@@ -3,7 +3,7 @@
 import { comparisonTitle, type CompareLocation } from "./customComparison.ts";
 import { browseTitle, type BrowseLocation } from "./browseTree.ts";
 
-export type Screen = "history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "series" | "reviews" | "ci" | "browse";
+export type Screen = "history" | "favorites" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "series" | "reviews" | "ci" | "browse";
 
 export interface Shown {
   screen: Screen;
@@ -75,6 +75,7 @@ export function windowTitle(s: Shown): Title {
     return here(title, `${inRepo}${sub || "every file as the commit has it"}`);
   }
   if (s.screen === "compare") return here("Compare", comparisonTitle(s.compare.base, s.compare.target));
+  if (s.screen === "favorites") return here("Favorites", `${inRepo}commits, branches and files`);
   if (s.screen === "stashes") return here("Stashes", `${inRepo}on ${s.head ?? "detached HEAD"}`);
   if (s.screen === "oplog") return here("Operation Log", `${inRepo}every step, to undo or restore`);
   if (s.screen === "local") return here("Local History", `${inRepo}every version saved lately, to compare or restore`);

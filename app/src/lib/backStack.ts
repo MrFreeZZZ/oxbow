@@ -3,6 +3,7 @@
 
 import { comparisonTitle, type CompareLocation } from "./customComparison.ts";
 import { browseTitle, type BrowseLocation } from "./browseTree.ts";
+import type { FavoritePosition } from "./favorites/selectors";
 import type { CiPosition } from "./ci/state.svelte";
 import type { FileMode } from "./nav.svelte";
 import type { Shown } from "./changesView";
@@ -19,6 +20,7 @@ export type Place =
   | { view: "history"; commit: string | null; scroll: HistoryPosition | null; file?: HistoryFileSelection | null }
   /** File History: the file, its history base, its selected commit, Changes or Blame, Blame's revision and a line followed. */
   | { view: "file"; path: string; base: string | null; commit: string | null; mode: FileMode; at: { rev: string; path: string } | null; line: number | null }
+  | { view: "favorites"; position: FavoritePosition }
   | { view: "stashes"; stash: string | null }
   | { view: "oplog" }
   | { view: "local" }
@@ -80,6 +82,8 @@ export function visit(trail: Trail, place: Place, jump = false): Trail {
 }
 
 function same(a: Place, b: Place): boolean {
+  // Favorites replaces its position on every change. Scrolling must not walk its full ID order.
+  if (a.view === "favorites" && b.view === "favorites") return a.position === b.position;
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
@@ -130,7 +134,8 @@ export function recordPlace(state: NavigationTrail, place: Place) {
   const next = visit(current, place.view === "history" ? { ...place, scroll: state.scroll } : place, state.jumping !== undefined);
   const changedScreen = !before || placeKey(before) !== placeKey(place);
   const changedCommit = before?.view === "history" && place.view === "history" && before.commit !== place.commit;
-  if (next.at !== current.at || changedScreen || changedCommit) {
+  const changedFavorite = before?.view === "favorites" && place.view === "favorites" && before.position.id !== place.position.id;
+  if (next.at !== current.at || changedScreen || changedCommit || changedFavorite) {
     state.revision++;
   }
   state.trail = next;
@@ -276,6 +281,8 @@ export function nameOfPlace(p: Place, pullOf: (branch: string, forge: ForgeKind)
       return "History";
     case "file":
       return p.line ? `Line ${p.line}` : p.path.slice(p.path.lastIndexOf("/") + 1);
+    case "favorites":
+      return "Favorites";
     case "stashes":
       return "Stashes";
     case "oplog":
@@ -311,6 +318,8 @@ export function detailOfPlace(
   headBranch: string | null,
 ): string | undefined {
   switch (p.view) {
+    case "favorites":
+      return "Commits, branches and files";
     case "history": {
       const row = p.commit ? rowOf(p.commit) : undefined;
       return row ? (row.worktree ? "Uncommitted changes" : row.summary) : undefined;

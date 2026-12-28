@@ -126,10 +126,18 @@ test("Pearl surfaces stay unified across tabs and selected files", () => {
   }
 
   const tabs = read("../src/lib/RepoTabStrip.svelte");
+  const picker = read("../src/lib/favorites/FavoritesView.svelte");
+  const surface = css.match(/\.repo-tab-surface\s*\{[^}]+\}/)?.[0] ?? "";
+  for (const consumer of [tabs, picker]) {
+    assert.ok(consumer.includes("repo-tab-surface"));
+    for (const token of ["--active-tab-fill", "--active-tab-shadow", "--active-tab-name"]) {
+      assert.ok(consumer.includes(`var(${token})`));
+    }
+  }
   const diffList = read("../src/diff-list.css");
   for (const token of ["--pearl-base", "--pearl-sheen", "--pearl-shadow"]) {
     assert.ok(css.includes(token + ":"));
-    assert.ok(tabs.includes(`var(${token})`));
+    assert.ok(surface.includes(`var(${token})`));
     assert.ok(diffList.includes(`var(${token})`));
   }
   const stashList = read("../src/lib/StashList.svelte");

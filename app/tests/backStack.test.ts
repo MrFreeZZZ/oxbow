@@ -1,3 +1,4 @@
+import { newFavoritePosition } from "../src/lib/favorites/selectors.ts";
 import { LIMIT, amend, canBack, canForward, crumbs, detailOfPlace, emptyTrail, go, nameOfPlace, placeKey, visit, type HistoryPosition, type Place, type Trail } from "../src/lib/backStack.ts";
 import { Keymap } from "../src/lib/shortcuts.ts";
 import { commitSubject, locationOf } from "../src/lib/customComparison.ts";
@@ -193,4 +194,31 @@ const walk = (...places: Place[]): Trail => places.reduce((t, p) => visit(t, p),
   const restored = go(trail, 0)!.places[0];
   assert.ok(restored.view === "compare");
   assert.equal(commitSubject(restored.custom, restored.base), base.summary);
+}
+
+// Selection belongs to the current visit, even when it changes by keyboard.
+{
+  const a: Place = { view: "favorites", position: { ...newFavoritePosition(), id: "one" } };
+  const b: Place = { view: "favorites", position: { ...newFavoritePosition(), id: "two" } };
+  const t = walk(history("head"), a, b);
+  assert.equal(nameOfPlace(b, () => null), "Favorites");
+  assert.deepEqual(t.places, [history("head"), b]);
+}
+
+// Scrolling never walks the ID list. Show all survives Back and Forward.
+{
+  const position = newFavoritePosition();
+  position.order = new Proxy(["one"], { get() { assert.fail("Favorites order was read"); } });
+  position.limits.file = Infinity;
+  const place: Place = { view: "favorites", position };
+  const trail = walk(place);
+  assert.equal(visit(trail, { ...place }), trail);
+  const scrolled = visit(trail, { ...place, position: { ...position, scroll: 50 } });
+  assert.equal(scrolled.places.length, 1);
+  const back = go(visit(scrolled, history("head")), 0)!;
+  const restored = back.places[0];
+  assert.ok(restored.view === "favorites");
+  assert.equal(restored.position.limits.file, Infinity);
+  assert.equal(restored.position.scroll, 50);
+  assert.equal(go(back, 1)?.places.length, 2);
 }

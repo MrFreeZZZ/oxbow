@@ -1,5 +1,5 @@
 import type { ConfirmState, Request } from "../confirm.svelte";
-import type { FavoriteChange, FavoriteKey, FavoriteTarget } from "../types";
+import type { FavoriteChange, FavoriteKey, FavoriteSnapshot, FavoriteTarget } from "../types";
 import type { FavoritesState } from "./state.svelte";
 import { dirty, type Draft } from "./drafts.ts";
 import { favoriteNote, keyOf } from "./model.ts";
@@ -26,6 +26,7 @@ export class FavoriteActions {
   #confirm: ConfirmState;
   #active: Current;
   #screen = 0;
+  #preferenceRequest = 0;
   #toast?: number;
   #session: object | null = null;
   #busy = new Set<{ id?: string; key?: FavoriteKey }>();
@@ -49,6 +50,27 @@ export class FavoriteActions {
     this.#toast = this.#confirm.toast?.id;
   }
 
+  #fail(error: unknown) {
+    this.#confirm.fail(String(error) === conflict
+      ? "Favorites changed. Review the latest version and try again." : error);
+    this.#toast = this.#confirm.toast?.id;
+  }
+
+  // The tab owns the write queue. Only the latest caller on the same screen may report a failure.
+  async setPreferences(preferences: FavoriteSnapshot["preferences"]) {
+    const state = this.#state;
+    if (state.status !== "ready" || !this.#active()) return;
+    const request = ++this.#preferenceRequest;
+    const session = state.session;
+    const screen = this.#screen;
+    try {
+      await state.apply({ kind: "setPreferences", preferences });
+    } catch (error) {
+      if (request === this.#preferenceRequest && session === state.session &&
+        screen === this.#screen && this.#active()) this.#fail(error);
+    }
+  }
+
   async #run(lock: { id?: string; key?: FavoriteKey }, run: (current: Current) => Promise<boolean>) {
     const state = this.#state;
     if (state.status !== "ready") return false;
@@ -67,11 +89,7 @@ export class FavoriteActions {
     try {
       return await run(current);
     } catch (error) {
-      if (current()) {
-        this.#confirm.fail(String(error) === conflict
-          ? "Favorites changed. Review the latest version and try again." : error);
-        this.#toast = this.#confirm.toast?.id;
-      }
+      if (current()) this.#fail(error);
       return false;
     } finally {
       this.#busy.delete(lock);

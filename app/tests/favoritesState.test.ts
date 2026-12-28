@@ -642,3 +642,30 @@ test("retry after GC never restores cached ancestry for a missing object on rese
   assert.equal(state.git.facts.get("saved")?.inHead ?? null, null);
   assert.equal(calls[1].selectedOid, second);
 });
+
+test("choosing a verified commit preserves the transition while ancestry loads, but reselecting invalidates an old jump", async () => {
+  const ancestry = Promise.withResolvers<FavoriteFact[]>();
+  const state = new Store({
+    favorites: async () => snapshot(1, [savedCommit("one", first), savedCommit("two", second)]),
+    changeFavorite: async () => assert.fail(),
+    favoriteFacts: async args => args.selectedOid ? ancestry.promise : available(args),
+  });
+  await state.open();
+  state.history(git(), true);
+  state.git.show(null);
+  await tick();
+  assert.equal(state.git.facts.get("one")?.status, "available");
+  state.git.show("one");
+  const version = state.git.selectionVersion;
+  assert.equal(state.git.facts.get("one")?.status, "available");
+  assert.equal(state.git.inHead, null);
+  state.git.show("two");
+  state.git.show("one");
+  assert.notEqual(state.git.selectionVersion, version);
+  const jump = state.git.selectionVersion;
+  state.history(git(second), true);
+  assert.notEqual(state.git.selectionVersion, jump);
+  assert.equal(state.git.facts.has("one"), false);
+  ancestry.resolve([]);
+  await tick();
+});

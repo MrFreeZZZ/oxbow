@@ -5,7 +5,7 @@
   import type { Section } from "./settingsRows";
 
   export type LucideName = Section["id"] | "bug" | "github" | "gitlab" | "slash" | "chevrons-left-right"
-    | "history" | "file-diff" | "archive" | "git-pull-request" | "message-square-text" | "scroll-text" | "file-clock"
+    | "star" | "history" | "file-diff" | "archive" | "git-pull-request" | "message-square-text" | "scroll-text" | "file-clock"
     | "layers" | "folder" | "house" | "globe" | "tag" | "git-commit-horizontal" | "git-branch" | "box" | "hard-drive"
     | "triangle-alert" | "plus" | "ellipsis" | "download" | "lock" | "chevron-down" | "chevron-right" | "chevron-up"
     | "panel-left" | "panel-right" | "chevron-left" | "git-branch-plus" | "code-xml" | "search" | "x" | "refresh-cw"
@@ -68,6 +68,7 @@
       "file-clock": iconFileClock,
       "layers": iconLayers,
       "globe": iconGlobe,
+      "star": iconStar,
       "tag": iconTag,
       "git-commit-horizontal": iconGitCommitHorizontal,
       "box": iconBox,
@@ -400,6 +401,10 @@
   <circle cx="12" cy="12" r="10" />
   <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
   <path d="M2 12h20" />
+{/snippet}
+
+{#snippet iconStar()}
+  <path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.12 2.12 0 0 0 1.595 1.16l5.164.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.12 2.12 0 0 0-.61 1.878l.88 5.14a.53.53 0 0 1-.77.56l-4.618-2.428a2.12 2.12 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.88-5.139a2.12 2.12 0 0 0-.61-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.163-.755a2.12 2.12 0 0 0 1.597-1.16z"/>
 {/snippet}
 
 {#snippet iconTag()}

@@ -1,3 +1,4 @@
+import { newFavoritePosition } from "../src/lib/favorites/selectors.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -120,4 +121,39 @@ test("a delayed load cannot replace a newer transition or warn after a repositor
   assert.deepEqual(warnings, []);
   assert.equal(frames.at(-1)?.(), false);
   assert.deepEqual(state.trail, { at: 0, places: [history("older")] });
+});
+
+test("Favorites retains one return point across History, Forward and File History", () => {
+  const { state, graph, shown } = navigation();
+  const favorite: Place = { view: "favorites", position: { ...newFavoritePosition(), id: "two" } };
+  recordPlace(state, { view: "favorites", position: { ...newFavoritePosition(), id: "one" } });
+  recordPlace(state, favorite);
+  recordPlace(state, history("tip"));
+  moveToPlace(state, 0, graph);
+  assert.deepEqual(shown(), favorite);
+  moveToPlace(state, 1, graph);
+  assert.deepEqual(shown(), history("tip"));
+  moveToPlace(state, 0, graph);
+  recordPlace(state, file);
+  moveToPlace(state, 0, graph);
+  assert.deepEqual(shown(), favorite);
+  assert.equal(state.trail.places.length, 2);
+});
+
+test("an older Back request cannot leave a newly selected favorite", async () => {
+  const { state, graph, shown } = navigation();
+  const original = { ...newFavoritePosition(), id: "original", scroll: 408, filters: { query: "saved" } };
+  recordPlace(state, history("older"));
+  recordPlace(state, { view: "favorites", position: original });
+  const pending = Promise.withResolvers<boolean>();
+  moveToPlace(state, 0, { ...graph, load: () => pending.promise });
+  const next = { ...original, id: "new" };
+  recordPlace(state, { view: "favorites", position: next });
+  pending.resolve(true);
+  await Promise.resolve();
+  assert.equal(shown(), null);
+  recordPlace(state, file);
+  recordPlace(state, { view: "favorites", position: newFavoritePosition() });
+  moveToPlace(state, 1, graph);
+  assert.deepEqual(shown(), { view: "favorites", position: next });
 });

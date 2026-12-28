@@ -39,6 +39,39 @@ function fixture(initial = snapshot()) {
   return { db, calls, state, actions, ui, questions, toasts, drafts: state.drafts };
 }
 
+test("queued preferences survive leaving Favorites but never cross sessions or overwrite a conflict", async () => {
+  for (const outcome of ["leave", "reopen", "conflict", "hidden conflict"]) {
+    const { db, calls, state, actions, toasts } = fixture();
+    await state.open();
+    const pending = Promise.withResolvers<FavoriteSnapshot>();
+    db.write = async r => {
+      if (calls.length === 1) return pending.promise;
+      assert.equal(r.change.kind, "setPreferences");
+      return { ...snapshot(3), preferences: r.change.preferences };
+    };
+    const first = actions.setPreferences({ sort: "name", collapsed: ["file"] });
+    await tick();
+    assert.deepEqual(state.preferences?.collapsed, ["file"]);
+    const latest: FavoriteSnapshot["preferences"] = { sort: "name", collapsed: ["file", "commit"] };
+    const second = actions.setPreferences(latest);
+    if (outcome !== "conflict") actions.leave();
+    assert.deepEqual(state.preferences, latest);
+    if (outcome === "reopen") {
+      db.saved = snapshot(1, [], "clone");
+      await state.open();
+    }
+    if (outcome.endsWith("conflict")) {
+      db.saved = snapshot(4);
+      pending.reject("favorites_conflict");
+    } else pending.resolve({ ...snapshot(2), preferences: { sort: "name", collapsed: ["file"] } });
+    await Promise.all([first, second]);
+    assert.deepEqual(calls.map(r => r.expectedRevision), outcome === "leave" ? [1, 2] : [1]);
+    assert.deepEqual(state.preferences, outcome === "leave" ? latest : db.saved.preferences);
+    assert.equal(state.snapshot?.repositoryKey, db.saved.repositoryKey);
+    assert.equal(toasts.length, outcome === "conflict" ? 1 : 0);
+  }
+});
+
 test("optimistic toggles reserve both refs, serialize distinct writes, and roll back failures", async () => {
   const { db, calls, state, actions, ui, drafts } = fixture(snapshot(0, []));
   await state.open();

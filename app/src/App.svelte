@@ -1,5 +1,8 @@
 <script lang="ts">
   import { ask, open } from "@tauri-apps/plugin-dialog";
+  import type FavoritesScreen from "./lib/favorites/FavoritesView.svelte";
+  import { newFavoritePosition, showFavoriteCommit } from "./lib/favorites/selectors";
+  import { keyOf } from "./lib/favorites/model";
   import { confirmDraftClose } from "./lib/favorites/drafts";
   import { settings, type RepoNotice } from "./lib/api";
   import { WORKTREE_ID, type Gone, type History, type HistoryRow, type ReadPart, type RecentRepo, type ReflogEntry, type RepoSummary } from "./lib/types";
@@ -149,10 +152,11 @@
   import { splitRequest as splitRequestInRepo } from "./lib/stack";
   import RestrictedBadge from "./lib/RestrictedBadge.svelte";
   import WindowTitle from "./lib/WindowTitle.svelte";
-  import { windowTitle, type Title } from "./lib/windowTitle";
+  import { windowTitle, type Screen, type Title } from "./lib/windowTitle";
 
   // Screens and sheets a window seldom shows load the first time they are (lazyScreen.svelte.ts).
   const ConflictsView = new Lazy(() => import("./lib/ConflictsView.svelte"));
+  const FavoritesView = new Lazy(() => import("./lib/favorites/FavoritesView.svelte"));
   const FileHistoryView = new Lazy(() => import("./lib/FileHistoryView.svelte"));
   const LocalHistoryView = new Lazy(() => import("./lib/LocalHistoryView.svelte"));
   const BrowseView = new Lazy(() => import("./lib/BrowseView.svelte"));
@@ -171,7 +175,11 @@
   const SnapshotPanel = new Lazy(() => import("./lib/SnapshotPanel.svelte"));
   const LostCommitPanel = new Lazy(() => import("./lib/LostCommitPanel.svelte"));
 
+  let favoritesView = $state<FavoritesScreen>();
+  let favoritePosition = $state.raw(newFavoritePosition());
+
   function forgetFavorites() {
+    favoritePosition = newFavoritePosition();
     favoriteActions.leave();
     favorites.dispose();
     confirm.relinkRequired = false;
@@ -602,21 +610,13 @@
   );
   const dockedSplit = $derived(narrow || sideHidden ? null : { sidebarWidth, contentWidth, panelWidth: shownPanelWidth });
   /** The screen next to the sidebar. */
-  let view = $state<"history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "series" | "reviews" | "ci" | "browse">("history");
+  let view = $state<Screen>("history");
   $effect(() => {
     const current = loader.refsCurrent && reads?.tracking.phase === "ready";
     const snapshot = history;
     untrack(() => favorites.history(snapshot, current));
   });
   $effect(() => confirm.showRelinkWarning(scope.isActive() && !overviewShown));
-  $effect.pre(() => {
-    void view;
-    void overviewShown;
-    void showConflicts;
-    void onChanges;
-    void scope.isActive();
-    untrack(() => favoriteActions.leave());
-  });
   const graphLabel = $derived(view === "stashes" ? (expanded ? "Show Stash List" : "Hide Stash List") : expanded ? "Show Graph" : "Hide Graph");
   // Without tabs the repository picker shares this row with the extra menu button.
   const compactHistoryToolbar = $derived(view === "history" && !showConflicts &&
@@ -882,6 +882,8 @@
         const { path, commit, at, line } = fileLive ?? { ...nav.file, at: nav.file.at ?? null, line: nav.file.line ?? null };
         return { view, path, base: nav.file.base, commit, mode: nav.fileMode, at, line };
       }
+      case "favorites":
+        return { view, position: favoritePosition };
       case "stashes":
         return { view, stash: stashSel };
       case "oplog":
@@ -922,6 +924,7 @@
 
   const placeIcons: Record<Place["view"], LucideName> = {
     history: menuIcons.history,
+    favorites: "star",
     file: menuIcons.history,
     stashes: menuIcons.stash,
     oplog: "scroll-text",
@@ -942,6 +945,7 @@
 
   /** Go to a place on the trail, as it was left. */
   function goTo(index: number) {
+    if (view === "favorites") moveRequest++;
     const ticket = session.tickets.take();
     const from = here && placeKey(here);
     const fromView = view;
@@ -979,6 +983,10 @@
         nav.fileMode = p.mode;
         nav.file = { path: p.path, base: p.base, commit: p.commit, at: p.at, line: p.line, seq: nav.nextFile() };
         break;
+      case "favorites":
+        favoritePosition = p.position;
+        view = "favorites";
+        break;
       case "stashes":
         goToStash(p.stash);
         view = "stashes";
@@ -1015,6 +1023,41 @@
         browsing = { rev: p.rev, label: p.label, path: p.path, line: p.line, snapshot: p.snapshot, origin: p.origin };
         view = "browse";
         break;
+    }
+  }
+
+  async function showFavorite(id: string, oid: string) {
+    const entry = favorites.entry(id);
+    if (!entry || !history || !favorites.validOid(oid) || !favorites.refsReady || view !== "favorites") return;
+    const request = ++moveRequest;
+    const ticket = session.tickets.take();
+    const version = favorites.git.selectionVersion;
+    const head = history.head.commit;
+    const boundary = history.shallowStamp;
+    const origin = favorites.session;
+    const result = await showFavoriteCommit(oid, {
+      load: ensureLoaded,
+      current: () => {
+        const saved = favorites.entry(id);
+        return alive && scope.isActive() && session.tickets.current(ticket) && request === moveRequest &&
+          view === "favorites" && !showConflicts && !overviewShown &&
+          favorites.session === origin && favorites.status === "ready" && favoritePosition.id === id &&
+          !!saved && keyOf(saved.key) === keyOf(entry.key) && history?.head.commit === head &&
+          history.shallowStamp === boundary && version === favorites.git.selectionVersion;
+      },
+      present: target => {
+        const row = rowsById.get(target);
+        return loader.refsCurrent && favorites.refsReady && favoritesView?.target(id) === target &&
+          !!row && !row.worktree && row.id !== WORKTREE_ID;
+      },
+      pick: target => {
+        setChangesExpanded(false);
+        pick(target);
+      },
+    });
+    if (result === "failed") {
+      favorites.git.retry();
+      confirm.say("Couldn’t show this commit in History. Try again.", "warn");
     }
   }
 
@@ -1187,6 +1230,14 @@
   const pickedSubmodule = $derived(submoduleSel ? (history?.submodules.find((s) => s.path === submoduleSel) ?? null) : null);
   /** The details panel shows the working copy. */
   const onChanges = $derived(view === "history" && !showConflicts && (!!selectedRow?.worktree || selected === WORKTREE_ID && commitOnClean) && !pickedSubmodule && !oplog.compare && !oplog.lost);
+  $effect.pre(() => {
+    void view;
+    void overviewShown;
+    void showConflicts;
+    void onChanges;
+    void scope.isActive();
+    untrack(() => favoriteActions.leave());
+  });
   /** Only panels without their own toolbar need a separate bar. */
   const panelLabel = $derived(
     pickedSubmodule
@@ -1754,11 +1805,13 @@
   }
 
   const searchTarget = $derived(showConflicts ? "conflicts"
+    : view === "favorites" ? "favorites"
     : view === "file" ? "file"
     : view === "browse" ? "browse"
     : logToolbar ? "oplog"
     : view === "stashes" && history?.stashes.length ? "stashes" : "history");
   const menuFindTitle = $derived(searchTarget === "conflicts" ? "Find in Conflict File"
+    : searchTarget === "favorites" ? "Find in Favorites"
     : searchTarget === "file" ? "Find in File"
     : searchTarget === "browse" ? browseView?.findTitle() ?? "Find File"
     : searchTarget === "oplog" ? "Find in Operation Log"
@@ -1781,7 +1834,8 @@
       else panel?.querySelector<HTMLInputElement>(".search-control input")?.focus();
       return;
     }
-    if (searchTarget === "file") findField?.focus();
+    if (searchTarget === "favorites") favoritesView?.focusFind();
+    else if (searchTarget === "file") findField?.focus();
     else if (searchTarget === "browse") browseView?.focusFind();
     else if (searchTarget === "oplog") {
       if (recoveryFiles) return operationScreen?.focusFileFilter();
@@ -1873,7 +1927,7 @@
     if (browseRow && !browseRow.worktree) add("browseFiles", () => nav.openBrowse(browseRow.id, browseCommitLabel(browseRow)));
     if (h.worktrees.length > 1) add("openWorktree", () => openObjects("worktrees"));
     if (h.submodules.length) add("openSubmodule", () => openObjects("submodules"));
-    if (showConflicts || searchTarget === "oplog") add("find", findHere, menuFindTitle);
+    if (showConflicts || searchTarget === "oplog" || searchTarget === "favorites") add("find", findHere, menuFindTitle);
     else add("find", view === "browse" ? () => browseView?.focusFind() : () => findInHistory(),
       view === "browse" ? "Find in File" : undefined);
     add("findCode", () => findInHistory("code"));
@@ -3187,6 +3241,11 @@
           {/if}
         </div>
         <div class="trail" bind:this={toolbarTrailEl} data-tauri-drag-region>
+          {#if !showConflicts && (view === "history" || view === "file") && trail.places[trail.at - 1]?.view === "favorites"}
+            <button class="toolbar-control" onclick={goBack} data-tooltip="Back to Favorites">
+              <LucideIcon name="arrow-left" size={14} />Favorites
+            </button>
+          {/if}
           {#if error && !updateInMore}<span class="error" role="alert">{error}</span>{/if}
           {#if showStatusLine}
             <StatusLine
@@ -3366,6 +3425,11 @@
         {#key repo.path}
           <ConflictsView.component bind:this={conflictView} {filesVisible} drawer={filesDrawer} closeDrawer={closeFilesDrawer}
             folder={repo.path} {history} op={operation} {colorOf} {version} {run} {refresh} />
+        {/key}
+      {:else if view === "favorites"}
+        {#key repo.path}
+          <FavoritesView.component bind:this={favoritesView} bind:position={favoritePosition}
+            width={contentWidth} {history} {reload} onHistory={showFavorite} copy={copyText} />
         {/key}
       {:else if view === "file" && nav.file}
         {#key JSON.stringify([repo.path, nav.file.path, nav.file.base])}

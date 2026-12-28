@@ -88,3 +88,5 @@ const shown = (over: Partial<Shown> = {}): Shown => ({
 assert.equal(windowTitle(shown({
   screen: "compare", compare: { base: "refs/heads/main", target: { kind: "workingCopy", scope: "allChanges" } },
 })).sub, "Working Copy · All Changes with main");
+
+assert.equal(windowTitle(shown({ screen: "favorites", failed: "offline" })).name, "Favorites");

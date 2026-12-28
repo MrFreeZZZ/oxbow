@@ -38,6 +38,9 @@ export class FavoriteReads {
   #cache = new Map<string, FavoriteFact>();
   #ancestry = new Map<string, boolean>();
   #detail?: string;
+  #selectionVersion = 0;
+
+  get selectionVersion() { return this.#selectionVersion; }
 
   constructor(backend: FavoriteBackend) { this.#api = backend; }
 
@@ -49,6 +52,7 @@ export class FavoriteReads {
   }
 
   #resetDetail() {
+    this.#selectionVersion++;
     this.inHead = null;
     this.#menu?.();
     this.#menu = undefined;
@@ -178,6 +182,8 @@ export class FavoriteReads {
         if (answer !== undefined) {
           if (fact) fact = { ...fact, inHead: answer };
         } else if (head && fact?.status !== "missing") {
+          // A double-click can open History while the separate ancestry answer is pending.
+          if (fact) rows.set(e.id, fact);
           selectedOid = key.oid;
           pending.unshift(e);
           continue;

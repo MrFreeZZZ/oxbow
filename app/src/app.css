@@ -594,7 +594,7 @@ button {
     .button:not(.update-cta),
     .toolbar-control,
     .group > button,
-    .segmented > button:not([aria-checked="true"], [aria-selected="true"]),
+    .segmented > button:not([aria-checked="true"], [aria-selected="true"], .repo-tab-surface > [aria-pressed="true"]),
     [role="radiogroup"] > button[role="radio"][aria-checked="false"],
     .action,
     .env-action,
@@ -750,6 +750,23 @@ button.top.key-focus {
   gap: 6px;
   background-color: var(--field);
   font-weight: 500;
+}
+
+/* Shared by the repository strip and the Favorites type picker. */
+.repo-tab-surface {
+  --track: var(--theme-tab-strip, var(--surface-toolbar));
+  --active-tab-name: var(--text);
+  --active-tab-fill: var(--pearl-sheen), var(--pearl-base);
+  --active-tab-shadow: var(--pearl-shadow);
+}
+:root[data-theme="dark"] .repo-tab-surface {
+  --active-tab-name: color-mix(in srgb, var(--text) 70%, white);
+  --active-tab-fill: color-mix(in srgb, var(--text) 19%, var(--track));
+  --active-tab-shadow: 0 1px 2.5px rgb(0 0 0 / 36%), inset 0 0 0 1px color-mix(in srgb, var(--text) 16%, transparent), inset 0 1px 0 rgb(255 255 255 / 10%);
+}
+:root[data-contrast="more"] .repo-tab-surface {
+  --active-tab-fill: color-mix(in srgb, var(--text) 15%, var(--track));
+  --active-tab-shadow: inset 0 0 0 1.5px var(--text);
 }
 
 .segmented {

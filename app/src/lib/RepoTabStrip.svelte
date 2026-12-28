@@ -391,7 +391,7 @@
   }
 </script>
 
-<div class="strip" data-tauri-drag-region>
+<div class="strip repo-tab-surface" data-tauri-drag-region>
   {#if openMenu || projectEntries.length}
     <button class="control repository" onclick={showRepositoryMenu} aria-label="Repository menu" aria-haspopup="menu" data-tooltip="Repository menu">
       <LucideIcon name="chevron-down" size={16} />
@@ -537,10 +537,8 @@
   .strip {
     position: relative;
     isolation: isolate;
-    --track: var(--theme-tab-strip, var(--surface-toolbar));
     --muted-tab: color-mix(in srgb, var(--text) 65%, var(--track));
     --tab-name: color-mix(in srgb, var(--text) 62%, var(--track));
-    --active-tab-name: var(--text);
     height: var(--repo-tabs-height);
     display: flex;
     align-items: center;
@@ -561,7 +559,6 @@
   :global(:root[data-theme="dark"]) .strip {
     --muted-tab: color-mix(in srgb, var(--text) 55%, var(--track));
     --tab-name: color-mix(in srgb, var(--text) 56%, var(--track));
-    --active-tab-name: color-mix(in srgb, var(--text) 70%, white);
   }
   .strip::before, .strip::after {
     content: "";
@@ -791,16 +788,8 @@
   }
   .item:not(.selected):has(.tab-button:active)::before { background: var(--press-wash); }
   .item.selected::before {
-    background: var(--pearl-sheen), var(--pearl-base);
-    box-shadow: var(--pearl-shadow);
-  }
-  :global(:root[data-theme="dark"]) .item.selected::before {
-    background: color-mix(in srgb, var(--text) 19%, var(--track));
-    box-shadow: 0 1px 2.5px rgb(0 0 0 / 36%), inset 0 0 0 1px color-mix(in srgb, var(--text) 16%, transparent), inset 0 1px 0 rgb(255 255 255 / 10%);
-  }
-  :global(:root[data-contrast="more"]) .item.selected::before {
-    background: color-mix(in srgb, var(--text) 15%, var(--track));
-    box-shadow: inset 0 0 0 1.5px var(--text);
+    background: var(--active-tab-fill);
+    box-shadow: var(--active-tab-shadow);
   }
   .item:has(.tab-button:is(:focus-visible, :global(.key-focus)))::before {
     box-shadow: inset 0 0 0 2px var(--accent);
