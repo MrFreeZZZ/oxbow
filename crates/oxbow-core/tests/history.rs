@@ -1085,7 +1085,7 @@ fn a_quiet_refresh_with_nothing_changed_runs_no_git() {
     let asked = |h: &History, what: &str| {
         h.reads
             .iter()
-            .any(|r| r.contains(what) && !(what == "for-each-ref" && r.contains("%(objectname)%00%(symref)")))
+            .any(|r| r.contains(what) && !(what == "for-each-ref" && r.contains("--include-root-refs")))
     };
 
     let first = read(&mut cache, 1, false, None);

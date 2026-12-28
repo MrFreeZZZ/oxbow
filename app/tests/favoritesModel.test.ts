@@ -16,6 +16,7 @@ function saved(id: string, key: FavoriteKey, fields: Partial<FavoriteEntry> = {}
 function local(name: string, upstream?: string, gone = false): RefInfo {
   return {
     kind: "local", name, target: sha1, remote: null,
+    upstreamRef: upstream ? "refs/remotes/origin/" + upstream : undefined,
     tracking: upstream ? {
       remote: "origin", branch: upstream, gone, ahead: 1, behind: 0, rewritten: null, replay: null,
     } : null,
@@ -263,4 +264,15 @@ test("favorite notes use UTF-8 bytes and only normalize blank text", () => {
   assert.equal(favoriteNote("ё".repeat(8192) + "a").tooLong, true);
   assert.equal(favoriteNote(" \t\r\n").text, "");
   assert.equal(favoriteNote(" a\n ").text, " a\n ");
+});
+
+test("a non-head fetch source can share a verified upstream without ordinary tracking counts", () => {
+  const pull = { ...feature, tracking: null };
+  const entry = saved("remote", right);
+  const index = favoriteIndex([entry], [pull, remote]);
+  assert.equal(index.entryFor(left), entry);
+  assert.equal(index.canAdd(left), false);
+  assert.equal(favoriteIndex([saved("local", left)], [pull, remote]).linkedRef(right.ref), left.ref);
+  assert.equal(favoriteIndex([entry], [pull, local("also", "team/a"), remote]).entryFor(left), undefined);
+  assert.equal(favoriteIndex([entry], [{ ...pull, upstreamRef: undefined }, remote]).entryFor(left), undefined);
 });

@@ -80,7 +80,8 @@ pub use config::{ConfigScope, GitInfo, RemoteInfo, SshKey, SshSource, Storage};
 pub use edit::ResetMode;
 pub use error::{Error, FailedPart, Result};
 pub use favorites::{
-    FavoriteCursor, FavoriteFact, FavoriteFileBranch, FavoriteKey, FavoritePage, FavoriteStatus, valid_branch,
+    FavoriteCursor, FavoriteFact, FavoriteFileBranch, FavoriteKey, FavoritePage, FavoriteStatus, FavoriteWalk,
+    valid_branch,
 };
 pub use fetched::RemoteFetch;
 pub use filehistory::{Blame, BlameCommit, BlameLine, BlameOptions, FileCommit, FileHistory, IgnoreRevs};

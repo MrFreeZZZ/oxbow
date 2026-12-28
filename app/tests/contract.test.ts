@@ -56,7 +56,7 @@ function interfaces(source: string): Map<string, Map<string, boolean>> {
   const shapes = JSON.parse(read("contract.json")) as Record<string, string[]>;
   assert.deepEqual(shapes.FavoriteFact, ["author", "commitTime", "inHead", "key", "label", "oid", "status"]);
   assert.deepEqual(shapes.FavoriteFileBranch, ["ref", "tip"]);
-  assert.deepEqual(shapes.FavoriteCursor, ["offset", "tip"]);
+  assert.deepEqual(shapes.FavoriteCursor, ["id", "offset", "tip"]);
   assert.deepEqual(shapes.FavoritePage, ["items", "next"]);
   assert.deepEqual(shapes.FavoriteSnapshot, ["entries", "preferences", "repositoryKey", "revision"]);
   assert.deepEqual(shapes.FavoriteRequest, ["change", "expectedRevision", "repositoryKey"]);

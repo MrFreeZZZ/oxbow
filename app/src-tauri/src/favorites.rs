@@ -105,11 +105,15 @@ enum Change {
         note: String,
     },
     Edit {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        via_ref: Option<String>,
         id: String,
         expected_note_revision: u64,
         note: String,
     },
     Remove {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        via_ref: Option<String>,
         id: String,
     },
     UndoRemove {
@@ -117,6 +121,8 @@ enum Change {
         previous_partner: Option<Partner>,
     },
     RestoreDraft {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        via_ref: Option<String>,
         entry: Entry,
         note: String,
     },
@@ -223,7 +229,7 @@ impl Entry {
             })
     }
 
-    fn edit(&mut self, note: &str, expected: u64) -> CommandResult<bool> {
+    fn edit(&mut self, note: &str, expected: u64, revision: u64) -> CommandResult<bool> {
         let note = normalized(note);
         if self.note == note {
             return Ok(false);
@@ -232,7 +238,8 @@ impl Entry {
             return Err(CONFLICT.into());
         }
         self.note = note.into();
-        self.note_revision += 1;
+        // Undo may have restored an older note. Only the repository clock survives deletion.
+        self.note_revision = revision;
         Ok(true)
     }
 }
@@ -337,7 +344,16 @@ fn available(repo: &Repo, key: &Key, source: Option<&str>, branches: &Branches) 
 
 impl Change {
     fn check(&self, repo: &Repo, saved: &Saved) -> CommandResult<Branches> {
+        let via = match self {
+            Self::Remove { via_ref, .. } | Self::Edit { via_ref, .. } | Self::RestoreDraft { via_ref, .. } => {
+                via_ref.as_deref()
+            }
+            _ => None,
+        };
         let target = match self {
+            Self::Edit { id, .. } | Self::Remove { id, .. } if via.is_some() => {
+                Some(&saved.entries.iter().find(|e| e.id == *id).ok_or(CONFLICT)?.key)
+            }
             Self::Add { target, .. } | Self::Relink { target, .. } => Some(&target.key),
             Self::UndoRelink { original_target, .. } => Some(&original_target.key),
             Self::RestoreDraft { entry, .. } | Self::UndoRemove { entry, .. } => Some(&entry.key),
@@ -370,6 +386,14 @@ impl Change {
         } else {
             Branches::new()
         };
+        if let Some(via) = via {
+            let partner = branches.get(via).and_then(Option::as_deref).ok_or(CONFLICT)?;
+            if target.and_then(Key::branch) != Some(partner)
+                || saved.entries.iter().any(|e| e.key.branch() == Some(via))
+            {
+                return Err(CONFLICT.into());
+            }
+        }
         match self {
             Self::Add { target, .. } => {
                 if let Some(source) = target.source_oid.as_deref() {
@@ -479,11 +503,12 @@ impl Saved {
                 id,
                 expected_note_revision,
                 note,
+                ..
             } => {
                 let entry = self.entries.iter_mut().find(|e| e.id == id).ok_or(CONFLICT)?;
-                return entry.edit(&note, expected_note_revision);
+                return entry.edit(&note, expected_note_revision, self.revision + 1);
             }
-            Change::Remove { id } => {
+            Change::Remove { id, .. } => {
                 let index = self.entries.iter().position(|e| e.id == id).ok_or(CONFLICT)?;
                 self.entries.remove(index);
             }
@@ -491,11 +516,12 @@ impl Saved {
                 entry,
                 previous_partner,
             } => self.restore(entry, branches, previous_partner.as_ref())?,
-            Change::RestoreDraft { mut entry, note } => {
+            Change::RestoreDraft { mut entry, note, .. } => {
                 if !entry.valid(self.oid_length) {
                     return Err(INVALID.into());
                 }
-                entry.edit(&note, entry.note_revision)?;
+                entry.note = normalized(&note).into();
+                entry.note_revision = self.revision + 1;
                 self.restore(entry, branches, None)?;
             }
             Change::Relink {

@@ -35,7 +35,7 @@ export function snapshot(revision = 1, entries = [entry], repositoryKey = "atlas
   return { revision, repositoryKey, entries, preferences: { sort: "recent", collapsed: [] } };
 }
 export const refs: RefInfo[] = [
-  { kind: "local", name: "a", target: "a".repeat(40), remote: null,
+  { kind: "local", name: "a", upstreamRef: "refs/remotes/origin/b", target: "a".repeat(40), remote: null,
     tracking: { branch: "b", remote: "origin", gone: false, ahead: 1, behind: 0, replay: null, rewritten: null } },
   { kind: "remote", name: "origin/b", target: "b".repeat(40), remote: "origin", tracking: null },
 ];

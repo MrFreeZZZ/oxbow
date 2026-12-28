@@ -147,6 +147,26 @@ export async function exerciseFavorites(page, step, fixture, note) {
         await edit("", "discard", true), await edit("", "from menu"), await edit("from menu", note),
       ];
     }
+    case "undoEditor": {
+      const change = ({ repositoryKey, revision }, change) =>
+        invoke("change_favorite", { request: { repositoryKey, expectedRevision: revision, change } });
+      for (const escape of [true, false]) {
+        const saved = await snapshot();
+        const [entry] = saved.entries;
+        await menu(await find(rows, "Favorite changes"), "Edit Personal Note…");
+        await find(editor);
+        const removed = await change(saved, { kind: "remove", id: entry.id });
+        await find("[role=dialog]", "removed in another tab");
+        await change(removed, { kind: "undoRemove", entry, previousPartner: null });
+        const field = await find(editor);
+        await page.until(() => document.activeElement === field, "restored editor focus");
+        check(field.value === entry.note, "Undo opened the wrong note");
+        if (escape) field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        else await click("form button", "Cancel");
+        await page.until(() => !page.all("[role=dialog]").length, "exit restored editor");
+      }
+      break;
+    }
     case "graphFile": {
       await initialHistory();
       const inline = '.inline-files[aria-label="Files in Favorite changes"] ';
@@ -171,6 +191,27 @@ export async function exerciseFavorites(page, step, fixture, note) {
       await find("button", "Undo");
       await screen("Favorites");
       return added;
+    }
+    case "recent": {
+      await screen("Favorites");
+      await click(".object-row", "source branch");
+      const pager = '[aria-label="Recent commits list size"] button';
+      const list = await find(".detail .scroll");
+      const count = () => page.all(".detail .related").length;
+      await find(pager, "Show more");
+      check(count() === 10, "Expected the first ten commits");
+      await click(pager, "Show more");
+      await find(pager, "Show less");
+      await click(pager, "Show all");
+      await page.sleep(600);
+      const height = list.scrollHeight;
+      check(count() <= 64 && height < 8000, "Show all drained the branch without scrolling");
+      list.scrollTop = height;
+      await page.until(() => list.scrollHeight > height + 500, "next page on scroll");
+      check(count() <= 64 && !page.all(".detail .related", "Favorite changes").length, "Offscreen commits still mounted");
+      await click(pager, "Show less");
+      await page.until(() => count() === 10, "collapsed commits");
+      break;
     }
     case "branches":
       await switchTo(dir);
@@ -352,6 +393,7 @@ export default {
       assert.deepEqual(result.entries, [{ ...first.entries[0], note: text, noteRevision }]);
       revision = noteRevision;
     }
+    await check("undoEditor");
     app = await ctx.start(dir);
     const graph = await check("graphFile");
     assert.equal(graph.entries.length, 2);
@@ -368,6 +410,7 @@ export default {
     assert.deepEqual(saved.entries[2].key, graph.entries[1].key);
     assert.equal(saved.entries[1].key.ref, "refs/heads/topic");
     assert.equal(saved.entries[1].lastLinkedRef, "refs/remotes/origin/team/review");
+    await check("recent");
     const updated = await check("shared");
     assert.equal(updated.entries[0].id, first.entries[0].id);
     assert.equal(updated.entries[0].note, "local draft");

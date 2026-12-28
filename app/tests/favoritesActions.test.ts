@@ -616,3 +616,73 @@ test("only explicit Add reveals the acknowledged ID, and a picker collision pres
   assert.equal(state.entry(entry.id)?.note, "mine");
   assert.equal(state.form, null);
 });
+
+test("an open clean sheet resumes its editor only when Undo returns the original ID", async () => {
+  const { state, db, drafts } = fixture();
+  await state.open();
+  state.editNote(entry.id, "form");
+  db.save([{ ...entry, id: "other" }]);
+  await state.reload();
+  assert.equal(drafts.count, 0);
+  assert.equal(drafts.get("other"), undefined);
+  db.save([{ ...entry, note: "returned" }]);
+  await state.reload();
+  assert.equal(state.form?.id, entry.id);
+  assert.equal(drafts.get(entry.id)?.mode, "form");
+  assert.equal(drafts.get(entry.id)?.text, "returned");
+  assert.equal(drafts.count, 0);
+});
+
+test("a reused note revision cannot silently replace a restored draft in either editor", async () => {
+  for (const mode of ["card", "form"] as const) {
+    const { state, db, drafts, actions, calls, questions } = fixture();
+    await state.open();
+    state.editNote(entry.id, mode);
+    drafts.update(entry.id, { text: "mine B" });
+    db.save([]);
+    await state.reload();
+    db.save([{ ...entry, note: "restored A" }]);
+    await state.reload();
+    assert.ok(drafts.conflict(entry.id));
+    db.agree = async () => false;
+    assert.equal(await actions.saveNote(entry.id, entry.noteRevision, "mine B"), false);
+    assert.equal(questions[0]?.button, "Overwrite");
+    assert.equal(calls.length, 0);
+    db.agree = async () => true;
+    db.write = async () => {
+      drafts.update(entry.id, { text: "newer B" });
+      return db.save([{ ...entry, note: "mine B", noteRevision: 4 }]);
+    };
+    assert.ok(await actions.saveNote(entry.id, entry.noteRevision, "mine B"));
+    assert.equal(drafts.get(entry.id)?.text, "newer B");
+    assert.equal(drafts.get(entry.id)?.base, "mine B");
+    assert.equal(drafts.conflict(entry.id), null);
+  }
+});
+
+test("an inherited editor guards tracking changes but follows a confirmed relink of the same ID", async () => {
+  const { state, actions, db, drafts, calls } = fixture(snapshot(1, [remote]));
+  const via = "refs/heads/a";
+  const moved = { ...remote, key: { kind: "branch", ref: "refs/heads/other" } as const, label: "other" };
+  db.write = async ({ change }) => {
+    if (change.kind === "refreshLinks") return db.saved;
+    if (change.kind !== "edit" || change.viaRef) throw "favorites_conflict";
+    return db.save([{ ...moved, note: change.note, noteRevision: 3 }]);
+  };
+  await state.open();
+  state.history({ head: { branch: "a", commit: refs[0].target }, refs, problems: [] }, true);
+  await tick();
+  state.editNote(remote.id, "form", via);
+  const form = state.form;
+  drafts.update(remote.id, { text: "mine B", start: 1, end: 3 });
+  state.history({ head: { branch: "a", commit: refs[0].target }, refs: [refs[1]], problems: [] }, true);
+  await tick();
+  assert.equal(await actions.saveNote(remote.id, remote.noteRevision, "mine B"), false);
+  assert.deepEqual(calls.at(-1)?.change, { kind: "edit", id: remote.id, expectedNoteRevision: 1, note: "mine B", viaRef: via });
+  db.save([moved]);
+  await state.reload();
+  assert.equal(state.form, form);
+  assert.equal(drafts.get(remote.id)?.end, 3);
+  assert.ok(await actions.saveNote(remote.id, remote.noteRevision, "mine B"));
+  assert.equal(state.entry(remote.id)?.note, "mine B");
+});

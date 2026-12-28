@@ -97,6 +97,9 @@ pub struct RefInfo {
     pub remote: Option<String>,
     /// For local branches, the upstream and how far apart the two are.
     pub tracking: Option<Tracking>,
+    /// Full upstream from a complete tracking snapshot, including gone and shared destinations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_ref: Option<String>,
 }
 
 const LOCAL_BRANCH_PREFIX: &str = "refs/heads/";
@@ -603,8 +606,18 @@ impl Repo {
         &self,
         repo: &gix::Repository,
         roots: Option<&mut Roots>,
-        mut tag_object: impl FnMut(&str, gix::ObjectId),
+        tag_object: impl FnMut(&str, gix::ObjectId),
     ) -> Result<Vec<RefInfo>> {
+        self.checked_refs(repo, roots, tag_object).map(|(refs, _)| refs)
+    }
+
+    pub(crate) fn checked_refs(
+        &self,
+        repo: &gix::Repository,
+        roots: Option<&mut Roots>,
+        mut tag_object: impl FnMut(&str, gix::ObjectId),
+    ) -> Result<(Vec<RefInfo>, bool)> {
+        let mut complete = true;
         let label = |name: &gix::refs::FullNameRef| {
             let (category, short) = name.category_and_short_name()?;
             let kind = match category {
@@ -628,6 +641,7 @@ impl Repo {
                 tip_time: None,
                 remote,
                 tracking: None,
+                upstream_ref: None,
             });
         };
         if self.uses_reftable() {
@@ -642,13 +656,16 @@ impl Repo {
                 match repo.find_header(object).map(|h| h.kind()) {
                     Ok(gix::object::Kind::Commit) => add(label, object, object),
                     Ok(gix::object::Kind::Tag) => {
+                        if label.0 != RefKind::Tag {
+                            complete = false;
+                        }
                         if let Ok(tag) = repo.find_object(object)
                             && let Ok(commit) = tag.peel_to_commit()
                         {
                             add(label, object, commit.id);
                         }
                     }
-                    _ => {}
+                    _ => complete &= label.0 == RefKind::Tag,
                 }
             })?;
             if let Some(state) = roots {
@@ -671,24 +688,33 @@ impl Repo {
         } else {
             let platform = repo.references().map_err(Error::git)?;
             for reference in platform.all().map_err(Error::git)? {
-                let Ok(mut reference) = reference else { continue };
+                let Ok(mut reference) = reference else {
+                    complete = false;
+                    continue;
+                };
                 let gix::refs::TargetRef::Object(object) = reference.target() else {
                     continue;
                 };
                 let Some(label) = label(reference.name()) else { continue };
                 let object = object.to_owned();
-                let Ok(id) = reference.peel_to_id() else { continue };
+                let Ok(id) = reference.peel_to_id() else {
+                    complete &= label.0 == RefKind::Tag;
+                    continue;
+                };
                 // Tags may point at trees or blobs; only commits belong in the history.
                 if repo
                     .find_header(id)
                     .is_ok_and(|header| header.kind() == gix::object::Kind::Commit)
                 {
+                    complete &= label.0 == RefKind::Tag || object == id.detach();
                     add(label, object, id.detach());
+                } else {
+                    complete &= label.0 == RefKind::Tag;
                 }
             }
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(out)
+        Ok((out, complete))
     }
 
     /// Names of the configured remotes.

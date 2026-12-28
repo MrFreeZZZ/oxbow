@@ -41,7 +41,7 @@ export class FavoritesState {
     }
     return tips;
   });
-  form = $state.raw<{ id?: string; target?: CardTarget; relink?: FavoriteEntry; version: number } | null>(null);
+  form = $state.raw<{ id?: string; viaRef?: string; target?: CardTarget; relink?: FavoriteEntry; version: number } | null>(null);
   get gitVersion() { return this.#opened?.git ?? -1; }
   #api: Backend;
 
@@ -81,11 +81,17 @@ export class FavoritesState {
   entry(id: string) { return this.snapshot?.entries.find(e => e.id === id); }
 
   // Only the stored entry may be sent back by Restore Draft, never the decorated list row.
-  editNote(id: string, mode: "form" | "card") {
+  editNote(id: string, mode: "form" | "card", viaRef?: string) {
     const entry = this.entry(id);
     if (!entry) return;
     this.drafts.edit(entry, mode);
-    if (mode === "form") this.form = { id, target: entry, version: this.gitVersion };
+    if (mode === "form") this.form = { id, viaRef, target: entry, version: this.gitVersion };
+  }
+
+  // Tracking changes alone never remove the guard. A relink moves the editor to the new binding.
+  inheritedRef(entry: FavoriteEntry) {
+    const form = this.form;
+    if (form?.id === entry.id && form.target && keyOf(form.target.key) === keyOf(entry.key)) return form.viaRef;
   }
 
   starred(key: FavoriteKey) {
@@ -189,6 +195,12 @@ export class FavoritesState {
       if (key?.kind === "commit") this.#format = key.oid.length === 64 ? "sha256" : "sha1";
     }
     this.drafts.sync(next.entries, change, previous?.entries);
+    // A clean form outlives removal. Recreate its editor if Undo brings the same ID back.
+    const editing = this.form?.id;
+    if (editing && !this.drafts.get(editing)) {
+      const entry = this.entry(editing);
+      if (entry) this.drafts.edit(entry, "form");
+    }
     this.git.snapshot(next);
   }
 
@@ -206,7 +218,7 @@ export class FavoritesState {
     // A quiet read suspends aliases. Only an observed change invalidates a write in flight.
     const head = history ? JSON.stringify(history.head) : tab.head;
     const links = refs ? JSON.stringify(refs.map(r =>
-      [r.kind, r.name, r.target, r.remote, r.tracking?.remote, r.tracking?.branch, r.tracking?.gone])) : tab.links;
+      [r.kind, r.name, r.target, r.remote, r.upstreamRef, r.tracking?.remote, r.tracking?.branch, r.tracking?.gone])) : tab.links;
     if (head !== tab.head || links !== tab.links) tab.git++;
     tab.head = head;
     tab.links = links;

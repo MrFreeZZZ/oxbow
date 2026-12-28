@@ -1,5 +1,4 @@
 import { compareRef } from "../compareRefs.ts";
-import { localBranchIndex } from "../sidebarLists.ts";
 import type { FavoriteEntry, FavoriteKey, RefInfo } from "../types";
 
 export function commitKey(oid: string, format: "sha1" | "sha256") {
@@ -19,13 +18,16 @@ export function keyOf(key: FavoriteKey): string {
 
 function branchLinks(refs: readonly RefInfo[]) {
   const links = new Map<string, string>();
-  const { trackedBy } = localBranchIndex(refs);
+  const remotes = new Set(refs.filter(r => r.kind === "remote").map(r => compareRef("remote", r.name)));
+  const locals = new Map<string, string | null>();
   for (const ref of refs) {
-    if (ref.kind !== "remote" || !ref.remote || !ref.name.startsWith(ref.remote + "/")) continue;
-    const locals = trackedBy(ref.remote, ref.name.slice(ref.remote.length + 1));
-    if (locals?.length !== 1 || locals[0].tracking?.gone) continue;
-    const local = compareRef("local", locals[0].name);
-    const remote = compareRef("remote", ref.name);
+    const remote = ref.upstreamRef;
+    if (ref.kind !== "local" || !remote || !remotes.has(remote)) continue;
+    const unique = !locals.has(remote) && !ref.tracking?.gone;
+    locals.set(remote, unique ? compareRef("local", ref.name) : null);
+  }
+  for (const [remote, local] of locals) {
+    if (!local) continue;
     links.set(local, remote);
     links.set(remote, local);
   }

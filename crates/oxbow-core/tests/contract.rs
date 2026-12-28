@@ -53,7 +53,7 @@ fn shapes() -> BTreeMap<&'static str, Vec<String>> {
     let head = repo.head().unwrap().commit.unwrap();
     let key = oxbow_core::FavoriteKey::Commit { oid: head.clone() };
     let facts = json(repo.favorite_facts(&[key], Some(&head), false, Some(&head)).unwrap());
-    let recent = json(repo.favorite_branch_commits(&head, None, 1).unwrap());
+    let recent = json(repo.favorite_branch_walk(&head).unwrap().page(&head, None, 1).unwrap());
     fx.git(&["branch", "has-file", "HEAD~1"]);
     let alternative = json(repo.favorite_file_branch("a.txt").unwrap());
     let candidates = json(repo.compare_candidates(&head).unwrap());

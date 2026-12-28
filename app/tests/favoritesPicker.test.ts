@@ -170,3 +170,15 @@ test("verify errors can be retried, and a direct hit must be reachable again at 
   assert.equal(await verifyChoice(api, state, choice, head.commit, "check"), false);
   search.close();
 });
+
+test("Add and Relink use verified fetch destinations and never guess a missing link", async () => {
+  const actual = { ...refs[1], name: "origin/actual" };
+  const state = await setup([remote]);
+  for (const upstreamRef of ["refs/remotes/origin/actual", undefined]) {
+    const all = [{ ...refs[0], upstreamRef }, refs[1], actual];
+    state.history({ head, refs: all, problems: [] }, true);
+    assert.equal(state.starred(local.key), false);
+    assert.deepEqual(branchChoices(state, all, "", false).map(r => r.target.label), ["a", "origin/actual"]);
+    assert.equal(branchChoices(state, all, "", true)[0].detail, upstreamRef ? "Local · Tracks origin/actual" : "Local");
+  }
+});

@@ -18,6 +18,10 @@ export function dirty(draft: Draft) {
   return draft.removed || draft.text !== draft.base;
 }
 
+export function noteChanged(draft: Draft, entry: FavoriteEntry) {
+  return draft.noteRevision !== entry.noteRevision || draft.base !== entry.note;
+}
+
 function editor(entry: FavoriteEntry, mode: Draft["mode"]): Draft {
   return {
     mode, base: entry.note, noteRevision: entry.noteRevision, text: entry.note,
@@ -62,7 +66,7 @@ export class FavoriteDrafts {
   conflict(id: string) {
     const draft = this.get(id);
     const saved = this.#known.get(id);
-    return draft && saved && !draft.removed && draft.noteRevision !== saved.noteRevision
+    return draft && saved && !draft.removed && noteChanged(draft, saved)
       ? "This note was updated in another tab." : null;
   }
 
@@ -103,7 +107,7 @@ export class FavoriteDrafts {
       if (saved === id) {
         // Input can continue while the previous text is in flight.
         this.#drafts.set(id, { ...draft, base: entry.note, noteRevision: entry.noteRevision, removed: false, latest: false });
-      } else if (!dirty(draft) && draft.noteRevision !== entry.noteRevision) this.#drafts.set(id, editor(entry, draft.mode));
+      } else if (!dirty(draft) && noteChanged(draft, entry)) this.#drafts.set(id, editor(entry, draft.mode));
       else if (draft.removed) this.#drafts.set(id, { ...draft, removed: false });
     }
   }

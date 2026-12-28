@@ -469,7 +469,7 @@ test("recent commits pin the saved side, cancel old pages on tip change and supp
       if (args.cursor) return late.promise;
       return {
         items: [{ id: tip, summary: "tip", authorName: "a", authorEmail: "a", time: 1 }],
-        next: { tip, offset: 1 },
+        next: { id: "1", tip, offset: 1 },
       };
     },
   });
@@ -479,7 +479,7 @@ test("recent commits pin the saved side, cancel old pages on tip change and supp
   await tick();
   assert.equal(state.git.facts.get("a")?.upstream, "origin/b");
   state.git.more();
-  assert.deepEqual(requests[1].cursor, { tip: first, offset: 1 });
+  assert.deepEqual(requests[1].cursor, { id: "1", tip: first, offset: 1 });
   tip = "c".repeat(40);
   state.history({ ...git(), refs: [{ ...refs[0], target: tip }, refs[1]] }, true);
   await tick();
@@ -731,4 +731,75 @@ test("choosing a verified commit preserves the transition while ancestry loads, 
   assert.equal(state.git.facts.has("one"), false);
   ancestry.resolve([]);
   await tick();
+});
+
+test("leaving Recent commits releases an idle cursor, including after a page has finished", async () => {
+  const stopped: string[] = [];
+  const saved = snapshot(1, [local]);
+  const state = new Store({
+    favorites: async () => saved, changeFavorite: async () => saved,
+    stopReads: async lanes => { stopped.push(...lanes); },
+    favoriteFacts: async args => available(args).map(f => ({ ...f, oid: first })),
+    favoriteBranchCommits: async ({ tip }) => ({
+      items: [{ id: tip, summary: "tip", authorName: "a", authorEmail: "a", time: 1 }],
+      next: { id: "1", tip, offset: 1 },
+    }),
+  });
+  await state.open();
+  state.history(git(), true);
+  state.git.show("a");
+  await tick();
+  assert.ok(state.git.recent?.next);
+  state.git.hide();
+  await tick();
+  assert.deepEqual(stopped, ["favorites-branch"]);
+  assert.equal(state.git.recent, null);
+});
+
+test("a complete short branch stays complete across Show less and a second expansion", async () => {
+  const saved = snapshot(1, [local]);
+  let requests = 0;
+  const state = new Store({
+    favorites: async () => saved, changeFavorite: async () => saved,
+    favoriteFacts: async args => available(args).map(f => ({ ...f, oid: first })),
+    favoriteBranchCommits: async () => {
+      requests++;
+      return {
+        items: Array.from({ length: 17 }, (_, i) => ({
+          id: String(i).padStart(40, "a"), summary: "recent", authorName: "a", authorEmail: "a", time: i,
+        })),
+        next: null,
+      };
+    },
+  });
+  await state.open();
+  state.history(git(), true);
+  state.git.show("a");
+  await tick();
+  state.git.collapse(10);
+  state.git.more();
+  await tick();
+  assert.equal(state.git.recent?.items.length, 17);
+  assert.equal(state.git.moreRecent, false);
+  assert.equal(requests, 1);
+});
+
+test("the actual upstream stays searchable for ambiguous and gone branches without sharing a star", async () => {
+  const saved = snapshot(1, [local]);
+  const state = new Store({
+    favorites: async () => saved, changeFavorite: async () => saved,
+    favoriteFacts: async args => available(args).map(f => ({ ...f, oid: first })),
+  });
+  await state.open();
+  state.git.show(null);
+  const target = "refs/remotes/origin/actual";
+  for (const gone of [false, true]) {
+    const source = { ...refs[0], tracking: { ...refs[0].tracking!, gone }, upstreamRef: target };
+    const remote = { ...refs[1], name: "origin/actual" };
+    state.history({ ...git(), refs: gone ? [source] : [source, { ...source, name: "second" }, remote] }, true);
+    await tick();
+    assert.equal(state.git.facts.get(local.id)?.upstream, "origin/actual");
+    assert.equal(selectFavorites([local], state.git.facts, { query: "origin/actual" }).matchCount, 1);
+    assert.equal(state.starred({ kind: "branch", ref: target }), false);
+  }
 });

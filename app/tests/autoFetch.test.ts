@@ -1,3 +1,4 @@
+import { Store, entry, snapshot, tick } from "./favoritesFixture.ts";
 import { workingChange } from "../src/lib/customComparison.ts";
 import { ReadLane } from "../src/lib/reads.ts";
 import assert from "node:assert/strict";
@@ -445,6 +446,7 @@ function historyLoader(
   history: (limit: number, until: string | null, key: string | null, focus: boolean, quiet: boolean, snapshot?: number, reuse?: string) => Promise<typeof firstPage>,
   reloaded = (_next: typeof firstPage) => {},
   workingSnapshot?: () => Promise<Pick<History, "snapshot" | "changes" | "changesStamp">>,
+  favorites?: Store,
 ) {
   let oplogLoads = 0;
   const source = fs.readFileSync(new URL("../src/lib/historyLoad.svelte.ts", import.meta.url), "utf8")
@@ -458,7 +460,8 @@ function historyLoader(
     api: { history, workingSnapshot, stopReads: async () => {} },
     confirm: { running: false, indexUpdate: null as "running" | number | null, request: null as { action: { kind: string } } | null },
     document: { visibilityState: "visible" },
-    activity: { outside: () => {} },
+    favorites,
+    activity: { open: true, reloaded() {}, outside: () => {} },
     withRows,
     carryStates: (history: unknown) => history,
     reloadNews,
@@ -1169,4 +1172,45 @@ test("failed reopen suspends shared stars until a fresh History read", async () 
   first.reject("Cannot reopen");
   await read;
   assert.equal(loader.refsCurrent, false);
+});
+
+test("Reload in History and Favorites rechecks unreachable objects without changing HEAD or scanning cached files", async () => {
+  const oid = "b".repeat(40);
+  const head = { branch: "main", commit: "a".repeat(40) };
+  const page = { ...firstPage, head };
+  let missing = true;
+  const calls: string[][] = [];
+  const favorites = new Store({
+    favorites: async () => snapshot(1, [entry, { ...entry, id: "saved", key: { kind: "commit", oid } }]),
+    changeFavorite: async () => assert.fail(),
+    favoriteFacts: async ({ keys }) => {
+      calls.push(keys.map(k => k.kind));
+      return keys.map(key => ({ key, status: key.kind === "file" ? "available" : missing ? "missing" : "outsideHistory" }));
+    },
+  });
+  const { loader } = historyLoader(async () => page, () => {}, undefined, favorites);
+  await favorites.open();
+  favorites.history(page, true);
+  favorites.git.show("saved");
+  await tick();
+  assert.equal(favorites.git.facts.get("saved")?.status, "missing");
+  favorites.git.hide();
+  missing = false;
+  await loader.reload();
+  favorites.history(loader.history, loader.refsCurrent);
+  assert.equal(calls.length, 1);
+  favorites.git.show("saved");
+  await tick();
+  assert.equal(favorites.git.facts.get("saved")?.status, "outsideHistory");
+  missing = true;
+  await loader.reload();
+  favorites.history(loader.history, loader.refsCurrent);
+  await tick();
+  assert.equal(favorites.git.facts.get("saved")?.status, "missing");
+  assert.deepEqual(calls.slice(1), [["commit"], ["commit"]]);
+  favorites.git.hide();
+  missing = false;
+  favorites.git.show("saved");
+  await tick();
+  assert.equal(favorites.git.facts.get("saved")?.status, "outsideHistory");
 });

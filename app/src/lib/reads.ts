@@ -250,6 +250,11 @@ export class ReadLane {
 
   cancel(owner: object = this) {
     if (this.#current?.owner !== owner) return;
+    this.release();
+  }
+
+  /** A finished page can still own a backend cursor in this lane. */
+  release() {
     this.#current = undefined;
     if (this.#stopping) return;
     queueMicrotask(() => {

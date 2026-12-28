@@ -1145,7 +1145,7 @@ fn write_record(path: &std::path::Path, text: &str) -> Result<()> {
 }
 
 /// `origin\0refs/heads/main\0ahead 2, behind 1` from `git for-each-ref`.
-fn parse_tracking(line: &str) -> Option<Tracking> {
+pub(crate) fn parse_tracking(line: &str) -> Option<Tracking> {
     let mut parts = line.split('\0');
     let remote = parts.next()?.to_owned();
     let branch = parts.next()?.strip_prefix("refs/heads/")?.to_owned();

@@ -13,6 +13,8 @@ export interface RefInfo {
   target: string;
   /** Committer time at the tip, including refs outside the loaded graph. */
   tipTime?: number;
+  /** Full upstream from a complete refs snapshot, including shared and gone destinations. */
+  upstreamRef?: string;
   remote: string | null;
   /** For local branches: the upstream and how far apart the two are. */
   tracking: Tracking | null;
@@ -35,6 +37,7 @@ export interface FavoriteFact {
 }
 
 export interface FavoriteCursor {
+  id: string;
   tip: string;
   offset: number;
 }
@@ -76,10 +79,10 @@ export type FavoriteTarget = Omit<FavoriteEntry, "id" | "addedAt" | "addedOrder"
 
 export type FavoriteChange =
   | { kind: "add"; target: FavoriteTarget & { sourceOid?: string }; note: string }
-  | { kind: "edit"; id: string; expectedNoteRevision: number; note: string }
-  | { kind: "remove"; id: string }
+  | { kind: "edit"; viaRef?: string; id: string; expectedNoteRevision: number; note: string }
+  | { kind: "remove"; viaRef?: string; id: string }
   | { kind: "undoRemove"; entry: FavoriteEntry; previousPartner: { id: string; key: FavoriteKey } | null }
-  | { kind: "restoreDraft"; entry: FavoriteEntry; note: string }
+  | { kind: "restoreDraft"; viaRef?: string; entry: FavoriteEntry; note: string }
   | { kind: "relink"; id: string; expectedKey: FavoriteKey; target: FavoriteTarget }
   | { kind: "undoRelink"; id: string; expectedKey: FavoriteKey; originalTarget: FavoriteTarget }
   | { kind: "refreshLinks" }

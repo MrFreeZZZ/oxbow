@@ -39,6 +39,7 @@ export class FavoriteReads {
   #ancestry = new Map<string, boolean>();
   #detail?: string;
   #selectionVersion = 0;
+  #collapsed = $state(false);
 
   get selectionVersion() { return this.#selectionVersion; }
 
@@ -57,7 +58,9 @@ export class FavoriteReads {
     this.#menu?.();
     this.#menu = undefined;
     this.#detail = undefined;
-    this.#branch.cancel();
+    if (this.recent?.next && !this.#collapsed) this.#branch.release();
+    else this.#branch.cancel();
+    this.#collapsed = false;
     this.#file.cancel();
     this.#lookup.cancel();
     this.diff.cancel();
@@ -66,9 +69,24 @@ export class FavoriteReads {
     this.loading = false;
   }
 
+  // Loose objects may arrive or be pruned without moving any history root.
+  #forgetUnreachable() {
+    this.#facts.cancel();
+    for (const [key, fact] of this.#cache) {
+      if (fact.key.kind === "commit" && (fact.status === "missing" || fact.status === "outsideHistory"))
+        this.#cache.delete(key);
+    }
+  }
+
+  invalidateObjects() {
+    this.#forgetUnreachable();
+    // Wait for the reload's confirmed snapshot, even if its refs are unchanged.
+    this.#current = false;
+  }
+
   hide() {
     this.#visible = false;
-    this.#facts.cancel();
+    this.#forgetUnreachable();
     this.#resetDetail();
   }
 
@@ -215,7 +233,7 @@ export class FavoriteReads {
               rows.set(id, { key, status: "unknown" });
               continue;
             }
-            if (ref?.tracking) fact.upstream = ref.tracking.remote + "/" + ref.tracking.branch;
+            if (ref?.upstreamRef) fact.upstream = ref.upstreamRef.replace(/^refs\/(heads|remotes)\//, "");
           }
           if (key.kind === "commit" && fact.status === "missing") {
             // A GC can drop an object without moving any branch or tag.
@@ -275,18 +293,30 @@ export class FavoriteReads {
     }
   }
 
+  collapse(limit: number) {
+    if (!this.recent || (!this.recent.next && this.recent.items.length <= 25)) return;
+    this.#branch.release();
+    this.#collapsed = true;
+    this.loading = false;
+    this.error = null;
+    this.recent = { items: this.recent.items.slice(0, limit), next: null };
+  }
+
+  get moreRecent() { return this.#collapsed || !!this.recent?.next; }
+
   more() {
     const fact = this.selected && this.facts.get(this.selected);
     if (!fact || fact.key.kind !== "branch" || fact.status !== "available" || !fact.oid || this.loading ||
-        (this.recent && !this.recent.next)) return;
+        (this.recent && !this.moreRecent)) return;
     const tip = fact.oid;
-    const cursor = this.recent?.next ?? null;
+    const cursor = this.#collapsed ? null : this.recent?.next ?? null;
     this.loading = true;
     this.error = null;
     void this.#branch.run(() => this.#api.favoriteBranchCommits({ tip, cursor, limit: 25, lane: "favorites-branch" }),
       page => {
         this.loading = false;
-        this.recent = { items: [...(this.recent?.items ?? []), ...page.items], next: page.next };
+        this.#collapsed = false;
+        this.recent = cursor && this.recent ? { items: [...this.recent.items, ...page.items], next: page.next } : page;
       }, this.#failed);
   }
 

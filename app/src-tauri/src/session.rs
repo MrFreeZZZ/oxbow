@@ -311,6 +311,7 @@ struct ReadLane {
     started: Instant,
     searching: bool,
     candidates: Option<Arc<CandidateCursor>>,
+    recent: Option<Box<oxbow_core::FavoriteWalk>>,
     cancel: Arc<AtomicBool>,
     // Keep the displayed comparison alive until its view stops the lane.
     snapshot: Option<Arc<oxbow_core::compare::Snapshot>>,
@@ -320,8 +321,8 @@ impl Drop for ReadLane {
     fn drop(&mut self) {
         // Lane replacement, tab teardown and cancellation all run under the session
         // mutex in some callers. Never remove scratch objects or free a cursor there.
-        let resources = (self.snapshot.take(), self.candidates.take());
-        if resources.0.is_some() || resources.1.is_some() {
+        let resources = (self.snapshot.take(), self.candidates.take(), self.recent.take());
+        if resources.0.is_some() || resources.1.is_some() || resources.2.is_some() {
             tauri::async_runtime::spawn_blocking(move || drop(resources));
         }
     }
@@ -674,6 +675,35 @@ impl Slot {
         cancel
     }
 
+    pub(crate) fn take_recent(
+        &mut self,
+        name: &str,
+        tip: &str,
+        cursor: &oxbow_core::FavoriteCursor,
+    ) -> Option<(Arc<AtomicBool>, Box<oxbow_core::FavoriteWalk>)> {
+        let lane = self.lanes.get_mut(name)?;
+        if !lane.recent.as_ref()?.matches(tip, cursor) {
+            return None;
+        }
+        Some((lane.cancel.clone(), lane.recent.take()?))
+    }
+
+    pub(crate) fn keep_recent(
+        &mut self,
+        name: &str,
+        cancel: &Arc<AtomicBool>,
+        walk: Box<oxbow_core::FavoriteWalk>,
+    ) -> bool {
+        let Some(lane) = self.lanes.get_mut(name) else {
+            return false;
+        };
+        if !Arc::ptr_eq(&lane.cancel, cancel) || cancel.load(Ordering::Relaxed) || lane.recent.is_some() {
+            return false;
+        }
+        lane.recent = Some(walk);
+        true
+    }
+
     pub(crate) fn keep_candidates(&mut self, name: &str, cursor: &Arc<CandidateCursor>) -> bool {
         let Some(lane) = self.lanes.get_mut(name) else {
             return false;
@@ -750,6 +780,7 @@ impl Slot {
                 started: Instant::now(),
                 searching: false,
                 candidates: None,
+                recent: None,
                 cancel: cancel.clone(),
                 snapshot: None,
             },
@@ -2166,6 +2197,50 @@ mod tests {
         let warming = stops.try_undo_warmup(path, Duration::ZERO).unwrap();
         assert!(stops.check_worktree(path, true).is_err());
         assert!(warming.cancel.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn recent_commit_walk_is_exclusive_and_expires_with_its_lane() {
+        let repo = repo("favorite-cursor");
+        let tip = repo.head().unwrap().commit.unwrap();
+        let other = "a".repeat(tip.len());
+        let mut tab = Slot::default();
+        let mut second = Slot::default();
+        let status = std::process::Command::new("git")
+            .current_dir(repo.workdir())
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "recent",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let tip = repo.head().unwrap().commit.unwrap();
+        let mut walk = Box::new(repo.favorite_branch_walk(&tip).unwrap());
+        let token = walk.page(&tip, None, 1).unwrap().next.unwrap();
+        let first = tab.search_lane("recent".into());
+        assert!(tab.keep_recent("recent", &first, walk));
+        assert!(second.take_recent("recent", &tip, &token).is_none());
+        assert!(tab.take_recent("recent", &other, &token).is_none());
+        let (_, walk) = tab.take_recent("recent", &tip, &token).unwrap();
+        assert!(tab.take_recent("recent", &tip, &token).is_none());
+        let next = tab.search_lane("recent".into());
+        assert!(!tab.keep_recent("recent", &first, walk));
+        let mut walk = Box::new(repo.favorite_branch_walk(&tip).unwrap());
+        let current = walk.page(&tip, None, 1).unwrap().next.unwrap();
+        assert!(tab.keep_recent("recent", &next, walk));
+        assert!(tab.take_recent("recent", &tip, &token).is_none());
+        tab.deactivate();
+        assert!(next.load(Ordering::Relaxed));
+        assert!(tab.take_recent("recent", &tip, &current).is_none());
+        std::fs::remove_dir_all(repo.workdir()).unwrap();
     }
 
     #[test]

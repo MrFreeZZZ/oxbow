@@ -153,12 +153,14 @@ fn facts_distinguish_public_roots_head_and_worktrees_in_mixed_formats() {
             assert_eq!(target.r#ref, "refs/heads/main");
             assert_eq!(target.tip, tip);
             assert!(repo.favorite_file_branch("absent").unwrap().is_none());
-            let page = repo.favorite_branch_commits(&tip, None, 2).unwrap();
+            let mut walk = repo.favorite_branch_walk(&tip).unwrap();
+            let page = walk.page(&tip, None, 2).unwrap();
             assert_eq!(page.items[0].id, tip);
             let next = page.next.unwrap();
-            assert!(repo.favorite_branch_commits(&side, Some(&next), 2).is_err());
-            let more = repo.favorite_branch_commits(&tip, Some(&next), 2).unwrap();
+            assert!(walk.page(&side, Some(&next), 2).is_err());
+            let more = walk.page(&tip, Some(&next), 2).unwrap();
             assert!(more.next.is_none());
+            assert!(walk.page(&tip, Some(&next), 2).is_err());
             let ids: std::collections::HashSet<_> = page.items.iter().chain(&more.items).map(|row| &row.id).collect();
             assert_eq!(ids.len(), 4);
             assert!(ids.contains(&base) && ids.contains(&side));
@@ -286,7 +288,7 @@ fn facts_validate_bounds_and_report_corrupt_walk_separately_from_missing_objects
             .is_err()
     );
     assert!(repo.favorite_file_branch("../a").is_err());
-    assert!(repo.favorite_branch_commits(&tip, None, 101).is_err());
+    assert!(repo.favorite_branch_walk(&tip).unwrap().page(&tip, None, 101).is_err());
     assert!(!repo.favorite_commit(&tip.to_uppercase()).unwrap());
     assert!(!repo.favorite_path("c", Some(&tip.to_uppercase())).unwrap());
     let object = fx.path().join(".git/objects").join(&base[..2]).join(&base[2..]);
@@ -340,4 +342,117 @@ PATH="$REAL_GIT_PATH" exec git "$@"
     assert!(serde_json::to_value(&facts[0]).unwrap()["inHead"].is_null());
     assert_eq!(facts[1].status, Missing);
     assert!(!fx.path().join(".fetch-enabled").exists());
+}
+
+#[test]
+fn stars_use_the_fetched_ref_even_when_another_branch_has_the_source_name() {
+    if !support::git_at_least(2, 45) {
+        return;
+    }
+    for hash in ["sha1", "sha256"] {
+        for storage in ["files", "reftable"] {
+            let mut fx = Fixture::with_formats(hash, storage);
+            let tip = fx.commit("file", "one", "first");
+            fx.git(&["remote", "add", "origin", "."]);
+            fx.git(&[
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/main:refs/remotes/origin/actual",
+            ]);
+            fx.git(&[
+                "config",
+                "--add",
+                "remote.origin.fetch",
+                "+refs/heads/another:refs/remotes/origin/main",
+            ]);
+            for name in ["main", "actual"] {
+                fx.git(&["update-ref", &format!("refs/remotes/origin/{name}"), &tip]);
+            }
+            fx.git(&["config", "branch.main.remote", "origin"]);
+            fx.git(&["config", "branch.main.merge", "refs/heads/main"]);
+            fx.git(&["worktree", "add", "--detach", "linked", "HEAD"]);
+            for root in [fx.path().to_owned(), fx.path().join("linked")] {
+                let repo = Repo::open(root).unwrap();
+                let links = repo.favorite_branches(&[]).unwrap();
+                let actual = "refs/remotes/origin/actual";
+                assert_eq!(links["refs/heads/main"].as_deref(), Some(actual));
+                assert_eq!(links[actual].as_deref(), Some("refs/heads/main"));
+                assert_eq!(links["refs/remotes/origin/main"], None);
+                let history = repo.history(&Default::default()).unwrap();
+                let main = history.refs.iter().find(|r| r.name == "main").unwrap();
+                assert_eq!(serde_json::to_value(main).unwrap()["upstreamRef"], actual);
+                assert_eq!(main.tracking.as_ref().unwrap().branch, "main");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_new_unreadable_tracker_invalidates_even_cached_favorite_links() {
+    let mut fx = Fixture::with_formats("sha1", "files");
+    let tip = fx.commit("file", "one", "first");
+    fx.git(&["remote", "add", "origin", "."]);
+    fx.git(&["update-ref", "refs/remotes/origin/main", &tip]);
+    for name in ["main", "second"] {
+        fx.git(&["config", &format!("branch.{name}.remote"), "origin"]);
+        fx.git(&["config", &format!("branch.{name}.merge"), "refs/heads/main"]);
+    }
+    let repo = Repo::open(fx.path()).unwrap();
+    let mut cache = oxbow_core::HistoryCache::default();
+    let mut read = || {
+        let h = repo.history_with(&Default::default(), &mut cache, None).unwrap();
+        serde_json::to_value(h.refs.iter().find(|r| r.name == "main").unwrap()).unwrap()
+    };
+    assert_eq!(read()["upstreamRef"], "refs/remotes/origin/main");
+    std::fs::write(fx.path().join(".git/refs/heads/second"), "f".repeat(40)).unwrap();
+    assert!(read()["upstreamRef"].is_null());
+    assert!(repo.favorite_branches(&[]).is_err());
+}
+
+#[test]
+fn recent_pages_do_not_revisit_the_tip() {
+    let mut fx = Fixture::files();
+    let parent = fx.commit("a", "first", "parent");
+    let tip = fx.commit("a", "second", "tip");
+    let repo = Repo::open(fx.path()).unwrap();
+    let mut walk = repo.favorite_branch_walk(&tip).unwrap();
+    let first = walk.page(&tip, None, 1).unwrap();
+    // A replay from offset zero would need this object again.
+    let object = fx.path().join(".git/objects").join(&tip[..2]).join(&tip[2..]);
+    std::fs::rename(&object, object.with_extension("saved")).unwrap();
+    let next = walk.page(&tip, first.next.as_ref(), 1).unwrap();
+    assert_eq!(next.items[0].id, parent);
+    assert!(next.next.is_none());
+}
+
+#[test]
+fn ambiguous_and_gone_upstreams_keep_their_actual_destination_for_search_only() {
+    let mut fx = Fixture::files();
+    let tip = fx.commit("file", "first", "tip");
+    let actual = "refs/remotes/origin/actual";
+    fx.git(&["remote", "add", "origin", "."]);
+    fx.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/main:refs/remotes/origin/actual",
+    ]);
+    fx.git(&["update-ref", actual, &tip]);
+    fx.git(&["branch", "second", "HEAD"]);
+    for local in ["main", "second"] {
+        fx.git(&["config", &format!("branch.{local}.remote"), "origin"]);
+        fx.git(&["config", &format!("branch.{local}.merge"), "refs/heads/main"]);
+    }
+    for gone in [false, true] {
+        if gone {
+            fx.git(&["update-ref", "-d", actual]);
+        }
+        let repo = Repo::open(fx.path()).unwrap();
+        let history = repo.history(&Default::default()).unwrap();
+        for local in ["main", "second"] {
+            let r = history.refs.iter().find(|r| r.name == local).unwrap();
+            assert_eq!(r.tracking.as_ref().unwrap().gone, gone);
+            assert_eq!(serde_json::to_value(r).unwrap()["upstreamRef"], actual);
+        }
+        assert!(repo.favorite_branches(&[]).unwrap().values().all(Option::is_none));
+    }
 }

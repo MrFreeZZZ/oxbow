@@ -114,75 +114,99 @@ impl Repo {
     /// Full branch refs and their current one-to-one partners. A partial read cannot
     /// authorize a second star or erase a recovery hint.
     pub fn favorite_branches(&self, requested: &[&str]) -> Result<HashMap<String, Option<String>>> {
+        let (refs, complete) = self.checked_refs(&self.local(), None, |_, _| {})?;
+        let incomplete = || Error::Git("Could not verify branch references and tracking.".into());
+        if !complete {
+            return Err(incomplete());
+        }
+        let mut branches = self.branch_snapshot(&refs)?.branches.ok_or_else(incomplete)?;
+        if !self.confirm_missing(requested.iter().copied().filter(|name| !branches.contains_key(*name)))? {
+            return Err(incomplete());
+        }
+        // Keep all fetch destinations for display in History. Only unique live pairs authorize writes.
+        let mut locals = HashMap::new();
+        for (name, upstream) in &mut branches {
+            if let Some(remote) = upstream.take().filter(|r| r.starts_with("refs/remotes/")) {
+                locals
+                    .entry(remote)
+                    .and_modify(|one| *one = None)
+                    .or_insert_with(|| Some(name.clone()));
+            }
+        }
+        for (remote, local) in locals {
+            if let Some(local) = local
+                && branches.contains_key(&remote)
+            {
+                branches.insert(local.clone(), Some(remote.clone()));
+                branches.insert(remote, Some(local));
+            }
+        }
+        Ok(branches)
+    }
+
+    /// Share History's tracking read. Only Git knows the local destination of custom fetch refspecs.
+    pub(crate) fn branch_snapshot(&self, refs: &[crate::RefInfo]) -> Result<BranchSnapshot> {
         let mut tips = HashMap::new();
-        for r in self.refs()? {
+        for r in refs {
             let name = match r.kind {
                 RefKind::Local => format!("refs/heads/{}", r.name),
                 RefKind::Remote => format!("refs/remotes/{}", r.name),
                 _ => continue,
             };
-            tips.insert(name, r.target);
+            tips.insert(name, r.target.as_str());
         }
-        let tracking = self.branch_tracking()?;
-        // refs() omits unreadable tips. Compare the entire set, including possible
-        // extra trackers, and verify missing saved names together (dangling symrefs).
         let all = self.run(
             &GitCommand::new([
                 "for-each-ref",
-                "--format=%(refname)%00%(objectname)%00%(symref)%00%(upstream)",
+                concat!(
+                    "--format=%(refname)%00%(objectname)%00%(symref)%00%(upstream)%00",
+                    "%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:track,nobracket)"
+                ),
                 "refs/heads",
                 "refs/remotes",
             ])
             .env("GIT_NO_LAZY_FETCH", "1")
             .require_eof(),
         )?;
-        let incomplete = || Error::Git("Could not verify branch references and tracking.".into());
+        let mut complete = all.stderr.is_empty() && !all.stdout.contains('�');
+        let mut tracking = HashMap::new();
         let mut branches = HashMap::new();
-        let mut by_remote: HashMap<String, Vec<String>> = HashMap::new();
         for line in all.stdout.lines() {
-            let mut fields = line.splitn(4, '\0');
-            let name = fields.next().ok_or_else(incomplete)?;
-            let id = fields.next().ok_or_else(incomplete)?;
-            let sym = fields.next().ok_or_else(incomplete)?;
-            let upstream = fields.next().ok_or_else(incomplete)?;
+            let mut fields = line.splitn(5, '\0');
+            let [Some(name), Some(id), Some(sym), Some(upstream), Some(rest)] = std::array::from_fn(|_| fields.next())
+            else {
+                complete = false;
+                continue;
+            };
             if !sym.is_empty() {
+                if name.starts_with("refs/heads/") {
+                    complete = false;
+                }
                 continue;
             }
-            if tips.remove(name).as_deref() != Some(id) {
-                return Err(incomplete());
-            }
-            branches.insert(name.to_owned(), None);
-            if let Some(local) = name.strip_prefix("refs/heads/") {
-                let configured = tracking.get(local);
-                if upstream.starts_with("refs/remotes/") {
-                    let t = configured.ok_or_else(incomplete)?;
-                    if upstream != format!("refs/remotes/{}/{}", t.remote, t.branch) {
-                        return Err(incomplete());
-                    }
-                    if !t.gone {
-                        by_remote.entry(upstream.into()).or_default().push(name.into());
-                    }
-                } else if configured.is_some_and(|t| t.remote != ".") {
-                    return Err(incomplete());
-                }
-            }
-        }
-        if !tips.is_empty()
-            || !all.stderr.is_empty()
-            || !self.confirm_missing(requested.iter().copied().filter(|name| !branches.contains_key(*name)))?
-        {
-            return Err(incomplete());
-        }
-        for (remote, locals) in by_remote {
-            if let [local] = locals.as_slice()
-                && branches.contains_key(&remote)
+            complete &= tips.remove(name) == Some(id);
+            let local = name.strip_prefix("refs/heads/");
+            if let Some(local) = local
+                && let Some(t) = crate::remote::parse_tracking(rest)
             {
-                branches.insert(local.clone(), Some(remote.clone()));
-                branches.insert(remote, Some(local.clone()));
+                tracking.insert(local.to_owned(), t);
             }
+            branches.insert(
+                name.to_owned(),
+                (local.is_some() && !upstream.is_empty()).then(|| upstream.to_owned()),
+            );
         }
-        Ok(branches)
+        Ok(BranchSnapshot {
+            tracking,
+            branches: (complete && tips.is_empty()).then_some(branches),
+        })
     }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct BranchSnapshot {
+    pub tracking: HashMap<String, crate::Tracking>,
+    pub branches: Option<HashMap<String, Option<String>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -214,10 +238,48 @@ pub struct FavoriteFact {
     pub in_head: Option<Option<bool>>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct FavoriteCursor {
     tip: String,
     offset: u32,
+    id: String,
+}
+
+/// A single reader owns both the priority queue and the seen set across page boundaries.
+pub struct FavoriteWalk {
+    repo: Repo,
+    walk: crate::history::Walk,
+    cursor: FavoriteCursor,
+}
+
+impl FavoriteWalk {
+    pub fn matches(&self, tip: &str, cursor: &FavoriteCursor) -> bool {
+        self.cursor.tip == tip && self.cursor == *cursor && self.walk.has_more()
+    }
+
+    pub fn page(&mut self, tip: &str, cursor: Option<&FavoriteCursor>, limit: u32) -> Result<FavoritePage> {
+        check_stop()?;
+        if !(1..=100).contains(&limit)
+            || self.cursor.tip != tip
+            || cursor.map_or(self.cursor.offset != 0, |c| !self.matches(tip, c))
+        {
+            return Err(invalid());
+        }
+        let local = self.repo.local();
+        let mut items = Vec::new();
+        for _ in 0..limit {
+            check_stop()?;
+            let Some(id) = self.walk.next_id(&local)? else { break };
+            items.push(crate::CompareCandidate::from_commit(
+                &local.find_commit(id).map_err(Error::git)?,
+            )?);
+        }
+        self.cursor.offset = self.cursor.offset.checked_add(items.len() as u32).ok_or_else(invalid)?;
+        Ok(FavoritePage {
+            items,
+            next: self.walk.has_more().then(|| self.cursor.clone()),
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -510,44 +572,22 @@ impl Repo {
         Ok(())
     }
 
-    pub fn favorite_branch_commits(
-        &self,
-        tip: &str,
-        cursor: Option<&FavoriteCursor>,
-        limit: u32,
-    ) -> Result<FavoritePage> {
+    pub fn favorite_branch_walk(&self, tip: &str) -> Result<FavoriteWalk> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         check_stop()?;
-        if !valid_oid(tip, self.oid_hex_len()) || !(1..=100).contains(&limit) || cursor.is_some_and(|c| c.tip != tip) {
+        if !valid_oid(tip, self.oid_hex_len()) {
             return Err(invalid());
         }
-        let offset = cursor.map_or(0, |c| c.offset);
-        let end = offset.checked_add(limit).ok_or_else(invalid)?;
-        let local = self.local();
-        let walk = local
-            .rev_walk([object_id(tip)?])
-            .sorting(gix::revision::walk::Sorting::ByCommitTime(Default::default()))
-            .all()
-            .map_err(Error::git)?;
-        let mut items = Vec::new();
-        let mut next = None;
-        for (i, info) in walk.enumerate() {
-            check_stop()?;
-            let id = info.map_err(Error::git)?.id;
-            if i < offset as usize {
-                continue;
-            }
-            if i == end as usize {
-                next = Some(FavoriteCursor {
-                    tip: tip.into(),
-                    offset: end,
-                });
-                break;
-            }
-            items.push(crate::CompareCandidate::from_commit(
-                &local.find_commit(id).map_err(Error::git)?,
-            )?);
-        }
-        Ok(FavoritePage { items, next })
+        Ok(FavoriteWalk {
+            repo: self.clone(),
+            walk: crate::history::Walk::from_tip(&self.local(), object_id(tip)?)?,
+            cursor: FavoriteCursor {
+                tip: tip.into(),
+                offset: 0,
+                id: NEXT.fetch_add(1, Ordering::Relaxed).to_string(),
+            },
+        })
     }
 
     pub fn favorite_file_branch(&self, path: &str) -> Result<Option<FavoriteFileBranch>> {

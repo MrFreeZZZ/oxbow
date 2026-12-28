@@ -256,6 +256,7 @@ export class HistoryLoader {
   /** Reload, asked for: Activity gets what changed and the git commands it ran, and unless
    *  Activity is open to show it, so does a toast. */
   async reload() {
+    this.scope.favorites.git.invalidateObjects();
     this.#foldersSince = Date.now();
     const before = this.history;
     await this.refresh();

@@ -77,11 +77,12 @@ export function favoriteMenu(scope: RepoScope, target: CardTarget | null, reveal
     { kind: "item", label: saved.note ? "Edit Personal Note…" : "Add Personal Note…", icon: "pencil", run: () => {
       if (!current()) return;
       if (!list && !card) restoreOpener();
-      favorites.editNote(saved.id, card ? "card" : "form");
+      const viaRef = key.kind === "branch" && keyOf(key) !== keyOf(saved.key) ? key.ref : undefined;
+      favorites.editNote(saved.id, card ? "card" : "form", viaRef);
       if (card) reveal(saved.id);
     } },
     { kind: "item", label: "Remove from Favorites", icon: "star", off: key.kind === "branch" && !favorites.refsReady,
-      run: () => { if (current()) void favoriteActions.remove(saved.id); } },
+      run: () => { if (current()) void favoriteActions.remove(saved.id, key); } },
   );
   return entries;
 }

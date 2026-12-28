@@ -70,7 +70,7 @@ test("a shared menu resolves the original ID, never a new partner or a different
   for (const change of ["current", "untrack", "tip", "inactive", "leave", "reopen"]) {
     const { favorites, favoriteActions, menu, leave, changes, shown } = await fixture([local]);
     const items = menu(remote);
-    if (change === "untrack") favorites.history({ ...history, refs: [{ ...refs[0], tracking: null }, refs[1]] }, true);
+    if (change === "untrack") favorites.history({ ...history, refs: [{ ...refs[0], tracking: null, upstreamRef: undefined }, refs[1]] }, true);
     if (change === "tip") favorites.history({ ...history, refs: [refs[0], { ...refs[1], target: oid }] }, true);
     if (change === "inactive") leave();
     if (change === "leave") favoriteActions.leave();
@@ -82,7 +82,7 @@ test("a shared menu resolves the original ID, never a new partner or a different
     const current = change === "current";
     assert.deepEqual(shown, current ? [local.id] : [], change);
     assert.equal(favorites.form?.id, current ? local.id : undefined, change);
-    assert.deepEqual(changes, current ? [{ kind: "remove", id: local.id }] : [], change);
+    assert.deepEqual(changes, current ? [{ kind: "remove", id: local.id, viaRef: "refs/remotes/origin/b" }] : [], change);
   }
 });
 

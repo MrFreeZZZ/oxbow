@@ -134,7 +134,7 @@ fn notes_limits_preferences_and_clear_preserve_sequence() {
     let edit = |version, text: &str| json!({"kind":"edit","id":entry["id"],"expectedNoteRevision":version,"note":text});
     let blank = change(&file, &repo, 1, edit(0, " \t\n")).unwrap();
     assert_eq!(blank["entries"][0]["note"], "");
-    assert_eq!(blank["entries"][0]["noteRevision"], 1);
+    assert_eq!(blank["entries"][0]["noteRevision"], 2);
     let bytes = fs::read(&file).unwrap();
     let (unchanged, changed) = access(&file, &repo, Some(request(&repo, 2, edit(0, " "))), || Ok(())).unwrap();
     assert!(!changed);
@@ -228,7 +228,7 @@ fn relink_and_undo_keep_latest_note_and_recover_missing_ref() {
     let restored = change(&file, &repo, 3, undo.clone()).unwrap();
     let mut expected = entry.clone();
     expected["note"] = json!("latest");
-    expected["noteRevision"] = json!(1);
+    expected["noteRevision"] = json!(3);
     assert_eq!(restored["entries"][0], expected);
     change(&file, &repo, 4, relink).unwrap();
     git(repo.workdir(), &["branch", "--no-track", "topic"]);
@@ -276,7 +276,7 @@ fn only_undo_with_the_same_partner_can_restore_two_stars() {
     git(repo.workdir(), &["branch", "--track", "also", "origin/main"]);
     let independent = change(&file, &repo, 7, restore).unwrap();
     assert_eq!(independent["entries"][0]["note"], "");
-    assert_eq!(independent["entries"][0]["noteRevision"], 1);
+    assert_eq!(independent["entries"][0]["noteRevision"], 8);
     assert!(independent["entries"][0].get("lastLinkedRef").is_none());
     undo["previousPartner"] = Value::Null;
     assert!(change(&file, &repo, 8, undo).is_err());
@@ -358,7 +358,7 @@ fn serialized_limit_includes_escaping_other_clones_and_final_newline() {
     let bytes = fs::read(&file).unwrap();
     assert_eq!(bytes.len(), 16_777_216);
     assert_eq!(bytes.last(), Some(&b'\n'));
-    assert!(change(&file, &repo, 2, edit(1, "\"x")).is_err());
+    assert!(change(&file, &repo, 2, edit(2, "\"x")).is_err());
     assert_eq!(fs::read(&file).unwrap(), bytes);
 }
 
@@ -677,4 +677,53 @@ fn rewritten_commits_keep_their_saved_id_oid_and_note() {
         assert_eq!(fact.status, oxbow_core::FavoriteStatus::OutsideHistory);
     }
     assert_eq!(read(&file, &fresh), rebased);
+}
+
+#[test]
+fn restored_draft_and_edits_after_an_old_undo_never_reuse_note_versions() {
+    let dir = oxbow_core::cli::private_temp_folder("favorites-").unwrap();
+    let file = dir.path().join("favorites.json");
+    let repo = init(&dir.path().join("repo"), &[]);
+    let first = change(&file, &repo, 0, add(path(), "base")).unwrap();
+    let entry = &first["entries"][0];
+    let edit = json!({"kind":"edit","id":entry["id"],"expectedNoteRevision":0,"note":"B"});
+    let remove = json!({"kind":"remove","id":entry["id"]});
+    let second = change(&file, &repo, 1, edit.clone()).unwrap();
+    change(&file, &repo, 2, remove.clone()).unwrap();
+    let restore = json!({"kind":"restoreDraft","entry":entry,"note":"A"});
+    let third = change(&file, &repo, 3, restore).unwrap();
+    let version = |s: &Value| s["entries"][0]["noteRevision"].as_u64().unwrap();
+    assert!(version(&third) > version(&second));
+    change(&file, &repo, 4, remove).unwrap();
+    let undo = json!({"kind":"undoRemove","entry":entry,"previousPartner":null});
+    change(&file, &repo, 5, undo).unwrap();
+    let edited = change(&file, &repo, 6, edit).unwrap();
+    assert!(version(&edited) > version(&third));
+}
+
+#[test]
+fn writes_from_an_inherited_star_recheck_the_pair_before_mutating() {
+    let dir = oxbow_core::cli::private_temp_folder("favorites-").unwrap();
+    let file = dir.path().join("favorites.json");
+    let repo = init(&dir.path().join("repo"), &[]);
+    let root = repo.workdir();
+    git(root, &["remote", "add", "origin", "."]);
+    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(root, &["branch", "--set-upstream-to=origin/main", "main"]);
+    let local = "refs/heads/main";
+    let remote = "refs/remotes/origin/main";
+    for (saved, via) in [(remote, local), (local, remote)] {
+        let revision = read(&file, &repo)["revision"].as_u64().unwrap();
+        let data = change(&file, &repo, revision, add(branch(saved), "important")).unwrap();
+        let id = &data["entries"][0]["id"];
+        let remove = json!({"kind":"remove","id":id,"viaRef":via});
+        let edit = json!({"kind":"edit","id":id,"viaRef":via,"note":"oops","expectedNoteRevision":0});
+        git(root, &["branch", "--track", "second", "origin/main"]);
+        for op in [edit, remove.clone()] {
+            assert_eq!(change(&file, &repo, revision + 1, op).unwrap_err(), CONFLICT);
+            assert_eq!(read(&file, &repo), data);
+        }
+        git(root, &["branch", "-D", "second"]);
+        change(&file, &repo, revision + 1, remove).unwrap();
+    }
 }

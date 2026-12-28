@@ -1,7 +1,7 @@
 import type { ConfirmState, Request } from "../confirm.svelte";
 import type { FavoriteChange, FavoriteKey, FavoriteSnapshot, FavoriteTarget } from "../types";
 import type { FavoritesState } from "./state.svelte";
-import { dirty, type Draft } from "./drafts.ts";
+import { dirty, noteChanged, type Draft } from "./drafts.ts";
 import { favoriteNote, keyOf } from "./model.ts";
 
 type Target = FavoriteTarget & { sourceOid?: string };
@@ -128,7 +128,7 @@ export class FavoriteActions {
   toggle(key: FavoriteKey, target: Target = targetFor(key), openCard?: (id: string) => void) {
     if (!this.#validTarget(key, target)) return Promise.resolve(false);
     const entry = this.#state.index.entryFor(key);
-    if (entry) return this.remove(entry.id);
+    if (entry) return this.remove(entry.id, key);
     return this.#add(target, "", true, openCard);
   }
 
@@ -180,11 +180,12 @@ export class FavoriteActions {
       const entry = state.entry(id);
       if (!entry) return false;
       const note = noteText(input);
-      const base = state.drafts.get(id)?.noteRevision ?? expectedNoteRevision;
-      const overwrite = entry.noteRevision !== base || entry.noteRevision !== expectedNoteRevision;
+      const draft = state.drafts.get(id);
+      const overwrite = entry.noteRevision !== expectedNoteRevision || (draft && noteChanged(draft, entry));
+      const viaRef = state.inheritedRef(entry);
       const revision = overwrite ? state.revision : undefined;
       const write = async () => {
-        await state.apply({ kind: "edit", id, expectedNoteRevision: entry.noteRevision, note }, revision);
+        await state.apply({ kind: "edit", id, expectedNoteRevision: entry.noteRevision, note, ...(viaRef && { viaRef }) }, revision);
       };
       if (note !== entry.note) {
         try {
@@ -206,7 +207,7 @@ export class FavoriteActions {
     });
   }
 
-  remove(id: string) {
+  remove(id: string, from?: FavoriteKey) {
     const state = this.#state;
     const entry = state.entry(id);
     return this.#run({ id, key: entry?.key }, async current => {
@@ -221,7 +222,8 @@ export class FavoriteActions {
       const revision = draft && dirty(draft) ? state.revision : undefined;
       const write = async () => {
         if (!current() || entry.key.kind === "branch" && (!state.refsReady || version !== state.gitVersion || linked !== state.index.linkedRef(entry.key.ref))) throw conflict;
-        await state.apply({ kind: "remove", id }, revision);
+        const viaRef = from?.kind === "branch" && keyOf(from) !== keyOf(entry.key) ? from.ref : undefined;
+        await state.apply({ kind: "remove", id, ...(viaRef && { viaRef }) }, revision);
         if (draft) state.drafts.discardRemoved(id, draft);
       };
       if (draft && dirty(draft)) {
@@ -259,7 +261,8 @@ export class FavoriteActions {
     return this.#run({ id, key: entry?.key }, async () => {
       const draft = state.drafts.get(id);
       if (!entry || !draft?.removed || state.index.entryFor(entry.key)) return false;
-      await state.apply({ kind: "restoreDraft", entry, note: noteText(draft.text) });
+      const viaRef = state.inheritedRef(entry);
+      await state.apply({ kind: "restoreDraft", entry, note: noteText(draft.text), ...(viaRef && { viaRef }) });
       if (state.drafts.get(id)?.text === draft.text) state.drafts.discard(id);
       return true;
     });

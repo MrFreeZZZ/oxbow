@@ -82,6 +82,7 @@
     "ssh"
   ],
   "FavoriteCursor": [
+    "id",
     "offset",
     "tip"
   ],

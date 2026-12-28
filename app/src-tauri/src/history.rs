@@ -570,8 +570,41 @@ pub(crate) async fn favorite_branch_commits(
     limit: u32,
     lane: String,
 ) -> CommandResult<oxbow_core::FavoritePage> {
-    favorite_read(window, lane, "Read recent branch commits", move |repo| {
-        repo.favorite_branch_commits(&tip, cursor.as_ref(), limit)
+    let session = window.state::<Session>();
+    let repo = current(&session, &window)?;
+    let address = window.address.clone().ok_or_else(stale_candidates)?;
+    // Move the walk out while reading. A second request cannot consume the same page.
+    let (cancel, previous) = session
+        .with_active_slot(&address, |slot| {
+            if let Some(token) = &cursor {
+                slot.take_recent(&lane, &tip, token)
+                    .map(|(stop, walk)| (stop, Some(walk)))
+            } else {
+                Some((slot.search_lane(lane.clone()), None))
+            }
+        })
+        .flatten()
+        .ok_or("Recent commits expired. Try again.")?;
+    let request = window.clone();
+    read(&window, at(&repo), "Read recent branch commits", move || {
+        oxbow_core::cli::without_lazy_fetch(|| {
+            in_lane(&cancel, || {
+                let mut walk = match previous {
+                    Some(walk) => walk,
+                    None => Box::new(repo.reopen()?.favorite_branch_walk(&tip)?),
+                };
+                let page = walk.page(&tip, cursor.as_ref(), limit)?;
+                if page.next.is_some()
+                    && request
+                        .state::<Session>()
+                        .with_active_slot(&address, |slot| slot.keep_recent(&lane, &cancel, walk))
+                        != Some(true)
+                {
+                    return Err(oxbow_core::Error::Cancelled);
+                }
+                Ok(page)
+            })
+        })
     })
     .await
 }

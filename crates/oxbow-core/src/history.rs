@@ -362,7 +362,7 @@ struct Resumed<'repo> {
 }
 
 /// The commits waiting to be walked and those walked or waiting already.
-struct Walk {
+pub(crate) struct Walk {
     waiting: BinaryHeap<(i64, ObjectId, Option<Parents>)>,
     known: HashSet<ObjectId>,
     shallow: HashSet<ObjectId>,
@@ -404,6 +404,56 @@ impl CommitReader {
         let time = commit.committer().map(|c| c.seconds()).unwrap_or_default();
         let parents = commit.parent_ids().collect();
         Ok((parents, time))
+    }
+}
+
+impl Walk {
+    fn new(repo: &gix::Repository, known: HashSet<ObjectId>) -> Result<Self> {
+        let shallow = repo
+            .shallow_commits()
+            .map_err(Error::git)?
+            .map(|commits| commits.iter().copied().collect())
+            .unwrap_or_default();
+        Ok(Self {
+            waiting: BinaryHeap::new(),
+            known,
+            commits: CommitReader::new(repo),
+            shallow,
+        })
+    }
+
+    pub(crate) fn from_tip(repo: &gix::Repository, id: ObjectId) -> Result<Self> {
+        let mut walk = Self::new(repo, HashSet::from([id]))?;
+        walk.waiting.push((i64::MAX, id, None));
+        Ok(walk)
+    }
+
+    pub(crate) fn next_id(&mut self, repo: &gix::Repository) -> Result<Option<ObjectId>> {
+        Ok(self.next(repo)?.map(|node| node.id))
+    }
+
+    pub(crate) fn has_more(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    fn next(&mut self, repo: &gix::Repository) -> Result<Option<Node>> {
+        let Some((time, id, parents)) = self.waiting.pop() else {
+            return Ok(None);
+        };
+        let parents = match parents {
+            Some(parents) => parents,
+            None => self.commits.commit(repo, &id)?.0,
+        };
+        // Past a shallow clone's boundary the parents aren't there to walk.
+        if !self.shallow.contains(&id) {
+            for parent in &parents {
+                if self.known.insert(*parent) {
+                    let (ancestors, at) = self.commits.commit(repo, parent)?;
+                    self.waiting.push((at, *parent, Some(ancestors)));
+                }
+            }
+        }
+        Ok(Some(Node { id, parents, time }))
     }
 }
 
@@ -452,17 +502,7 @@ impl<'repo> Resumed<'repo> {
             let mut known = HashSet::with_capacity(loaded + self.walked.next.len() + PAGE);
             known.extend(self.walked.pieces.iter().flat_map(|p| p.iter().map(|n| n.id)));
             known.extend(self.walked.next.iter().map(|&(_, id)| id));
-            let shallow = repo
-                .shallow_commits()
-                .map_err(Error::git)?
-                .map(|commits| commits.iter().copied().collect())
-                .unwrap_or_default();
-            let mut walk = Walk {
-                waiting: BinaryHeap::with_capacity(self.walked.next.len()),
-                known,
-                commits: CommitReader::new(repo),
-                shallow,
-            };
+            let mut walk = Walk::new(repo, known)?;
             for &(time, id) in &self.walked.next {
                 // A tip's time is read as it is taken.
                 let (time, parents) = if time == i64::MAX {
@@ -476,26 +516,10 @@ impl<'repo> Resumed<'repo> {
             }
             self.walk = Some(walk);
         }
-        let repo = self.repo;
-        let walk = self.walk.as_mut().expect("walk started");
-        let Some((time, id, parents)) = walk.waiting.pop() else {
+        let Some(node) = self.walk.as_mut().expect("walk started").next(self.repo)? else {
             self.walked.ended = true;
             return Ok(None);
         };
-        let parents = match parents {
-            Some(parents) => parents,
-            None => walk.commits.commit(repo, &id)?.0,
-        };
-        // Past a shallow clone's boundary the parents aren't there to walk.
-        if !walk.shallow.contains(&id) {
-            for parent in &parents {
-                if walk.known.insert(*parent) {
-                    let (ancestors, at) = walk.commits.commit(repo, parent)?;
-                    walk.waiting.push((at, *parent, Some(ancestors)));
-                }
-            }
-        }
-        let node = Node { id, parents, time };
         self.fresh.push(node.clone());
         Ok(Some(node))
     }
@@ -531,7 +555,7 @@ pub struct HistoryCache {
 #[derive(Debug, Default, Clone)]
 struct Asked {
     /// The upstreams of the local branches, by the refs and the settings.
-    tracking: Option<(u64, Arc<HashMap<String, Tracking>>)>,
+    tracking: Option<(u64, Arc<crate::favorites::BranchSnapshot>)>,
     /// Like rewrite detection, also depends on the watch count: remote HEAD is symbolic
     /// and can change without any of the direct refs moving.
     comparison_base: Option<String>,
@@ -556,7 +580,7 @@ struct HistoryMetadata {
     tracking_key: u64,
     worktrees_key: u64,
     taken: usize,
-    tracked: Result<Arc<HashMap<String, Tracking>>>,
+    tracked: Result<Arc<crate::favorites::BranchSnapshot>>,
     listed: Result<Arc<Vec<Worktree>>>,
 }
 
@@ -971,7 +995,7 @@ impl Repo {
     fn history_metadata(&self, repo: &gix::Repository, asked: &Asked) -> Result<HistoryMetadata> {
         let mut roots = self.uses_reftable().then(crate::repo::Roots::default);
         let mut tag_objects = std::collections::BTreeMap::new();
-        let refs = self.read_refs(repo, roots.as_mut(), |name, object| {
+        let (refs, complete) = self.checked_refs(repo, roots.as_mut(), |name, object| {
             tag_objects.insert(name.to_owned(), object);
         })?;
         let head = match roots.as_mut().and_then(|r| r.head.take()) {
@@ -982,12 +1006,17 @@ impl Repo {
         let (state, settings) = self.state_print(&head, &refs, boundary);
         let (print, main) = self.worktrees_print(&head);
         let key = keyed(&(state, print));
-        let tracking = asked.tracking.as_ref().filter(|(k, _)| *k == state);
+        let tracking = asked.tracking.as_ref().filter(|(k, _)| complete && *k == state);
         let worktrees = asked.worktrees.as_ref().filter(|(k, _)| *k == key);
         let taken = usize::from(tracking.is_some()) + usize::from(worktrees.is_some());
         let track = || match tracking {
             Some((_, data)) => Ok(data.clone()),
-            None => self.branch_tracking().map(Arc::new),
+            None => self.branch_snapshot(&refs).map(|mut snapshot| {
+                if !complete {
+                    snapshot.branches = None;
+                }
+                Arc::new(snapshot)
+            }),
         };
         let list = || self.listed_worktrees().map(Arc::new);
         let (tracked, listed) = match (worktrees, main) {
@@ -1049,7 +1078,9 @@ impl Repo {
                 error: err.to_string(),
             })
         };
-        if let Ok(upstreams) = &tracked {
+        if let Ok(upstreams) = &tracked
+            && upstreams.branches.is_some()
+        {
             asked.tracking = Some((tracking_key, upstreams.clone()));
         }
         let upstreams = tracked.unwrap_or_else(|err| {
@@ -1057,7 +1088,13 @@ impl Repo {
             Arc::default()
         });
         for r in refs.iter_mut().filter(|r| r.kind == RefKind::Local) {
-            r.tracking = upstreams.get(&r.name).cloned();
+            r.tracking = upstreams.tracking.get(&r.name).cloned();
+            r.upstream_ref = upstreams
+                .branches
+                .as_ref()
+                .and_then(|branches| branches.get(&crate::repo::local_branch_ref(&r.name)))
+                .cloned()
+                .flatten();
         }
         let display = self.display_repo(settings.as_ref())?;
         let targets = Self::read_fetch_targets(&display, self.workdir(), None, true);
@@ -2181,6 +2218,7 @@ mod tests {
             tip_time: None,
             remote: (kind == RefKind::Remote).then(|| name.split('/').next().unwrap_or_default().to_owned()),
             tracking: None,
+            upstream_ref: None,
         }
     }
 
