@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use oxbow_core::Repo;
+use oxbow_core::{FavoriteKey as Key, Repo, valid_branch};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
 use uuid::Uuid;
@@ -26,45 +26,6 @@ const MAX_SAFE: u64 = (1 << 53) - 1;
 const CONFLICT: &str = "favorites_conflict";
 const INVALID: &str = "Invalid Favorites data.";
 const UNAVAILABLE: &str = "Could not verify the favorite in this repository.";
-
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-enum Key {
-    Commit { oid: String },
-    Branch { r#ref: String },
-    File { path: String },
-}
-
-fn valid_branch(name: &str) -> bool {
-    (name.starts_with("refs/heads/") || name.starts_with("refs/remotes/")) && oxbow_core::valid_reference(name)
-}
-
-impl Key {
-    fn branch(&self) -> Option<&str> {
-        match self {
-            Self::Branch { r#ref } => Some(r#ref),
-            _ => None,
-        }
-    }
-
-    fn valid(&self, len: usize) -> bool {
-        match self {
-            Self::Commit { oid } => {
-                oid.len() == len
-                    && oid.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-                    && oid.bytes().any(|c| c != b'0')
-            }
-            Self::Branch { r#ref } => valid_branch(r#ref),
-            Self::File { path } => {
-                !path.contains('\0')
-                    && !path.starts_with('\\')
-                    && !(path.as_bytes().get(1) == Some(&b':') && path.as_bytes()[0].is_ascii_alphabetic())
-                    && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
-                    && !path.split('\\').any(|part| part == "..")
-            }
-        }
-    }
-}
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

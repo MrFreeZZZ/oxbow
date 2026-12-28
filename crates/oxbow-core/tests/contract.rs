@@ -51,6 +51,11 @@ fn shapes() -> BTreeMap<&'static str, Vec<String>> {
     let tree = json(repo.working_tree().unwrap());
     let diff = json(repo.working_diff("a.txt", Side::Unstaged, false).unwrap());
     let head = repo.head().unwrap().commit.unwrap();
+    let key = oxbow_core::FavoriteKey::Commit { oid: head.clone() };
+    let facts = json(repo.favorite_facts(&[key], Some(&head), false, Some(&head)).unwrap());
+    let recent = json(repo.favorite_branch_commits(&head, None, 1).unwrap());
+    fx.git(&["branch", "has-file", "HEAD~1"]);
+    let alternative = json(repo.favorite_file_branch("a.txt").unwrap());
     let candidates = json(repo.compare_candidates(&head).unwrap());
     let working = json(
         repo.compare_working_tree(&head, oxbow_core::WorkingScope::StagedOnly)
@@ -198,6 +203,10 @@ fn shapes() -> BTreeMap<&'static str, Vec<String>> {
         ("LineNote", fields(at(&check, "/notes/0"))),
         ("CompareCandidate", fields(at(&candidates, "/0"))),
         ("WorkingComparison", fields(&working)),
+        ("FavoriteFact", fields(at(&facts, "/0"))),
+        ("FavoritePage", fields(&recent)),
+        ("FavoriteCursor", fields(at(&recent, "/next"))),
+        ("FavoriteFileBranch", fields(&alternative)),
         // These envelopes belong to the shell. Its tests verify their keys against this fixture.
         (
             "FavoriteSnapshot",

@@ -632,3 +632,49 @@ fn files_from_an_unreachable_commit_require_a_saved_real_source_in_this_clone() 
     change(&file, &repo, 2, from(&oid, " Привет world.txt")).unwrap();
     assert_eq!(read(&file, &repo)["entries"][0], saved["entries"][0]);
 }
+
+#[test]
+fn rewritten_commits_keep_their_saved_id_oid_and_note() {
+    let dir = oxbow_core::cli::private_temp_folder("favorites-rewrite-").unwrap();
+    let file = dir.path().join("favorites.json");
+    let path = dir.path().join("repo");
+    let repo = init(&path, &[]);
+    git(&path, &["switch", "-qc", "topic"]);
+    fs::write(path.join("topic"), "change").unwrap();
+    git(&path, &["add", "topic"]);
+    git(&path, &["commit", "-qm", "original"]);
+    let save = |revision| {
+        let oid = git(&path, &["rev-parse", "HEAD"]);
+        change(&file, &repo, revision, add(json!({"kind":"commit","oid":oid}), "mine")).unwrap()
+    };
+    let original = save(0);
+    git(&path, &["commit", "--amend", "-qm", "amended"]);
+    assert_eq!(read(&file, &repo), original);
+    let amended = save(1);
+    git(&path, &["switch", "-q", "main"]);
+    git(&path, &["commit", "--allow-empty", "-qm", "base"]);
+    git(&path, &["rebase", "main", "topic"]);
+    assert_eq!(read(&file, &repo), amended);
+    let rebased = save(2);
+    git(&path, &["switch", "-q", "main"]);
+    git(&path, &["merge", "--squash", "topic"]);
+    git(&path, &["commit", "-qm", "squashed"]);
+    git(&path, &["branch", "-D", "topic"]);
+    let fresh = repo.reopen().unwrap();
+    assert_eq!(read(&file, &fresh), rebased);
+    let keys: Vec<Key> = rebased["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| serde_json::from_value(entry["key"].clone()).unwrap())
+        .collect();
+    let facts = fresh
+        .favorite_facts(&keys, fresh.head().unwrap().commit.as_deref(), false, None)
+        .unwrap();
+    assert_eq!(facts.len(), 3);
+    for (fact, key) in facts.iter().zip(keys) {
+        assert_eq!(fact.key, key);
+        assert_eq!(fact.status, oxbow_core::FavoriteStatus::OutsideHistory);
+    }
+    assert_eq!(read(&file, &fresh), rebased);
+}

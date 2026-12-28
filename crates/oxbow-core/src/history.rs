@@ -132,6 +132,8 @@ pub struct History {
     /// The repository is a shallow clone: its history stops at commits whose parents were not
     /// fetched.
     pub shallow: bool,
+    /// The boundary used for this walk, independent of the graph focus and page size.
+    pub shallow_stamp: String,
     /// The uncommitted changes the row of uncommitted changes counts; `None` when git could not
     /// list them, and `problems` says why: the row is still there, with no counts. The Changes
     /// panel shows these, so a reload asks git for them once.
@@ -1290,6 +1292,7 @@ impl Repo {
             truncated: built.truncated,
             loaded: built.loaded,
             shallow,
+            shallow_stamp: format!("{boundary:016x}"),
             changes_stamp,
             may_keep_changes,
             changes,

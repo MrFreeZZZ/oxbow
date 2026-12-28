@@ -1,14 +1,7 @@
-import type { FavoriteEntry, FavoriteKey, FavoriteSort } from "../types";
+import type { FavoriteEntry, FavoriteFact, FavoriteKey, FavoriteSort } from "../types";
 import { keyOf } from "./model.ts";
 
-export interface FavoriteFact {
-  key: FavoriteKey;
-  status: "available" | "outsideHistory" | "missing" | "unknown";
-  label?: string;
-  author?: string;
-  commitTime?: number;
-  upstream?: string;
-}
+export type { FavoriteFact } from "../types";
 
 export interface FavoriteFilters {
   kind?: FavoriteKey["kind"] | "all";

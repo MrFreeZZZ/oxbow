@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { entry, local, refs, remote, snapshot, Store, tick } from "./favoritesFixture.ts";
-import type { FavoriteRequest, FavoriteSnapshot } from "../src/lib/types.ts";
+import type { api } from "../src/lib/api.ts";
+import type {
+  FavoriteEntry, FavoriteFact, FavoritePage, FavoriteRequest, FavoriteSnapshot, FileHistory, History,
+} from "../src/lib/types.ts";
 
 test("late opens, events during open, duplicate and out-of-order revisions and closed tabs", async () => {
   const reads: PromiseWithResolvers<FavoriteSnapshot>[] = [];
@@ -224,4 +227,418 @@ test("actual HEAD movement drops a late write reply and reloads the committed sn
   pending.resolve(snapshot(2));
   await assert.rejects(added);
   assert.equal(state.entry(entry.id)?.note, "latest");
+});
+
+const first = "a".repeat(40), second = "b".repeat(40);
+const git = (commit = first) => ({ head: { branch: "main", commit }, refs, problems: [] });
+const savedCommit = (id: string, oid: string): FavoriteEntry => ({ ...entry, id, key: { kind: "commit", oid } });
+type Request = Parameters<typeof api.favoriteFacts>[0];
+const available = ({ keys }: Request): FavoriteFact[] => keys.map(key => ({ key, status: "available" }));
+
+test("lazy, bounded facts reuse loaded commits and file dates and keep notes available after Git errors", async () => {
+  const calls: Request[] = [];
+  const files = Array.from({ length: 300 }, (_, i) => ({
+    ...entry, id: String(i), key: { kind: "file" as const, path: String(i) },
+  }));
+  let saved = snapshot(1, [savedCommit("loaded", first), ...files]);
+  const gate = Promise.withResolvers<void>();
+  let fail = false;
+  const state = new Store({
+    favorites: async () => saved,
+    changeFavorite: async () => assert.fail(),
+    favoriteFacts: async args => {
+      calls.push(args);
+      if (fail) throw "Git unavailable";
+      if (calls.length === 2) await gate.promise;
+      return available(args).map(f => args.includeFileDates ? { ...f, commitTime: 123 } : f);
+    },
+  });
+  const row = { id: first, summary: "Root", authorName: "Alex", time: 12, labels: [], worktree: null } as History["rows"][number];
+  await state.open();
+  state.history({ ...git(), rows: [row] }, true);
+  await tick();
+  assert.equal(calls.length, 0);
+  state.git.show(null);
+  await tick();
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(c => c.keys.length <= 256 && !c.includeFileDates && c.keys.every(k => k.kind === "file")));
+  assert.equal(state.git.facts.get("loaded")?.label, "Root");
+  assert.ok(state.git.progress.done > 0 && state.git.progress.done < 301);
+  gate.resolve();
+  await tick();
+  assert.deepEqual(state.git.progress, { done: 301, total: 301 });
+  saved = { ...saved, revision: 2, preferences: { sort: "commitDate", collapsed: [] } };
+  await state.reload();
+  await tick();
+  assert.equal(state.git.facts.get("0")?.commitTime, 123);
+  const count = calls.length;
+  state.history(git(), false);
+  state.history(git(), true);
+  await tick();
+  assert.equal(calls.length, count);
+  fail = true;
+  state.history(git(second), true);
+  await tick();
+  assert.equal(state.git.facts.get("0")?.status, "unknown");
+  assert.equal(state.git.facts.get("0")?.commitTime, undefined);
+  assert.equal(state.entry("0")?.note, "mine");
+  assert.equal(state.status, "ready");
+  fail = false;
+  state.git.retry();
+  await tick();
+  assert.equal(state.git.facts.get("0")?.status, "available");
+});
+
+test("ancestry is selected-only, cached by HEAD and OID, late responses cannot revive a menu or another session", async () => {
+  const requests: { args: Request; reply: PromiseWithResolvers<FavoriteFact[]> }[] = [];
+  const stops: string[] = [];
+  const state = new Store({
+    favorites: async () => snapshot(1, [savedCommit("one", first), savedCommit("two", second)]),
+    changeFavorite: async () => assert.fail(),
+    stopReads: async lanes => { stops.push(...lanes); },
+    favoriteFacts: args => {
+      const reply = Promise.withResolvers<FavoriteFact[]>();
+      requests.push({ args, reply });
+      return reply.promise;
+    },
+  });
+  function answer(i: number, inHead: boolean | null) {
+    const { args, reply } = requests[i];
+    reply.resolve(available(args).map(f => f.key.kind === "commit" && f.key.oid === args.selectedOid ? { ...f, inHead } : f));
+  }
+  await state.open();
+  state.history(git(), true);
+  state.git.show("one");
+  let closed = 0;
+  state.git.watchMenu(() => closed++);
+  state.git.show("two");
+  assert.equal(closed, 1);
+  assert.equal(requests[1].args.selectedOid, second);
+  answer(1, false);
+  answer(0, true);
+  await tick();
+  assert.equal(state.git.inHead, false);
+  state.git.show("one");
+  answer(2, true);
+  await tick();
+  state.git.show("two");
+  assert.equal(requests.length, 3);
+  assert.equal(state.git.inHead, false);
+  state.git.watchMenu(() => closed++);
+  state.history(git(second), true);
+  assert.equal(closed, 2);
+  assert.equal(state.git.inHead, null);
+  assert.equal(requests[3].args.head, second);
+  state.history(git(first), true);
+  answer(3, true);
+  await tick();
+  assert.equal(state.git.inHead, false);
+  state.history(git(second), true);
+  const pending = requests.length - 1;
+  state.dispose();
+  answer(pending, true);
+  await tick();
+  assert.equal(state.git.facts.size, 0);
+  assert.ok(stops.includes(requests[pending].args.lane));
+});
+
+test("a missing file alone triggers local branch lookup, checkout verifies the tip and HEAD restores history", async () => {
+  let tip = second;
+  const paths: string[] = [];
+  const histories: PromiseWithResolvers<FileHistory>[] = [];
+  const lanes = new Set<string>();
+  const state = new Store({
+    favorites: async () => snapshot(),
+    changeFavorite: async () => assert.fail(),
+    favoriteFacts: async args => {
+      lanes.add(args.lane);
+      return args.keys.map(key => key.kind === "file"
+        ? { key, status: args.head === first ? "missing" : "available" }
+        : { key, status: "available", oid: tip });
+    },
+    favoriteFileBranch: async args => {
+      paths.push(args.path);
+      lanes.add(args.lane);
+      return { ref: "refs/heads/other", tip };
+    },
+    fileHistory: (path, head, lane) => {
+      assert.equal(path, "A");
+      assert.equal(head, second);
+      lanes.add(lane!);
+      const reply = Promise.withResolvers<FileHistory>();
+      histories.push(reply);
+      return reply.promise;
+    },
+  });
+  await state.open();
+  state.history(git(), true);
+  state.git.show(null);
+  await tick();
+  assert.deepEqual(paths, []);
+  state.git.show("a");
+  await tick();
+  assert.equal((await state.git.beforeCheckout())?.tip, second);
+  tip = "c".repeat(40);
+  assert.equal(await state.git.beforeCheckout(), null);
+  assert.deepEqual(paths, ["A"]);
+  state.history(git(second), true);
+  await tick();
+  assert.equal(state.git.alternative, null);
+  assert.equal(state.git.facts.get("a")?.status, "available");
+  assert.equal(state.entry("a")?.note, "mine");
+  assert.equal(lanes.size, 3);
+  state.git.show(null);
+  histories[0].resolve({ path: "A", commits: [], elsewhere: [], more: false });
+  await tick();
+  assert.equal(state.git.fileHistory, null);
+});
+
+test("recent commits pin the saved side, cancel old pages on tip change and suppress incomplete tracking", async () => {
+  const requests: Parameters<typeof api.favoriteBranchCommits>[0][] = [];
+  const late = Promise.withResolvers<FavoritePage>();
+  let tip = first;
+  const saved = snapshot(1, [local]);
+  const state = new Store({
+    favorites: async () => saved, changeFavorite: async () => saved,
+    favoriteFacts: async args => available(args).map(f => ({ ...f, oid: tip })),
+    favoriteBranchCommits: async args => {
+      requests.push(args);
+      if (args.cursor) return late.promise;
+      return {
+        items: [{ id: tip, summary: "tip", authorName: "a", authorEmail: "a", time: 1 }],
+        next: { tip, offset: 1 },
+      };
+    },
+  });
+  await state.open();
+  state.history(git(), true);
+  state.git.show("a");
+  await tick();
+  assert.equal(state.git.facts.get("a")?.upstream, "origin/b");
+  state.git.more();
+  assert.deepEqual(requests[1].cursor, { tip: first, offset: 1 });
+  tip = "c".repeat(40);
+  state.history({ ...git(), refs: [{ ...refs[0], target: tip }, refs[1]] }, true);
+  await tick();
+  late.resolve({ items: [], next: null });
+  await tick();
+  assert.equal(requests[2].cursor, null);
+  assert.equal(requests[2].tip, tip);
+  assert.deepEqual(state.git.recent?.items.map(c => c.id), [tip]);
+  state.history({ ...git(), refs: [], problems: [{ part: "tracking", error: "failed" }] }, true);
+  assert.equal(state.git.facts.get("a")?.status, "unknown");
+  assert.equal(state.git.recent, null);
+});
+
+test("the HEAD path cache survives unrelated tip changes, stale lookups and relinks drop their reply", async () => {
+  const calls: Request[] = [];
+  const lookup = Promise.withResolvers<{ ref: string; tip: string }>();
+  let saved = snapshot();
+  saved.preferences.sort = "commitDate";
+  const state = new Store({
+    favorites: async () => saved,
+    changeFavorite: async () => assert.fail(),
+    favoriteFacts: async args => {
+      calls.push(args);
+      return args.keys.map(key => ({ key, status: args.head === first || key.kind === "file" && key.path === "B"
+        ? "available" : "missing", commitTime: 123 }));
+    },
+    favoriteFileBranch: () => lookup.promise,
+    fileHistory: async path => ({ path, commits: [], elsewhere: [], more: false }),
+  });
+  await state.open();
+  state.history(git(), true);
+  state.git.show(null);
+  await tick();
+  state.history({ ...git(), refs: [] }, true);
+  await tick();
+  assert.equal(calls.length, 1);
+  assert.equal(state.git.facts.get("a")?.commitTime, 123);
+  state.history(git(second), true);
+  state.git.show("a");
+  await tick();
+  state.drafts.edit(entry, "card");
+  state.drafts.update("a", { text: "draft" });
+  saved = snapshot(2, [{ ...entry, key: { kind: "file", path: "B" } }]);
+  await state.reload();
+  lookup.resolve({ ref: "refs/heads/main", tip: first });
+  await tick();
+  assert.equal(state.git.alternative, null);
+  assert.equal(state.git.fileHistory?.path, "B");
+  assert.equal(state.drafts.get("a")?.text, "draft");
+  assert.equal(state.git.selected, "a");
+});
+
+test("stash and worktree rows cannot prove reachability, and unknown ancestry may be retried", async () => {
+  const calls: Request[] = [];
+  const state = new Store({
+    favorites: async () => snapshot(1, [savedCommit("one", first), savedCommit("two", second)]),
+    changeFavorite: async () => assert.fail(),
+    favoriteFacts: async args => {
+      calls.push(args);
+      return args.keys.map(key => ({ key, status: "outsideHistory",
+        ...(key.kind === "commit" && key.oid === args.selectedOid ? { inHead: calls.length > 1 ? false : null } : {}) }));
+    },
+  });
+  await state.open();
+  state.history({ ...git("c".repeat(40)), rows: [
+    { id: first, worktree: {}, labels: [] },
+    { id: second, worktree: null, labels: [{ kind: "stash" }] },
+  ] as History["rows"] }, true);
+  state.git.show("one");
+  await tick();
+  assert.equal(calls[0].keys.length, 2);
+  assert.equal(state.git.inHead, null);
+  assert.equal(state.git.facts.get("one")?.status, "outsideHistory");
+  state.git.retry();
+  await tick();
+  assert.equal(state.git.inHead, false);
+});
+
+test("linked worktrees share storage but keep file facts and outstanding checkout checks local", async () => {
+  const saved = snapshot();
+  const approval = Promise.withResolvers<FavoriteFact[]>();
+  const open = async (head: string) => {
+    const state = new Store({
+      favorites: async () => saved,
+      changeFavorite: async () => assert.fail(),
+      favoriteFacts: async ({ keys, head }) => {
+        if (keys.length > 1) return approval.promise;
+        return [{ key: keys[0], status: head === first ? "missing" : "available" }];
+      },
+      favoriteFileBranch: async () => ({ ref: "refs/heads/other", tip: second }),
+      fileHistory: async path => ({ path, commits: [], elsewhere: [], more: false }),
+    });
+    await state.open();
+    state.history(git(head), true);
+    state.git.show("a");
+    await tick();
+    return state;
+  };
+  const [main, linked] = await Promise.all([open(first), open(second)]);
+  assert.equal(main.git.facts.get("a")?.status, "missing");
+  assert.equal(linked.git.facts.get("a")?.status, "available");
+  const check = main.git.beforeCheckout();
+  main.history(git(second), true);
+  approval.resolve([
+    { key: entry.key, status: "missing" },
+    { key: { kind: "branch", ref: "refs/heads/other" }, status: "available", oid: second },
+  ]);
+  assert.equal(await check, null);
+  await tick();
+  assert.equal(main.git.fileHistory?.path, "A");
+  main.dispose();
+  assert.equal(linked.git.fileHistory?.path, "A");
+});
+
+test("deepening and unshallow invalidate all HEAD answers, while paging and quiet refresh reuse them", async () => {
+  const oid = "c".repeat(40);
+  const calls: Request[] = [];
+  let reached = false;
+  const state = new Store({
+    favorites: async () => snapshot(1, [savedCommit("saved", oid)]),
+    changeFavorite: async () => assert.fail(),
+    favoriteFacts: async args => {
+      calls.push(args);
+      return args.keys.map(key => ({ key, status: reached ? "available" : "outsideHistory",
+        inHead: args.selectedOid === oid ? reached : undefined }));
+    },
+  });
+  const old = { ...git(), shallow: true, shallowStamp: "01", key: "short", rows: [] };
+  await state.open();
+  state.history(old, true);
+  state.git.show("saved");
+  await tick();
+  assert.equal(state.git.inHead, false);
+  assert.equal(state.git.facts.get("saved")?.status, "outsideHistory");
+  state.history(old, false);
+  state.history({ ...old, key: "filtered" }, true);
+  state.history({ ...old, key: "longer-page" }, true);
+  await tick();
+  assert.equal(calls.length, 1);
+
+  state.history({ ...old, ...git(second) }, true);
+  await tick();
+  assert.equal(calls.length, 2);
+  let closed = 0;
+  state.git.watchMenu(() => closed++);
+  reached = true;
+  const deeper = { ...old, ...git(second), shallowStamp: "02", key: "deep" };
+  state.history(deeper, true);
+  assert.equal(closed, 1);
+  assert.equal(state.git.inHead, null);
+  await tick();
+  assert.equal(state.git.facts.get("saved")?.status, "available");
+  assert.equal(state.git.inHead, true);
+  state.history({ ...deeper, ...git() }, true);
+  await tick();
+  assert.equal(calls.length, 4);
+  assert.ok(calls.every(request => request.selectedOid === oid));
+  assert.equal(state.git.inHead, true);
+
+  const row = { id: oid, summary: "Older", labels: [], worktree: null } as History["rows"][number];
+  state.history({ ...deeper, ...git() }, false);
+  state.history({ ...git(), shallow: false, key: "full", rows: [row] }, true);
+  await tick();
+  assert.equal(calls.length, 5);
+  assert.equal(calls[4].selectedOid, oid);
+  assert.equal(state.git.inHead, true);
+});
+
+test("a late pre-deepen result cannot replace the selected commit or a file date at the same HEAD", async () => {
+  const pending = Promise.withResolvers<FavoriteFact[]>();
+  const saved = snapshot(1, [entry, savedCommit("selected", second)]);
+  saved.preferences.sort = "commitDate";
+  let calls = 0;
+  const state = new Store({
+    favorites: async () => saved,
+    changeFavorite: async () => assert.fail(),
+    favoriteFacts: async args => {
+      if (++calls === 1) return pending.promise;
+      return args.keys.map(key => key.kind === "commit" ? { key, status: "available", inHead: true }
+        : { key, status: "available", commitTime: calls === 2 ? 10 : 20 });
+    },
+  });
+  await state.open();
+  state.history({ ...git(), shallow: true, shallowStamp: "before" }, true);
+  state.git.show("selected");
+  state.history({ ...git(), shallow: true, shallowStamp: "after" }, true);
+  await tick();
+  pending.resolve([{ key: saved.entries[1].key, status: "outsideHistory", inHead: false }]);
+  await tick();
+  assert.equal(state.git.inHead, true);
+  assert.equal(state.git.facts.get("a")?.commitTime, 10);
+  state.history({ ...git(), shallow: false }, true);
+  await tick();
+  assert.equal(state.git.facts.get("a")?.commitTime, 20);
+});
+
+test("retry after GC never restores cached ancestry for a missing object on reselection", async () => {
+  let missing = false;
+  const calls: Request[] = [];
+  const state = new Store({
+    favorites: async () => snapshot(1, [savedCommit("saved", second)]),
+    changeFavorite: async () => assert.fail(),
+    favoriteFacts: async args => {
+      calls.push(args);
+      return args.keys.map(key => missing ? { key, status: "missing", inHead: null }
+        : { key, status: "outsideHistory", inHead: args.selectedOid === second ? false : undefined });
+    },
+  });
+  await state.open();
+  state.history(git(), true);
+  state.git.show("saved");
+  await tick();
+  assert.equal(state.git.inHead, false);
+  missing = true;
+  state.git.retry();
+  await tick();
+  assert.equal(state.git.facts.get("saved")?.status, "missing");
+  assert.equal(state.git.inHead, null);
+  state.git.show(null);
+  state.git.show("saved");
+  await tick();
+  assert.equal(state.git.inHead, null);
+  assert.equal(state.git.facts.get("saved")?.inHead ?? null, null);
+  assert.equal(calls[1].selectedOid, second);
 });

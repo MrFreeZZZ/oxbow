@@ -1,10 +1,10 @@
 import type { api } from "../api";
-import type { FavoriteChange, FavoriteKey, FavoriteSnapshot, History, RefInfo } from "../types";
+import type { FavoriteChange, FavoriteKey, FavoriteSnapshot, RefInfo } from "../types";
+import { FavoriteReads, type FavoriteBackend, type GitSnapshot } from "./git.svelte";
 import { FavoriteDrafts } from "./drafts.ts";
 import { commitKey, favoriteIndex, keyOf } from "./model.ts";
 
-type Backend = Pick<typeof api, "favorites" | "changeFavorite">;
-type GitSnapshot = Pick<History, "head" | "refs" | "problems">;
+type Backend = Pick<typeof api, "favorites" | "changeFavorite"> & FavoriteBackend;
 type Opened = {
   read: number;
   queue: Promise<void>;
@@ -31,7 +31,12 @@ export class FavoritesState {
   #format: "sha1" | "sha256" | null = null;
   #api: Backend;
 
-  constructor(backend: Backend) { this.#api = backend; }
+  readonly git: FavoriteReads;
+
+  constructor(backend: Backend) {
+    this.#api = backend;
+    this.git = new FavoriteReads(backend);
+  }
 
   status = $state<"loading" | "ready" | "error">("loading");
   get refsReady() { return this.#refs !== null; }
@@ -78,6 +83,7 @@ export class FavoritesState {
     this.status = "loading";
     this.snapshot = null;
     this.#pending = [];
+    this.git.dispose();
     this.drafts.clear();
   }
 
@@ -134,6 +140,7 @@ export class FavoritesState {
       if (key?.kind === "commit") this.#format = key.oid.length === 64 ? "sha256" : "sha1";
     }
     this.drafts.sync(next.entries, change, previous?.entries);
+    this.git.snapshot(next);
   }
 
   /** Only History supplies tracking. A failed reopen or stale read can't revoke a saved link. */
@@ -152,6 +159,7 @@ export class FavoritesState {
     tab.head = head;
     tab.links = links;
     this.#refs = refs;
+    this.git.history(history, !!complete, tab.git);
     this.#refreshLinks();
   }
 

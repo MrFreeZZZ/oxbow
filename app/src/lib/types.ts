@@ -23,6 +23,32 @@ export type FavoriteKey =
   | { kind: "branch"; ref: string }
   | { kind: "file"; path: string };
 
+export interface FavoriteFact {
+  key: FavoriteKey;
+  status: "available" | "outsideHistory" | "missing" | "unknown";
+  oid?: string;
+  inHead?: boolean | null;
+  label?: string;
+  author?: string;
+  commitTime?: number;
+  upstream?: string;
+}
+
+export interface FavoriteCursor {
+  tip: string;
+  offset: number;
+}
+
+export interface FavoritePage {
+  items: CompareCandidate[];
+  next: FavoriteCursor | null;
+}
+
+export interface FavoriteFileBranch {
+  ref: string;
+  tip: string;
+}
+
 export interface FavoriteEntry {
   id: string;
   key: FavoriteKey;
@@ -256,6 +282,8 @@ export interface History {
   loaded: number;
   /** A shallow clone: its history stops where the fetched part ends. */
   shallow: boolean;
+  /** History boundary independent of page size, graph focus and HEAD. */
+  shallowStamp: string;
   /** The uncommitted changes the row of uncommitted changes counts; null when git could not list them. */
   changes: WorkingTree | null;
   /** Stands for the changed files on disk, by size and modification time. */

@@ -15,7 +15,7 @@ const read = (path: string) => fs.readFileSync(new URL(path, import.meta.url), "
   const api = read("../src/lib/api.ts");
   assert.match(api, /"favorites-relink-required": null;/);
   const wrapped = new Set([...api.matchAll(/invoke(?:<[\s\S]*?>)?\(\s*"([a-z_0-9]+)"/g)].map((m) => m[1]));
-  for (const name of ["theme_catalog", "theme_payload"]) assert.ok(commands.has(name), name);
+  for (const name of ["theme_catalog", "theme_payload", "favorite_facts", "favorite_branch_commits", "favorite_file_branch"]) assert.ok(commands.has(name), name);
   assert.ok(commands.size > 100, `only ${commands.size} commands found in main.rs`);
   assert.deepEqual([...commands].filter((c) => !wrapped.has(c)), [], "commands without a wrapper in api.ts");
   assert.deepEqual([...wrapped].filter((c) => !commands.has(c)), [], "wrappers of commands main.rs doesn't list");
@@ -54,6 +54,10 @@ function interfaces(source: string): Map<string, Map<string, boolean>> {
 
 {
   const shapes = JSON.parse(read("contract.json")) as Record<string, string[]>;
+  assert.deepEqual(shapes.FavoriteFact, ["author", "commitTime", "inHead", "key", "label", "oid", "status"]);
+  assert.deepEqual(shapes.FavoriteFileBranch, ["ref", "tip"]);
+  assert.deepEqual(shapes.FavoriteCursor, ["offset", "tip"]);
+  assert.deepEqual(shapes.FavoritePage, ["items", "next"]);
   assert.deepEqual(shapes.FavoriteSnapshot, ["entries", "preferences", "repositoryKey", "revision"]);
   assert.deepEqual(shapes.FavoriteRequest, ["change", "expectedRevision", "repositoryKey"]);
   const source = read("../src/lib/types.ts");

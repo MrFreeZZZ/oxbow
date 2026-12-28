@@ -79,6 +79,9 @@ pub use compare::{CompareCommit, CompareFile, CompareMode, Comparison, WorkingCo
 pub use config::{ConfigScope, GitInfo, RemoteInfo, SshKey, SshSource, Storage};
 pub use edit::ResetMode;
 pub use error::{Error, FailedPart, Result};
+pub use favorites::{
+    FavoriteCursor, FavoriteFact, FavoriteFileBranch, FavoriteKey, FavoritePage, FavoriteStatus, valid_branch,
+};
 pub use fetched::RemoteFetch;
 pub use filehistory::{Blame, BlameCommit, BlameLine, BlameOptions, FileCommit, FileHistory, IgnoreRevs};
 pub use fix::{Fix, FixExpect, FixFile, FixState, FixStep, StepKind};

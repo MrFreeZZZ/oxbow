@@ -3,17 +3,29 @@ import * as ts from "./transpile.ts";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
 import * as model from "../src/lib/favorites/model.ts";
+import { WORKTREE_ID } from "../src/lib/types.ts";
+import { ReadLane } from "../src/lib/reads.ts";
 import { FavoriteDrafts } from "../src/lib/favorites/drafts.ts";
 import type { FavoritesState } from "../src/lib/favorites/state.svelte.ts";
 import type { FavoriteEntry, FavoriteSnapshot, RefInfo } from "../src/lib/types.ts";
 
-const source = fs.readFileSync(new URL("../src/lib/favorites/state.svelte.ts", import.meta.url), "utf8")
+const source = ["git", "state"].map(name =>
+  fs.readFileSync(new URL(`../src/lib/favorites/${name}.svelte.ts`, import.meta.url), "utf8")).join("\n")
   .replace(/^import .*;$/gm, "").replace(/^export /gm, "");
 const compiled = compileModule(ts.transpile(source, { target: ts.ScriptTarget.ES2022 }), {
   filename: "state.svelte.js", generate: "client",
 }).js.code.replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
-const globals = { $: runtime, ...model, FavoriteDrafts };
-export const Store = Function(...Object.keys(globals), `${compiled}; return FavoritesState;`)(...Object.values(globals)) as typeof FavoritesState;
+const globals = { $: runtime, ...model, WORKTREE_ID, ReadLane, FavoriteDrafts };
+const Base = Function(...Object.keys(globals), `${compiled}; return FavoritesState;`)(...Object.values(globals)) as typeof FavoritesState;
+
+type Backend = ConstructorParameters<typeof Base>[0];
+export class Store extends Base {
+  constructor(backend: Pick<Backend, "favorites" | "changeFavorite"> & Partial<Backend>) {
+    const unexpected = async (): Promise<never> => { throw new Error("Unexpected Git read"); };
+    super({ favoriteFacts: unexpected, favoriteBranchCommits: unexpected, favoriteFileBranch: unexpected,
+      fileHistory: unexpected, stopReads: async () => {}, ...backend });
+  }
+}
 
 export const tick = () => new Promise(resolve => setImmediate(resolve));
 export const entry: FavoriteEntry = {

@@ -4,7 +4,7 @@
 //! config behave exactly as in a terminal. A [`GitCommand`] is also what the confirmation sheet
 //! shows, so the user sees the very command that will run.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -503,8 +503,21 @@ pub(crate) struct Limited {
 thread_local! {
     /// The commands run on this thread while [`recording`] listens, as typed in a shell.
     static RAN: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    static LOCAL_ONLY: Cell<bool> = const { Cell::new(false) };
     /// The Stop of the read running on this thread: see [`stoppable`].
     static STOP: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+/// Keep a read on this thread local, including nested commands in a partial clone.
+pub fn without_lazy_fetch<T>(read: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LOCAL_ONLY.set(self.0);
+        }
+    }
+    let _restore = Restore(LOCAL_ONLY.replace(true));
+    read()
 }
 
 /// Run `f` so that setting `cancel` stops the git commands it runs on this thread, also those
@@ -683,6 +696,9 @@ fn command_in(dir: &Path, command: &GitCommand) -> Command {
     git.args(command.run_args()).current_dir(dir);
     git.envs(command.env.iter().map(|(k, v)| (k, v)));
     git.envs(&command.path_env);
+    if LOCAL_ONLY.get() {
+        git.env("GIT_NO_LAZY_FETCH", "1");
+    }
     crate::trust::apply(&mut git, dir);
     if !command.passive_config.is_empty() {
         // Inherited -c parameters would otherwise take precedence over GIT_CONFIG_COUNT.

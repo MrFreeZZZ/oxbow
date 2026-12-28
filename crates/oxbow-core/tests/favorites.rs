@@ -49,3 +49,295 @@ fn favorite_targets_follow_the_repository_format_and_only_public_history_roots()
         }
     }
 }
+
+use oxbow_core::{Error, FavoriteKey as Key, FavoriteStatus::*, cli};
+use std::sync::{Arc, atomic::AtomicBool};
+
+fn commit(oid: &str) -> Key {
+    Key::Commit { oid: oid.into() }
+}
+
+fn file(path: &str) -> Key {
+    Key::File { path: path.into() }
+}
+
+fn branch(name: &str) -> Key {
+    Key::Branch {
+        r#ref: format!("refs/heads/{name}"),
+    }
+}
+
+#[test]
+fn facts_distinguish_public_roots_head_and_worktrees_in_mixed_formats() {
+    if !support::git_at_least(2, 45) {
+        return;
+    }
+    let mut tabs = Vec::new();
+    for hash in ["sha1", "sha256"] {
+        for refs in ["files", "reftable"] {
+            let mut fx = Fixture::with_formats(hash, refs);
+            let empty = Repo::open(fx.path()).unwrap();
+            let facts = empty
+                .favorite_facts(&[file("a"), branch("main")], None, false, None)
+                .unwrap();
+            assert!(facts.iter().all(|fact| fact.status == Missing));
+            let base = fx.commit("a", "base", "Root");
+            let root_time = fx.git(&["show", "-s", "--format=%ct"]).parse::<i64>().unwrap();
+            fx.git(&["switch", "-c", "side"]);
+            let side = fx.commit("side", "side", "Merge parent");
+            fx.git(&["switch", "main"]);
+            fx.commit("main", "main", "Other parent");
+            fx.git(&["merge", "--no-ff", "side", "-m", "Merge"]);
+            let tip = fx.git(&["rev-parse", "HEAD"]);
+            let old = fx.commit("old", "old", "Reflog only");
+            fx.git(&["reset", "--hard", &tip]);
+            let hidden = fx.commit("путь x", "x", "Tag only");
+            fx.git(&["tag", "-a", "side", "-m", "Tag"]);
+            fx.git(&["reset", "--hard", &tip]);
+            let remote = fx.commit("remote", "x", "Remote only");
+            fx.git(&["update-ref", "refs/remotes/origin/r", &remote]);
+            fx.git(&["reset", "--hard", &tip]);
+            fx.git(&["switch", "--detach"]);
+            fx.git(&["mv", "a", "путь x"]);
+            fx.git(&["commit", "-m", "Renamed"]);
+            let detached = fx.git(&["rev-parse", "HEAD"]);
+            let linked = fx.path().with_file_name("linked");
+            fx.git(&["worktree", "add", linked.to_str().unwrap(), "main"]);
+            let other = Repo::open(&linked).unwrap();
+            let repo = Repo::open(fx.path()).unwrap();
+            let missing = "a".repeat(base.len());
+            let keys = [
+                commit(&base),
+                commit(&side),
+                commit(&old),
+                commit(&hidden),
+                commit(&remote),
+                commit(&detached),
+                commit(&missing),
+                branch("side"),
+                branch("gone"),
+                file("путь x"),
+                file("a"),
+            ];
+            let facts = repo
+                .favorite_facts(&keys, Some(&detached), false, Some(&hidden))
+                .unwrap();
+            assert_eq!(
+                facts.iter().map(|f| f.status).collect::<Vec<_>>(),
+                [
+                    Available,
+                    Available,
+                    OutsideHistory,
+                    Available,
+                    Available,
+                    Available,
+                    Missing,
+                    Available,
+                    Missing,
+                    Available,
+                    Missing
+                ]
+            );
+            assert_eq!(facts[2].label.as_deref(), Some("Reflog only"));
+            assert_eq!(facts[3].in_head, Some(Some(false)));
+            assert_eq!(facts[0].in_head, None);
+            assert_eq!(facts[7].oid.as_ref(), Some(&side));
+            assert_eq!(facts[9].commit_time, None);
+            let facts = other.favorite_facts(&keys, Some(&tip), true, Some(&side)).unwrap();
+            assert_eq!(facts[1].in_head, Some(Some(true)));
+            assert_eq!(facts[5].status, OutsideHistory);
+            assert_eq!(facts[9].status, Missing);
+            assert_eq!(facts[10].commit_time, Some(root_time));
+            assert!(other.favorite_facts(&keys, Some(&detached), false, None).is_err());
+            let target = repo.favorite_file_branch("a").unwrap().unwrap();
+            assert_eq!(target.r#ref, "refs/heads/main");
+            assert_eq!(target.tip, tip);
+            assert!(repo.favorite_file_branch("absent").unwrap().is_none());
+            let page = repo.favorite_branch_commits(&tip, None, 2).unwrap();
+            assert_eq!(page.items[0].id, tip);
+            let next = page.next.unwrap();
+            assert!(repo.favorite_branch_commits(&side, Some(&next), 2).is_err());
+            let more = repo.favorite_branch_commits(&tip, Some(&next), 2).unwrap();
+            assert!(more.next.is_none());
+            let ids: std::collections::HashSet<_> = page.items.iter().chain(&more.items).map(|row| &row.id).collect();
+            assert_eq!(ids.len(), 4);
+            assert!(ids.contains(&base) && ids.contains(&side));
+            fx.git(&["branch", "gone", &old]);
+            let refreshed = repo
+                .reopen()
+                .unwrap()
+                .favorite_facts(&keys, Some(&detached), false, Some(&old))
+                .unwrap();
+            assert_eq!(refreshed[2].status, Available);
+            assert_eq!(refreshed[2].in_head, Some(Some(false)));
+            assert_eq!(refreshed[8].status, Available);
+            tabs.push((fx, repo, detached));
+        }
+    }
+    for (_, repo, oid) in &tabs {
+        for id in [
+            "0".repeat(oid.len()),
+            oid[..39].to_owned(),
+            oid.to_uppercase(),
+            "a".repeat(104 - oid.len()),
+        ] {
+            assert!(repo.favorite_facts(&[commit(&id)], Some(oid), false, None).is_err());
+        }
+        assert!(
+            repo.favorite_facts(&[commit(oid)], Some(oid), false, Some(oid))
+                .unwrap()[0]
+                .in_head
+                == Some(Some(true))
+        );
+    }
+}
+
+#[test]
+fn damaged_objects_and_incomplete_refs_do_not_report_deletions() {
+    let mut fx = Fixture::files();
+    let first = fx.commit("file", "first", "Root");
+    let tip = fx.commit("file", "last", "Tip");
+    fx.git(&["branch", "broken", &first]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let keys = [commit(&first), branch("broken"), branch("gone")];
+    let cancel = Arc::new(AtomicBool::new(true));
+    assert!(matches!(
+        cli::stoppable(&cancel, || repo.favorite_facts(&keys, Some(&tip), false, Some(&first))),
+        Err(Error::Cancelled)
+    ));
+    let object = fx.path().join(".git/objects").join(&first[..2]).join(&first[2..]);
+    std::fs::rename(&object, object.with_extension("saved")).unwrap();
+    std::fs::write(&object, b"corrupt").unwrap();
+    let facts = repo
+        .reopen()
+        .unwrap()
+        .favorite_facts(&keys, Some(&tip), false, None)
+        .unwrap();
+    assert!(facts.iter().all(|fact| fact.status == Unknown));
+}
+
+#[cfg(unix)]
+#[test]
+fn cancellation_reaches_the_running_merge_base() {
+    use std::{
+        os::unix::fs::PermissionsExt,
+        sync::atomic::Ordering,
+        time::{Duration, Instant},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let git = dir.path().join("git");
+    let path = std::env::var("PATH").unwrap();
+    std::fs::write(
+        &git,
+        r#"#!/bin/sh
+case " $* " in
+  *" merge-base --is-ancestor "*) touch .started; exec sleep 15 ;;
+esac
+PATH="$REAL_GIT_PATH" exec git "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !support::in_child(|cmd| {
+        cmd.env("REAL_GIT_PATH", &path)
+            .env("PATH", format!("{}:{path}", dir.path().display()));
+    }) {
+        return;
+    }
+    let mut fx = Fixture::new();
+    let first = fx.commit("file", "first", "Root");
+    let tip = fx.commit("file", "last", "Tip");
+    let repo = Repo::open(fx.path()).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let token = stop.clone();
+    let start = Instant::now();
+    let worker = std::thread::spawn(move || {
+        cli::stoppable(&token, || {
+            repo.favorite_facts(&[commit(&first)], Some(&tip), false, Some(&first))
+        })
+    });
+    while !fx.path().join(".started").exists() {
+        assert!(!worker.is_finished() && start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    stop.store(true, Ordering::Relaxed);
+    assert!(matches!(worker.join().unwrap(), Err(Error::Cancelled)));
+    assert!(start.elapsed() < Duration::from_secs(8));
+}
+
+#[test]
+fn facts_validate_bounds_and_report_corrupt_walk_separately_from_missing_objects() {
+    let mut fx = Fixture::files();
+    let base = fx.commit("a", "base", "Base");
+    let lost = fx.commit("b", "later", "Lost");
+    fx.git(&["reset", "--hard", &base]);
+    let tip = fx.commit("c", "unrelated", "Tip");
+    let repo = Repo::open(fx.path()).unwrap();
+    assert!(
+        repo.favorite_facts(&vec![file("a"); 257], Some(&tip), false, None)
+            .is_err()
+    );
+    assert!(
+        repo.favorite_facts(&[file("a")], Some(&tip), false, Some(&base))
+            .is_err()
+    );
+    assert!(
+        repo.favorite_facts(&[commit("worktree")], Some(&tip), false, None)
+            .is_err()
+    );
+    assert!(repo.favorite_file_branch("../a").is_err());
+    assert!(repo.favorite_branch_commits(&tip, None, 101).is_err());
+    assert!(!repo.favorite_commit(&tip.to_uppercase()).unwrap());
+    assert!(!repo.favorite_path("c", Some(&tip.to_uppercase())).unwrap());
+    let object = fx.path().join(".git/objects").join(&base[..2]).join(&base[2..]);
+    std::fs::rename(&object, object.with_extension("saved")).unwrap();
+    let facts = repo
+        .reopen()
+        .unwrap()
+        .favorite_facts(&[commit(&lost), commit(&base)], Some(&tip), false, None)
+        .unwrap();
+    assert_eq!(facts[0].status, Unknown);
+    assert_eq!(facts[1].status, Missing);
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_ancestry_preserves_status_and_disables_lazy_fetch_for_git_reads() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let git = dir.path().join("git");
+    let path = std::env::var("PATH").unwrap();
+    std::fs::write(
+        &git,
+        r#"#!/bin/sh
+if test -f .check-local; then
+  test "$GIT_NO_LAZY_FETCH" = 1 || touch .fetch-enabled
+  case " $* " in
+    *" merge-base --is-ancestor "*) exit 128 ;;
+  esac
+fi
+PATH="$REAL_GIT_PATH" exec git "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !support::in_child(|cmd| {
+        cmd.env("REAL_GIT_PATH", &path)
+            .env("PATH", format!("{}:{path}", dir.path().display()));
+    }) {
+        return;
+    }
+    let mut fx = Fixture::new();
+    let first = fx.commit("a", "first", "Root");
+    let tip = fx.commit("a", "last", "Tip");
+    let repo = Repo::open(fx.path()).unwrap();
+    fx.write(".check-local", "");
+    let facts = repo
+        .favorite_facts(&[commit(&first), branch("gone")], Some(&tip), false, Some(&first))
+        .unwrap();
+    assert_eq!(facts[0].status, Available);
+    assert_eq!(facts[0].in_head, Some(None));
+    assert!(serde_json::to_value(&facts[0]).unwrap()["inHead"].is_null());
+    assert_eq!(facts[1].status, Missing);
+    assert!(!fx.path().join(".fetch-enabled").exists());
+}

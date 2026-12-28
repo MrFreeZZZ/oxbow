@@ -136,7 +136,7 @@ pub struct CompareCandidate {
 }
 
 impl CompareCandidate {
-    fn from_commit(commit: &gix::Commit<'_>) -> Result<Self> {
+    pub(crate) fn from_commit(commit: &gix::Commit<'_>) -> Result<Self> {
         let author = commit.author().map_err(Error::git)?;
         Ok(Self {
             id: commit.id.to_string(),

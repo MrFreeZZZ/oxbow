@@ -645,15 +645,33 @@ fn a_deeper_fetch_of_a_shallow_clone_rebuilds_the_rows() {
 
     let first = repo.history_with(&options, &mut cache, None).unwrap();
     assert_eq!(first.rows.len(), 3);
+    let stamp = |h: &oxbow_core::History| serde_json::to_value(h).unwrap()["shallowStamp"].clone();
+    assert!(stamp(&first).is_string());
+    let page = repo
+        .history(&HistoryOptions {
+            limit: 1,
+            ..options.clone()
+        })
+        .unwrap();
+    assert_ne!(page.key, first.key);
+    assert_eq!(stamp(&page), stamp(&first));
 
     // No ref moves, but the history now stops one commit further back.
     clone.git(&["-C", dir.to_str().unwrap(), "fetch", "-q", "--deepen=1", "origin"]);
     let deeper = repo.history_with(&options, &mut cache, Some(&first.key)).unwrap();
     assert!(!deeper.same);
+    assert!(first.shallow && deeper.shallow);
+    assert_eq!(first.head, deeper.head);
+    assert_ne!(stamp(&first), stamp(&deeper));
     assert_eq!(assemble(&first.rows, &deeper).len(), 4);
 
     let again = repo.history_with(&options, &mut cache, Some(&deeper.key)).unwrap();
     assert!(again.same);
+    assert_eq!(stamp(&again), stamp(&deeper));
+    clone.git(&["-C", dir.to_str().unwrap(), "fetch", "-q", "--unshallow", "origin"]);
+    let full = repo.history_with(&options, &mut cache, Some(&again.key)).unwrap();
+    assert!(!full.shallow);
+    assert_ne!(stamp(&full), stamp(&deeper));
 }
 
 #[test]

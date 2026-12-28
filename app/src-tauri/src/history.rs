@@ -532,6 +532,62 @@ pub(crate) async fn compare_diff(
     .await
 }
 
+async fn favorite_read<T: Send + 'static>(
+    window: RepoRequest,
+    lane: String,
+    title: &'static str,
+    work: impl FnOnce(&oxbow_core::Repo) -> oxbow_core::Result<T> + Send + 'static,
+) -> CommandResult<T> {
+    let session = window.state::<Session>();
+    let repo = current(&session, &window)?;
+    let cancel = session.lane(&window, Some(lane));
+    read(&window, at(&repo), title, move || {
+        oxbow_core::cli::without_lazy_fetch(|| read_history(repo, true, &cancel, work)).map(|(_, result)| result)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn favorite_facts(
+    window: RepoRequest,
+    keys: Vec<oxbow_core::FavoriteKey>,
+    head: Option<String>,
+    include_file_dates: bool,
+    selected_oid: Option<String>,
+    lane: String,
+) -> CommandResult<Vec<oxbow_core::FavoriteFact>> {
+    favorite_read(window, lane, "Check Favorites", move |repo| {
+        repo.favorite_facts(&keys, head.as_deref(), include_file_dates, selected_oid.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn favorite_branch_commits(
+    window: RepoRequest,
+    tip: String,
+    cursor: Option<oxbow_core::FavoriteCursor>,
+    limit: u32,
+    lane: String,
+) -> CommandResult<oxbow_core::FavoritePage> {
+    favorite_read(window, lane, "Read recent branch commits", move |repo| {
+        repo.favorite_branch_commits(&tip, cursor.as_ref(), limit)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn favorite_file_branch(
+    window: RepoRequest,
+    path: String,
+    lane: String,
+) -> CommandResult<Option<oxbow_core::FavoriteFileBranch>> {
+    favorite_read(window, lane, "Find a branch containing a file", move |repo| {
+        repo.favorite_file_branch(&path)
+    })
+    .await
+}
+
 #[tauri::command]
 pub(crate) async fn file_history(
     window: RepoRequest,
@@ -541,9 +597,15 @@ pub(crate) async fn file_history(
     lane: Option<String>,
 ) -> CommandResult<oxbow_core::FileHistory> {
     let repo = current(&session, &window)?;
+    let favorite = lane.as_deref() == Some("favorites-file");
     let cancel = session.lane(&window, lane);
     read(&window, at(&repo), "Read a file's history", move || {
-        repo.file_history_with(&path, rev.as_deref(), &cancel)
+        let history = || repo.file_history_with(&path, rev.as_deref(), &cancel);
+        if favorite {
+            oxbow_core::cli::without_lazy_fetch(|| in_lane(&cancel, history))
+        } else {
+            history()
+        }
     })
     .await
 }

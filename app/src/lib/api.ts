@@ -14,6 +14,11 @@ import type { SettingsTarget } from "./settingsNavigation";
 import type { RepositoryTabTagId, TabTagStyle } from "./repositoryTabTags";
 import type {
   AllSettings,
+  FavoriteCursor,
+  FavoriteFact,
+  FavoriteFileBranch,
+  FavoriteKey,
+  FavoritePage,
   FavoriteRequest,
   FavoriteSnapshot,
   SecretPatternProblem,
@@ -259,6 +264,13 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   repositoryOverview: (id: string) => invoke<OverviewRow[]>("repository_overview", { id }),
   cancelRepositoryOverview: (id: string) => invoke<void>("cancel_repository_overview", { id }),
   recentRepos: () => invoke<RecentRepo[]>("recent_repos"),
+  favoriteFacts: (args: {
+    keys: FavoriteKey[]; head: string | null; includeFileDates: boolean; selectedOid?: string; lane: string;
+  }) => invoke<FavoriteFact[]>("favorite_facts", args),
+  favoriteBranchCommits: (args: { tip: string; cursor: FavoriteCursor | null; limit: number; lane: string }) =>
+    invoke<FavoritePage>("favorite_branch_commits", args),
+  favoriteFileBranch: (args: { path: string; lane: string }) =>
+    invoke<FavoriteFileBranch | null>("favorite_file_branch", args),
   favorites: () => invoke<FavoriteSnapshot>("favorites"),
   changeFavorite: (request: FavoriteRequest) => invoke<FavoriteSnapshot>("change_favorite", { request }),
   recentComparisons: (canonicalPath: string) => invoke<ComparisonHistory>("recent_comparisons", { canonicalPath }),
