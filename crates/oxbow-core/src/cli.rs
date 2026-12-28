@@ -1420,7 +1420,12 @@ fn receive_output(
     if let Some(why) = gave_up {
         return Err(gave_up_on(command, log, status.code(), &stdout, stderr, &why));
     }
-    log.done(status.code(), &stdout, &stderr);
+    // Only bounded reads can still be stopped after Git exits. A write may have committed.
+    if let (Keep::First(_), Some(cancel)) = (keep, cancel) {
+        log.done_cancellable(status.code(), &stdout, &stderr, || cancel.load(Ordering::Relaxed))?;
+    } else {
+        log.done(status.code(), &stdout, &stderr);
+    }
     Ok(Waited {
         status,
         stdout,

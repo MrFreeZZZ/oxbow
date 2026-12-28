@@ -453,6 +453,39 @@ impl Started {
         self.log(code, false, output);
     }
 
+    /// A large read can spend longer preparing the log than waiting for Git.
+    pub(crate) fn done_cancellable(
+        self,
+        code: Option<i32>,
+        stdout: &[u8],
+        stderr: &[u8],
+        mut stopped: impl FnMut() -> bool,
+    ) -> crate::Result<()> {
+        let mut output = self.output();
+        for (mut bytes, is_stderr) in [(stdout, false), (stderr, true)] {
+            loop {
+                if stopped() {
+                    let empty = self.output();
+                    self.stopped(empty);
+                    return Err(crate::Error::Cancelled);
+                }
+                if bytes.is_empty() {
+                    break;
+                }
+                // Keep lines intact for masking, including NUL-separated Git output.
+                const BLOCK: usize = 256 * 1024;
+                let end = bytes
+                    .get(BLOCK..)
+                    .and_then(|rest| rest.iter().position(|b| matches!(b, b'\n' | b'\0')))
+                    .map_or(bytes.len(), |at| BLOCK + at + 1);
+                output.push_all(&String::from_utf8_lossy(&bytes[..end]), is_stderr);
+                bytes = &bytes[end..];
+            }
+        }
+        self.done_lines(code, output);
+        Ok(())
+    }
+
     /// It exited with `code`, printing `output` as it came.
     pub(crate) fn done_lines(self, code: Option<i32>, output: Output) {
         self.log(code, false, output);
@@ -1305,6 +1338,47 @@ mod tests {
         assert_eq!(kept.len(), 40);
         assert_eq!(kept[34].text, "⋯ 9961 more lines ⋯");
         assert_eq!(kept[39].text, "line 9999");
+    }
+
+    #[test]
+    fn stop_during_a_large_read_logs_no_partial_output() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let log = started(dir.path(), "git diff");
+        let text = "+line of a patch\n".repeat(100_000);
+        // Stop during stdout processing, after the initial check has passed.
+        let mut checks = 0;
+        let result = log.done_cancellable(Some(0), text.as_bytes(), b"", || {
+            checks += 1;
+            checks >= 4
+        });
+        assert!(matches!(result, Err(crate::Error::Cancelled)));
+        let history = entries(Some(dir.path()));
+        assert_eq!(history.len(), 1);
+        let command = &history[0].commands[0];
+        assert!(command.stopped);
+        assert_eq!(command.code, None);
+        assert!(command.output.is_empty());
+    }
+
+    #[test]
+    fn a_completed_read_keeps_masking_across_blocks_and_separates_stderr() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let mut text = "line\0".repeat(100);
+        text.push_str("-----BEGIN PRIVATE KEY-----\n");
+        text.push_str(&"private line\0".repeat(30_000));
+        text.push_str("-----END PRIVATE KEY-----\nlast é");
+        started(dir.path(), "git diff").done(Some(0), text.as_bytes(), b"warning");
+        started(dir.path(), "git diff")
+            .done_cancellable(Some(0), text.as_bytes(), b"warning", || false)
+            .unwrap();
+        let history = entries(Some(dir.path()));
+        assert_eq!(history.len(), 2);
+        let command = &history[1].commands[0];
+        assert_eq!(command.output, history[0].commands[0].output);
+        assert!(!command.output.iter().any(|line| line.text.contains("private line")));
+        assert!(command.output.iter().any(|line| line.stderr && line.text == "warning"));
     }
 
     #[test]
