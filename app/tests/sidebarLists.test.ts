@@ -74,7 +74,7 @@ test("only remote rows outside Tracked locally offer remote deletion", () => {
   const deps = {
     history: { head: { branch: "main" } }, menuIcons: {}, github: { gitlab: [] },
     compareItem: () => ({ kind: "item", label: "Compare" }), browseItem: () => ({ kind: "item", label: "Browse" }),
-    mergeItems: () => [],
+    mergeItems: () => [], branchFavorites: () => {},
   };
   const menu = Function(...Object.keys(deps), `
     let entries;
@@ -130,7 +130,7 @@ test("branch menus keep checkout, sync and deletion scoped to the clicked branch
   const calls: string[] = [];
   let elsewhere = false;
   const deps = {
-    history, menuIcons: {}, github: {}, pullBlock: null, pushBlock: null,
+    history, branchFavorites: () => {}, menuIcons: {}, github: {}, pullBlock: null, pushBlock: null,
     isProtected: () => false, dropsPushed: () => false, gitlabOf: () => null,
     compareItem: () => ({ kind: "item", label: "Compare" }), browseItem: () => ({ kind: "item", label: "Browse" }),
     upstreamOf: (ref: { tracking: { gone: boolean } | null }) => !ref.tracking?.gone && ref.tracking,

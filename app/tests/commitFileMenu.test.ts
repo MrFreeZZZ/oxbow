@@ -32,6 +32,7 @@ const confirm = {
   fail(err: unknown) { failures.push(err); },
 };
 const globals = {
+  favorites: { validOid: (id: string) => id === sha },
   save: async (options: { title?: string; defaultPath?: string }) => { dialog.options = options; return dialog.to; },
   api, confirm, shortId, splitPath, commitFileActions, commitFileRequest, nav,
   ignoreChoices: () => [], ignoreRequest: () => ({}), stashFilesRequest: () => ({}), stashMessageFor: () => "",
@@ -43,7 +44,7 @@ const globals = {
 };
 const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022 });
 const commitFileMenu = Function(...Object.keys(globals), `${js}; return commitFileMenu;`)(...Object.values(globals)) as (
-  scope: Pick<typeof globals, "api" | "confirm" | "nav">,
+  scope: Pick<typeof globals, "api" | "confirm" | "nav" | "favorites">,
   repo: string,
   file: { path: string; status: string; oldPath?: string | null; submodule?: unknown },
   commit: string,
@@ -223,10 +224,21 @@ for (const split of [undefined, () => {}]) {
   assert.deepEqual(saved, [[repo, sha, c.path, c.oldPath, dialog.to]]);
 }
 
-// Favorites opts in at the call site. Existing History and comparison menus stay unchanged.
+// Callers must opt in and supply a valid commit in the current repository.
 {
   const favorite: MenuEntry = { kind: "item", label: "Add to Favorites", run() {} };
   const labels = visibleLabels(menu(file("deleted"), undefined, { ...ctx, favorites: [favorite] }).entries);
+  for (const id of ["worktree", "a".repeat(7), "0".repeat(40), "c".repeat(64)]) {
+    const invalid = commitFileMenu(globals, repo, file("modified"), id, { ...ctx, favorites: [favorite] }, () => false);
+    assert.ok(!visibleLabels(invalid.entries).includes("Add to Favorites"), id);
+  }
   assert.deepEqual(labels.slice(-2), ["---", "Add to Favorites"]);
   assert.ok(!visibleLabels(menu(file("deleted")).entries).includes("Add to Favorites"));
+}
+
+for (const status of ["renamed", "deleted", "untracked", "conflicted"]) {
+  const changed = file(status, { oldPath: "src/old.py" });
+  const withStar = menu(changed, undefined, { ...ctx, favorites: [{ kind: "item", label: "Add to Favorites", run() {} }] });
+  assert.equal(visibleLabels(withStar.entries).includes("Add to Favorites"), status === "renamed" || status === "deleted");
+  assert.ok(!visibleLabels(menu(changed).entries).includes("Add to Favorites"));
 }

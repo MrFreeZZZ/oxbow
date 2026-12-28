@@ -1,9 +1,10 @@
+import type { CardTarget } from "./menu";
 import type { FavoriteDisplay } from "./detail";
 import type { api } from "../api";
-import type { FavoriteChange, FavoriteKey, FavoriteSnapshot, RefInfo } from "../types";
+import type { FavoriteChange, FavoriteKey, FavoriteSnapshot, HistoryRow, RefInfo } from "../types";
 import { FavoriteReads, type FavoriteBackend, type GitSnapshot } from "./git.svelte";
 import { FavoriteDrafts } from "./drafts.ts";
-import { commitKey, favoriteIndex, keyOf } from "./model.ts";
+import { branchKey, commitKey, favoriteIndex, keyOf } from "./model.ts";
 
 type Backend = Pick<typeof api, "favorites" | "changeFavorite"> & FavoriteBackend;
 type Opened = {
@@ -29,7 +30,19 @@ export class FavoritesState {
   #refs = $state.raw<readonly RefInfo[] | null>(null);
   #pending = $state.raw<FavoriteChange[]>([]);
   #opened: Opened | null = null;
-  #format: "sha1" | "sha256" | null = null;
+  #format = $state<"sha1" | "sha256" | null>(null);
+  #rows = $state.raw<ReadonlyMap<string, HistoryRow>>(new Map());
+  #excluded = $state.raw<ReadonlySet<string>>(new Set());
+  #branches = $derived.by(() => {
+    const tips = new Map<string, string>();
+    for (const ref of this.#refs ?? []) {
+      const key = branchKey(ref);
+      if (key && !(ref.kind === "remote" && ref.name === ref.remote + "/HEAD")) tips.set(key.ref, ref.target);
+    }
+    return tips;
+  });
+  form = $state.raw<{ id?: string; target: CardTarget; version: number } | null>(null);
+  get gitVersion() { return this.#opened?.git ?? -1; }
   #api: Backend;
 
   readonly displays = new Map<string, FavoriteDisplay>();
@@ -70,7 +83,9 @@ export class FavoritesState {
   // Only the stored entry may be sent back by Restore Draft, never the decorated list row.
   editNote(id: string, mode: "form" | "card") {
     const entry = this.entry(id);
-    if (entry) this.drafts.edit(entry, mode);
+    if (!entry) return;
+    this.drafts.edit(entry, mode);
+    if (mode === "form") this.form = { id, target: entry, version: this.gitVersion };
   }
 
   starred(key: FavoriteKey) {
@@ -82,7 +97,22 @@ export class FavoritesState {
     return keyOf(a) === keyOf(b) || (a.kind === "branch" && b.kind === "branch" && this.index.linkedRef(a.ref) === b.ref);
   }
 
-  validOid(oid: string) { return !!this.#format && commitKey(oid, this.#format)?.oid === oid; }
+  validOid(oid: string) {
+    const row = this.#rows.get(oid);
+    return !!this.#format && !row?.worktree && !row?.labels.some(l => l.kind === "stash") &&
+      !this.#excluded.has(oid) && commitKey(oid, this.#format)?.oid === oid;
+  }
+
+  validBranch(ref: string, tip = this.#branches.get(ref)) {
+    return !!tip && this.validOid(tip) && this.#branches.get(ref) === tip;
+  }
+
+  validTarget({ key, sourceOid }: CardTarget) {
+    if (sourceOid !== undefined && (key.kind !== "file" || !this.validOid(sourceOid))) return false;
+    if (key.kind === "commit") return this.validOid(key.oid);
+    if (key.kind === "branch") return this.validBranch(key.ref);
+    return !key.path.includes("\0") && !key.path.split("/").some(part => !part || part === "." || part === "..");
+  }
 
   open() {
     this.dispose();
@@ -94,6 +124,9 @@ export class FavoritesState {
     this.#opened = null;
     this.#refs = null;
     this.#format = null;
+    this.#rows = new Map();
+    this.#excluded = new Set();
+    this.form = null;
     this.error = null;
     this.status = "loading";
     this.snapshot = null;
@@ -160,11 +193,14 @@ export class FavoritesState {
   }
 
   /** Only History supplies tracking. A failed reopen or stale read can't revoke a saved link. */
-  history(history: GitSnapshot | null, current: boolean) {
+  history(history: GitSnapshot | null, current: boolean, rows?: ReadonlyMap<string, HistoryRow>) {
     const tab = this.#opened;
     if (!tab) return;
     const complete = history && current && !history.problems.some(p => p.part === "tracking");
     const refs = complete ? history.refs : null;
+    // A stash and the synthetic working row must never supply a commit or a file source.
+    this.#rows = rows ?? new Map(history?.rows?.map(row => [row.id, row]));
+    this.#excluded = new Set(history?.stashes?.map(s => s.id));
     const oid = history?.head.commit ?? history?.refs.find(r => r.kind === "local" || r.kind === "remote" || r.kind === "tag")?.target;
     if (oid) this.#format = oid.length === 64 ? "sha256" : oid.length === 40 ? "sha1" : null;
     // A quiet read suspends aliases. Only an observed change invalidates a write in flight.

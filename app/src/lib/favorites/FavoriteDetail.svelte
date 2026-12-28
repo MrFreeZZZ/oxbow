@@ -4,27 +4,22 @@
   import HistoryIcon from "../HistoryIcon.svelte";
   import LucideIcon from "../LucideIcon.svelte";
   import WorkingCopyPanel from "../WorkingCopyPanel.svelte";
-  import { remoteCheckoutRequest, switchRequest } from "../branches";
-  import { revealLabel } from "../changesMenu";
   import type { CommitFile } from "../commitFiles";
   import { diffScroll } from "../diffScroll";
   import { fullDate, lane, plate, shortId, tint } from "../format";
   import { commitBranch } from "../graph";
-  import { workingFileAction } from "../openFile";
-  import { openWorkingFile, watchWorkingFiles } from "../openFile.svelte";
   import { wholeByDefault } from "../prefs.svelte";
   import { useRepoScope } from "../repoScope";
-  import { localBranchIndex } from "../sidebarLists";
   import type { History } from "../types";
   import FavoriteCommit from "./FavoriteCommit.svelte";
   import FavoriteHistory from "./FavoriteHistory.svelte";
   import FavoriteNote from "./FavoriteNote.svelte";
   import FavoriteStar from "./FavoriteStar.svelte";
-  import { favoriteDisplay, linkedBranch, restoreFavoriteScroll, type CardActions, type Destination } from "./detail";
+  import { favoriteDisplay, linkedBranch, restoreFavoriteScroll, type CardActions, type CardCommand, type Destination } from "./detail";
   import { branchKey, keyOf } from "./model";
   import type { FavoriteRow } from "./selectors";
 
-  let { item, history, actions, narrow, toList, copy, reveal, retry, switchFile, reason, show,
+  let { item, history, actions, narrow, toList, commands, reveal, retry, reason, show,
     hidden, jump, scroll, onScroll, find }: {
     find: string | null;
     item: FavoriteRow;
@@ -32,10 +27,9 @@
     actions: CardActions;
     narrow: boolean;
     toList: () => void;
-    copy: (text: string, done: string) => void;
+    commands: CardCommand[];
     reveal: (id: string) => void;
     retry: () => void;
-    switchFile: (item: FavoriteRow) => void;
     reason?: string;
     show: () => void;
     hidden: (id: string) => boolean;
@@ -45,7 +39,7 @@
   } = $props();
 
   const scope = useRepoScope();
-  const { favorites, favoriteActions, nav, confirm } = scope;
+  const { favorites, favoriteActions, confirm } = scope;
   const { git } = favorites;
   const key = $derived(item.key);
   const identity = $derived(keyOf(key));
@@ -70,29 +64,8 @@
   const previous = $derived(status === "missing" && item.lastLinkedRef && favorites.refsReady
     ? history.refs.find(r => branchKey(r)?.ref === item.lastLinkedRef) : undefined);
   const current = $derived(source?.kind === "local" && history.head.branch === source.name);
-  const checkoutReason = $derived.by(() => {
-    if (!source) return reason;
-    if (current) return "Already checked out";
-    if (source.kind !== "remote") return;
-    if (!source.remote || !source.name.startsWith(source.remote + "/")) return "Couldn’t verify this remote branch.";
-    if (linked) return linked.name === history.head.branch ? "Already checked out" : undefined;
-    const locals = localBranchIndex(history.refs);
-    const short = source.name.slice(source.remote.length + 1);
-    if (locals.trackedBy(source.remote, short)?.length || locals.byName.has(short)) return "Choose a local branch in the sidebar.";
-  });
-  const compareReason = $derived(current ? "Already checked out" : !head ? "There is no HEAD commit to compare." : undefined);
   const path = $derived(key.kind === "file" ? key.path : null);
-  const statusOf = watchWorkingFiles(scope, () => path && available ? [path] : []);
-  const working = $derived(workingFileAction(path ? statusOf(path) : undefined, false));
-  const alternative = $derived(selected && status === "missing" && path ? git.alternative : null);
   let comparison = $state.raw<{ oid: string; file: CommitFile } | null>(null);
-
-  function checkout() {
-    if (!source || checkoutReason || !selected) return;
-    const { ctx, run } = actions;
-    if (source.kind === "local") void run(switchRequest(scope, ctx, source.name));
-    else void run(remoteCheckoutRequest(scope, ctx, source, item.fact?.author ?? "", linked));
-  }
 
   function focusBack(node: HTMLButtonElement) {
     if (untrack(() => scope.isActive() && !confirm.request)) node.focus({ preventScroll: true });
@@ -201,26 +174,11 @@
         </div>
         {#if !item.removed && (key.kind !== "commit" || reason)}
           <div class="actions">
-            {#if source && key.kind === "branch"}
-              <button class="button small" disabled={!!checkoutReason} data-tooltip={checkoutReason} onclick={checkout}>Checkout</button>
-              <button class="button small" disabled={!!compareReason} data-tooltip={compareReason ?? "Compare with " + headLabel}
-                onclick={() => head && key.kind === "branch" && actions.compare(head, key.ref)}>Compare</button>
-            {:else if path}
-              {#if alternative}
-                <button class="button small" disabled={git.loading} data-tooltip={"Checkout " + alternative.ref}
-                  onclick={() => switchFile(item)}>Switch Branch · {alternative.ref.replace(/^refs\/heads\//, "")}</button>
-              {/if}
-              {#if available}
-                <button class="button small" disabled={!!working.reason} data-tooltip={working.reason ?? working.label}
-                  onclick={() => path && openWorkingFile(scope, path)}>Open File</button>
-                <button class="button small" disabled={!!working.reason} data-tooltip={working.reason}
-                  onclick={() => path && scope.api.revealFile(path).catch(err => confirm.fail(err))}>{revealLabel}</button>
-              {/if}
-              <button class="button small" onclick={() => path && copy(path, "Copied path.")}>Copy Path</button>
-              {#if available && head}
-                <button class="button small" onclick={() => head && nav.openBrowse(head, headLabel, path)}>Browse</button>
-              {/if}
-            {/if}
+            {#each commands as command (command.label)}
+              <button class="button small" disabled={command.off} data-tooltip={command.tooltip} onclick={command.run}>
+                {command.label}{command.detail ? " · " + command.detail : ""}
+              </button>
+            {/each}
             {#if status === "missing" || status === "outsideHistory"}
               <button class="button small" onclick={() => favoriteActions.remove(item.id)}>Remove from Favorites</button>
             {/if}

@@ -23,7 +23,7 @@ const globals = {
   github: { gitlab: [{ remote: "origin" }], mergeRequestOf: () => null },
   gitlabOf: (h: History, projects: { remote: string }[]) => projects.find((p) => p.remote === h.defaultRemote),
 };
-const scope = { github: globals.github };
+const scope = { github: globals.github, favorites: { validOid: (id: string) => id === "c".repeat(40) } };
 const menu = Function(...Object.keys(globals), `${ts.transpile(source)}; return commitMenu;`)(...Object.values(globals)) as (scope: typeof scope, row: HistoryRow, app: CommitMenuApp) => MenuEntry[];
 const row = { id: "abc1234", summary: "Commit", parents: [], labels: [], graph: { color: 1, branch: "topic" }, worktree: null, unpushed: false } as unknown as HistoryRow;
 const history = {
@@ -392,4 +392,15 @@ test("long branch names leave comparison reasons readable and remain available o
   const base = unavailable(items, "Merge Base", "The base points to this commit.");
   assert.equal(remote.tooltip, `No upstream configured for ${branch}.`);
   assert.equal(base.tooltip, `origin/${branch} points to this commit.`);
+});
+
+test("only an eligible graph row gets the supplied favorite commands", () => {
+  const target = { ...row, id: "c".repeat(40) };
+  const app = { favorites: [{ kind: "item", label: "Add to Favorites", run() {} }] } satisfies Partial<CommitMenuApp>;
+  assert.ok(labels(entries(row.graph, history, app, target)).includes("Add to Favorites"));
+  for (const id of ["worktree", "a".repeat(7), "0".repeat(40), "c".repeat(64)]) {
+    assert.ok(!labels(entries(row.graph, history, app, { ...target, id })).includes("Add to Favorites"), id);
+  }
+  assert.ok(!labels(entries(row.graph, history, {}, target)).includes("Add to Favorites"));
+  assert.ok(!labels(entries(row.graph, history, app, { ...target, worktree: {} as HistoryRow["worktree"] })).includes("Add to Favorites"));
 });

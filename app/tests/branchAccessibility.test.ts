@@ -59,3 +59,18 @@ assert.equal(branchAccessibleName({ name: "local-topic", current: false, trackin
   "local-topic, 1 commit ahead of local upstream integration, 35 commits behind local upstream integration");
 assert.match(localUpstream.title, /Compared with local upstream integration\./);
 assert.doesNotMatch(localUpstream.title, /Fetch|to push|to pull/);
+
+{
+  const { branchTarget } = await import("../src/lib/favorites/menu.ts");
+  const { Store, refs, snapshot } = await import("./favoritesFixture.ts");
+  const state = new Store({ favorites: async () => snapshot(), changeFavorite: async () => assert.fail() });
+  await state.open();
+  const tip = refs[0].target;
+  state.history({ head: { branch: "a", commit: tip }, refs, problems: [] }, true);
+  assert.deepEqual(branchTarget(state, refs[1])?.key, { kind: "branch", ref: "refs/remotes/origin/b" });
+  assert.equal(branchTarget(state, { ...refs[1], kind: "tag" }), null);
+  assert.equal(branchTarget(state, { ...refs[1], target: tip }), null);
+  assert.equal(branchTarget(state, { ...refs[1], name: "origin/HEAD" }), null);
+  state.history({ head: { branch: "a", commit: tip }, refs, problems: failedRead }, true);
+  assert.equal(branchTarget(state, refs[0]), null);
+}

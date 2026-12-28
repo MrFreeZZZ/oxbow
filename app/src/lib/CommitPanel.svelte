@@ -1,4 +1,6 @@
 <script lang="ts">
+  import FavoriteStar from "./favorites/FavoriteStar.svelte";
+  import { favoriteMenu, historyTarget } from "./favorites/menu";
   import { fromAction } from "svelte/attachments";
   import LucideIcon from "./LucideIcon.svelte";
   import { canAlignReplacements } from "./diffRows";
@@ -12,7 +14,7 @@
   import { commitChanges } from "./commitChanges.svelte.ts";
   import CommitChanges from "./CommitChanges.svelte";
   import { wholeByDefault } from "./prefs.svelte";
-  import type { FileChange, HistoryRow } from "./types";
+  import type { FileChange, FileDiff, HistoryRow } from "./types";
   import { commitTimeTooltip, fullDate, initials, lane, person, plate, shortId, tint, fileDeletionWidth } from "./format";
   import { fileTabs, tabStepper } from "./tabs";
   import { activateFile, focusFileRow, moveHistoryFileFocus, plainEnter } from "./diffFileNavigation";
@@ -65,6 +67,7 @@
     fullWidthOneSided = false,
     onActivate,
     ciLink,
+    revealFavorite,
   }: {
     variant?: "commit" | "reflog" | "lost" | "series";
     inHistory?: boolean;
@@ -76,6 +79,7 @@
     alignReplacements?: boolean;
     fullWidthOneSided?: boolean;
     ciLink?: Snippet;
+    revealFavorite?: (id: string) => void;
     onActivate?: () => void;
     row: HistoryRow;
     childIds: string[];
@@ -220,7 +224,12 @@
     })(by, wrap);
   }
 
-  const popup = commitFilePopup(scope, () => id, () => ({
+  function fileFavorite(file: FileChange) {
+    return revealFavorite && variant === "commit" ? historyTarget(scope.favorites, row, file) : null;
+  }
+
+  const popup = commitFilePopup(scope, () => id, file => ({
+    favorites: revealFavorite ? favoriteMenu(scope, fileFavorite(file), revealFavorite) : undefined,
     summary: detail?.summary ?? row.summary,
     inHead: inHead ? inHead(id) : null,
     compare: file => {
@@ -419,6 +428,7 @@
     <CommitChanges {changes} {id} {color} bind:whole {ignoring} {find} {fullWidthOneSided}
       alignReplacements={alignReplacements && canAlignReplacements(row)}
       textFilters={variant === "commit"} {inHistory} {onUnshallow} {openFileMenu} menuPath={menu?.buttonPath ?? null}
+      fileActions={revealFavorite ? diffStar : undefined}
       filter={filterDiff ? { matches, count: shownFiles.length } : undefined} />
   </div>
 </div>
@@ -428,6 +438,11 @@
 {#if menu}
   <Menu x={menu.x} y={menu.y} alignRight={menu.alignRight} label={menu.label} entries={menu.entries} onClose={popup.close} />
 {/if}
+
+{#snippet diffStar(diff: FileDiff)}
+  {const target = $derived(fileFavorite(diff.file))}
+  {#if target}<FavoriteStar {target}/>{/if}
+{/snippet}
 
 {#snippet lineTotals()}
   {#if totals}
@@ -499,7 +514,13 @@
               {/snippet}
               {const fileKey = $derived(historyFileKey(id, file.path))}
               {const open = $derived(showDetails && tab === file.path)}
-              <FileListRow {fileKey} selected={open} target={file} change={file} counts={detail?.counted || known.has(file.path)}
+              {const target = $derived(fileFavorite(file))}
+              {#snippet star()}
+                {#if target}
+                  <FavoriteStar {target} placement="file" oncontextmenu={event => openFileMenu(event, file)}/>
+                {/if}
+              {/snippet}
+              <FileListRow actions={target ? star : undefined} {fileKey} selected={open} target={file} change={file} counts={detail?.counted || known.has(file.path)}
                 metadata={match} onclick={(e) => rowClick(e, file.path)} onkeydown={(event) => onFileKey(event, file.path)}
                 oncontextmenu={(e) => openFileMenu(e, file)} />
             {/snippet}
@@ -520,6 +541,8 @@
 {/snippet}
 
 <style>
+  :global(.diff-list-file:not(:hover,:focus-within) .favorite-star.file:not(.saved)),
+  .body :global(.bar:not(:hover,:focus-within) .favorite-star:not(.saved)) { opacity: 0; }
   .panel {
     position: absolute;
     inset: 0;

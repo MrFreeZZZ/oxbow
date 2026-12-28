@@ -1,8 +1,11 @@
 <script lang="ts">
   import { ask, open } from "@tauri-apps/plugin-dialog";
+  import FavoriteStar from "./lib/favorites/FavoriteStar.svelte";
+  import AddFavoriteSheet from "./lib/favorites/AddFavoriteSheet.svelte";
+  import { favoriteMenu, historyTarget } from "./lib/favorites/menu";
   import type { Destination } from "./lib/favorites/detail";
   import type FavoritesScreen from "./lib/favorites/FavoritesView.svelte";
-  import { newFavoritePosition, showFavoriteCommit } from "./lib/favorites/selectors";
+  import { newFavoritePosition, selectFavorites, showFavoriteCommit } from "./lib/favorites/selectors";
   import { keyOf } from "./lib/favorites/model";
   import { confirmDraftClose } from "./lib/favorites/drafts";
   import { settings, type RepoNotice } from "./lib/api";
@@ -179,7 +182,33 @@
   let favoritesView = $state<FavoritesScreen>();
   let favoritePosition = $state.raw(newFavoritePosition());
 
+  let pendingFavorite = $state<string>();
+
+  function revealFavorite(id: string) {
+    if (!scope.isActive() || !favorites.entry(id)) return;
+    sideShown = false;
+    resolving = false;
+    view = "favorites";
+    pendingFavorite = id;
+  }
+
+  // Wait for the lazy view to mount before expanding filters and focusing the target.
+  $effect(() => {
+    const id = pendingFavorite;
+    if (!id) return;
+    const visible = scope.isActive() && view === "favorites" && !showConflicts && !overviewShown;
+    if (visible && !favoritesView) return;
+    pendingFavorite = undefined;
+    if (visible) untrack(() => void favoritesView?.reveal(id));
+  });
+
+  function hiddenFavorite(id: string) {
+    const entry = favorites.entry(id);
+    return !!entry && !selectFavorites([entry], favorites.git.facts, favoritePosition.filters).matchCount;
+  }
+
   function forgetFavorites() {
+    pendingFavorite = undefined;
     favoritePosition = newFavoritePosition();
     favoriteActions.leave();
     favorites.dispose();
@@ -615,7 +644,7 @@
   $effect(() => {
     const current = loader.refsCurrent && reads?.tracking.phase === "ready";
     const snapshot = history;
-    untrack(() => favorites.history(snapshot, current));
+    untrack(() => favorites.history(snapshot, current, loader.rowsById));
   });
   $effect(() => confirm.showRelinkWarning(scope.isActive() && !overviewShown));
   const graphLabel = $derived(view === "stashes" ? (expanded ? "Show Stash List" : "Hide Stash List") : expanded ? "Show Graph" : "Hide Graph");
@@ -2314,6 +2343,7 @@
   /** Use the graph's highlighted row even when another commit is open in the diff. */
   function commitMenu(row: HistoryRow, picked: HistoryRow | null): MenuEntry[] {
     return commitMenuOf(row, {
+      favorites: favoriteMenu(scope, historyTarget(favorites, row), revealFavorite),
       history, ctx: branchCtx, selectedRow: picked, rowsById, headStack, run, copyText, copyMessage,
       openStack, openSplit, openFixes, openCompare, openChanges: showHistoryChanges, openStash, newChangelist,
       chooseBase: () => list?.chooseBase(row, base => openCompare(base, row.id)),
@@ -2904,7 +2934,7 @@
   bind:innerWidth={windowWidth}
   onfocus={() => { if (repoWorkOnFocus(scope.isActive())) { loader.cameBack(); if (ciAvailable && !document.hidden) void ci.refresh(); } }}
   onkeydowncapture={(event) => {
-    if (!scope.isActive() || event.isComposing || event.keyCode === 229 || !pressed("commit", event) || !commitShortcutBlocked()) return;
+    if (!scope.isActive() || favorites.form && !confirm.request || event.isComposing || event.keyCode === 229 || !pressed("commit", event) || !commitShortcutBlocked()) return;
     // A dialog or menu can act on Enter before the window's shortcut handler runs.
     event.preventDefault();
     event.stopPropagation();
@@ -2912,7 +2942,7 @@
   onmouseup={(event) => {
     if (!scope.isActive()) return;
     // A mouse's own Back and Forward buttons.
-    if ((event.button !== 3 && event.button !== 4) || !history || overviewShown || confirm.request || start.sheet) return;
+    if ((event.button !== 3 && event.button !== 4) || !history || overviewShown || favorites.form || confirm.request || start.sheet) return;
     event.preventDefault();
     if (event.button === 3) goBack();
     else goForward();
@@ -2930,7 +2960,7 @@
         return;
       }
     }
-    if (confirm.request && isImeEscape(event)) return;
+    if (favorites.form || confirm.request && isImeEscape(event)) return;
     // Menu handles Escape on the same window; its listener may run after this one.
     if (event.key === "Escape" && document.querySelector('[role="menu"]:not([inert] *)')) return;
     if (windowShortcut(event)) return;
@@ -3073,7 +3103,7 @@
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
       <div class="side-catcher" onclick={() => (sideShown = false)}></div>
     {/if}
-    <Sidebar bind:this={sidebar} {repo} {history} {reads} {changesPhase} onRetry={retryRead} {selectedRow} showingChanges={onChanges} ctx={branchCtx!} onOpen={chooseRepo} onOpenPath={load} onWelcome={showRepositories}
+    <Sidebar {revealFavorite} bind:this={sidebar} {repo} {history} {reads} {changesPhase} onRetry={retryRead} {selectedRow} showingChanges={onChanges} ctx={branchCtx!} onOpen={chooseRepo} onOpenPath={load} onWelcome={showRepositories}
       onPick={(id, missing, { keepSidebarOpen, openFileList } = {}) => {
         if (!keepSidebarOpen) sideShown = false;
         pick(id, missing, openFileList);
@@ -3630,7 +3660,12 @@
               onUnshallow={history.defaultRemote ? () => run(unshallowRequest(history!.defaultRemote!)) : null}
               onClearSearch={() => search.clear()}
               pointed={lens.pointed}
-            />
+            >
+              {#snippet favorite(row)}
+                {const target = $derived(historyTarget(favorites, row))}
+                {#if target}<FavoriteStar {target} placement="graph"/>{/if}
+              {/snippet}
+            </HistoryList>
           {/key}
         </section>
         {#if !detailsChrome.detailsHidden || showInlineFiles}
@@ -3730,7 +3765,7 @@
               />
             {/if}
             {#each commitPanels as row (row.id)}
-              <CommitPanel alignReplacements fullWidthOneSided {row} childIds={childrenOf.get(row.id) ?? []} lookup={(id) => rowsById.get(id)} onSelect={chainJump} trunk={history.trunk} remotes={history.remotes} localTags={history.localTags} {version}
+              <CommitPanel {revealFavorite} alignReplacements fullWidthOneSided {row} childIds={childrenOf.get(row.id) ?? []} lookup={(id) => rowsById.get(id)} onSelect={chainJump} trunk={history.trunk} remotes={history.remotes} localTags={history.localTags} {version}
                 panelActions={panelLabel ? undefined : panelActions}
                 searchNote={panelLabel ? undefined : searchNote}
                 inHistory={showInlineFiles && (!focusIds || focusIds.has(row.id) || outsideMatchId === row.id)}
@@ -3813,6 +3848,11 @@
       onClose={() => (fixing = null)}
     />
   {/if}
+{/if}
+{#if favorites.form && repo}
+  {#key favorites.form}
+    <AddFavoriteSheet form={favorites.form} repo={repo.name} reveal={revealFavorite} hidden={hiddenFavorite}/>
+  {/key}
 {/if}
 <ConfirmSheet
   repo={repo?.name ?? ""}

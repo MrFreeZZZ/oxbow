@@ -5,8 +5,9 @@
   import type { FavoriteEntry } from "../types";
   import FavoriteNoteEditor from "./FavoriteNoteEditor.svelte";
 
-  let { entry, hidden, reveal }: {
+  let { entry, hidden, reveal, close }: {
     entry: FavoriteEntry;
+    close?: () => void;
     hidden: (id: string) => boolean;
     reveal: (id: string) => void;
   } = $props();
@@ -14,7 +15,7 @@
   const { favorites, favoriteActions, isActive } = useRepoScope();
   const { drafts } = favorites;
   const id = $derived(entry.id);
-  const draft = $derived(drafts.get(id));
+  const draft = $derived(!close && favorites.form?.id === id ? undefined : drafts.get(id));
   const conflict = $derived(drafts.conflict(id));
   const moved = $derived(drafts.relinked.get(id));
   const taken = $derived(draft?.removed && favorites.index.entryFor(entry.key));
@@ -23,6 +24,7 @@
   let busy = $state(false);
 
   async function finish() {
+    if (close) { close(); return; }
     await tick();
     if (isActive()) trigger?.focus({ preventScroll: true });
   }
@@ -36,7 +38,7 @@
         test: () => hidden(saved), show: () => reveal(saved),
       });
     busy = false;
-    if (ok) await finish();
+    if (ok && !drafts.get(saved)) await finish();
     else await editor?.focus();
   }
 
@@ -46,10 +48,11 @@
   }
 </script>
 
-<section>
+<section class={{ sheet: !!close }}>
   <div class="line">
     <strong>Personal note</strong>
-    {#if !draft}
+    {#if close && entry.note}<small>Clear to remove the note</small>{/if}
+    {#if !draft && !close}
       <button bind:this={trigger} class="button text mini" onclick={() => favorites.editNote(id, "card")}>
         <LucideIcon name={entry.note ? "pencil" : "plus"} size={13}/>{entry.note ? "Edit" : "Add Note"}
       </button>
@@ -75,7 +78,7 @@
         </div>
       </div>
     {/if}
-    <FavoriteNoteEditor bind:this={editor} {draft} {busy} {save} {cancel} active={isActive}
+    <FavoriteNoteEditor sheet={!!close} bind:this={editor} {draft} {busy} {save} {cancel} active={isActive}
       error={taken ? "Already in Favorites. Copy your draft before discarding it." : undefined}
       clearing={!!entry.note} update={patch => drafts.update(id, patch)}/>
   {:else}
@@ -92,6 +95,7 @@
     border-radius: var(--radius-l);
     padding: 9px 12px 12px;
   }
+  .sheet { margin: 0; padding: 0; background: transparent; border: 0; }
   .line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   strong, .line span { flex: 1; }
   small { display: block; margin-top: 5px; font-size: var(--text-caption); color: var(--text2); }

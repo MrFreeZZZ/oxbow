@@ -176,3 +176,24 @@ test("headers belong to the following row and expanded blocks to the preceding r
     for (let pixel = start; pixel < top; pixel++) assert.equal(historyIndexAt(pixel, 20, 5, gaps, headers), index);
   }
 });
+
+test("History rows and inline paths require a real commit, including when a working row has a full ID", async () => {
+  const { historyTarget } = await import("../src/lib/favorites/menu.ts");
+  const { Store, snapshot } = await import("./favoritesFixture.ts");
+  const { WORKTREE_ID } = await import("../src/lib/types.ts");
+  const state = new Store({ favorites: async () => snapshot(), changeFavorite: async () => assert.fail() });
+  await state.open();
+  const id = "e".repeat(40);
+  state.history({ head: { branch: null, commit: id }, refs: [], problems: [] }, true);
+  const row = { id, summary: "Rename", authorName: "Ada", time: 12, labels: [], worktree: null };
+  const path = "src/New.ts";
+  for (const invalid of [{ ...row, id: WORKTREE_ID }, { ...row, labels: [{ kind: "stash" as const }] },
+      ...["staged", "unstaged", "untracked", "conflicted"].map(field => ({ ...row, worktree: { [field]: 1 } }))]) {
+    assert.equal(historyTarget(state, invalid), null);
+    assert.equal(historyTarget(state, invalid, { path, status: "modified" }), null);
+  }
+  for (const status of ["conflicted", "untracked"] as const) assert.equal(historyTarget(state, row, { path, status }), null);
+  for (const status of ["deleted", "renamed", "modified"] as const) {
+    assert.deepEqual(historyTarget(state, row, { path, status }), { key: { kind: "file", path }, label: path, sourceOid: id });
+  }
+});

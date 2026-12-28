@@ -1,4 +1,7 @@
 <script lang="ts">
+  import FavoriteStar from "./favorites/FavoriteStar.svelte";
+  import { branchTarget, favoriteMenu } from "./favorites/menu";
+  import { openMenuWithKey } from "./changesMenu";
   import { tick } from "svelte";
   import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
   import Spinner from "./Spinner.svelte";
@@ -87,6 +90,7 @@
     run,
     view,
     onView,
+    revealFavorite,
     onCi,
     onChanges,
     onPickStash,
@@ -125,6 +129,7 @@
     /** The screen shown next to the sidebar. */
     view: "history" | "favorites" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "reviews" | "ci" | "browse";
     onCi: (status: "" | "running" | "latest") => void;
+    revealFavorite?: (id: string) => void;
     onView: (view: "history" | "favorites" | "stashes" | "oplog" | "local" | "reviews") => void;
     /** Open the uncommitted changes in the details panel, next to History. */
     onChanges: () => void;
@@ -377,6 +382,12 @@
     }
   }
 
+  function branchFavorites(entries: MenuEntry[], ref: RefInfo) {
+    if (!revealFavorite) return;
+    const items = favoriteMenu(scope, branchTarget(scope.favorites, ref), revealFavorite);
+    if (items.length) entries.push({ kind: "sep" }, ...items);
+  }
+
   /** The right-click menu of a local branch. */
   function branchMenu(event: MouseEvent, ref: RefInfo) {
     const isHead = ref.name === history.head.branch;
@@ -400,6 +411,7 @@
     if (!isHead) entries.push(compareItem("local", ref.name));
     entries.push(item("Copy Name", menuIcons.copy, () => copy(ref.name)), browseItem(ref));
 
+    branchFavorites(entries, ref);
     const sharing = isHead ? [] : mergeItems(ref);
     if (isHead && upstreamOf(ref)) {
       sharing.push(
@@ -522,6 +534,7 @@
     const entries: MenuEntry[] = [{ kind: "header", label: `${ref.name}${author ? ` · ${author}` : ""}` }, ...checkoutItems(row)];
     entries.push(compareItem("remote", ref.name));
     entries.push({ kind: "item", label: "Copy Name", icon: menuIcons.copy, run: () => copy(ref.name) }, browseItem(ref));
+    branchFavorites(entries, ref);
     const sharing = mergeItems(ref);
     const project = github.gitlab.find((p) => p.remote === ref.remote);
     if (project && !row.locals.length && short !== "HEAD" && short !== history.trunk) {
@@ -836,6 +849,8 @@
 {#snippet remoteRows(key: string, rows: RemoteBranchRow[])}
   {const leads = $derived(sharedLeads(rows.map(rb => rb.short)))}
   {#each shown(key, rows) as rb (rb.ref.name)}
+    {const target = $derived(revealFavorite && branchTarget(scope.favorites, rb.ref))}
+    <div class={["branch-row", { stars: !!revealFavorite }]}>
     <button
       class={["item nested", { "menu-open": menu?.ref === rb.ref.name || lens.pointedRef === rb.ref.name }]}
       data-ref={rb.ref.name}
@@ -845,6 +860,7 @@
       data-tooltip="{rb.ref.name}{rb.locals.length ? ` · Local: ${rb.locals.map(l => l.name).join(", ")}` : ''}{rb.author ? ` · ${rb.author}` : ''}{rb.time ? ` · ${shortTime(rb.time)}` : ''}"
       onclick={() => focus(rb.ref)}
       ondblclick={(e) => doubleClickRemote(e, rb)}
+      onkeydown={e => openMenuWithKey(e)}
       oncontextmenu={(e) => remoteMenu(e, rb)}
     >
       <LucideIcon name="git-branch" size={14} />
@@ -853,6 +869,10 @@
            tooltip has the author. -->
       <span class="meta when">{rb.time ? shortTime(rb.time) : firstName(rb.author)}</span>
     </button>
+    {#if target}
+      <FavoriteStar {target} placement="sidebar" oncontextmenu={event => remoteMenu(event, rb)}/>
+    {/if}
+    </div>
   {/each}
   {@render more(key, rows)}
 {/snippet}
@@ -977,6 +997,8 @@
         {const head = $derived(b.ref.name === history.head.branch || busy?.branch === b.ref.name)}
         {const tracking = $derived(branchTracking(history, b.ref))}
         {const selected = $derived(sameSidebarRef(b.ref, focused))}
+        {const target = $derived(revealFavorite && branchTarget(scope.favorites, b.ref))}
+        <div class={["branch-row", { stars: !!revealFavorite }]}>
         <button
           class={["item local-branch", {
             "branch-selected": selected,
@@ -998,6 +1020,7 @@
           })}
           onclick={(event) => { if (event.detail <= 1) focus(b.ref); }}
           ondblclick={() => b.ref.name !== history.head.branch && run(switchRequest(ctx, b.ref.name))}
+          onkeydown={e => openMenuWithKey(e)}
           oncontextmenu={(e) => branchMenu(e, b.ref)}
         >
           <span class="dot" style:background={lane(b.color)}></span>
@@ -1017,6 +1040,10 @@
             <span class="sidebar-count"><BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} /></span>
           {/if}
         </button>
+        {#if target}
+          <FavoriteStar {target} placement="sidebar" oncontextmenu={event => branchMenu(event, b.ref)}/>
+        {/if}
+        </div>
       {/each}
       {@render more("branches", branches)}
     </SidebarSection>
@@ -1541,6 +1568,10 @@
   .retry:disabled {
     color: var(--text2);
   }
+  .branch-row { position: relative; }
+  .branch-row.stars .item { padding-right: 32px; }
+  .branch-row:not(:hover,:focus-within) :global(.favorite-star) { opacity: 0; }
+  .branch-row:not(:hover,:focus-within) :global(.favorite-star.saved) { opacity: .7; }
   .item.nested {
     padding-left: 30px;
   }

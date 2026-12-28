@@ -5,8 +5,10 @@
   import type { Draft } from "./drafts";
   import { favoriteNote } from "./model";
 
-  let { draft, clearing, update, save, cancel, busy = false, error, active }: {
-    draft: Draft;
+  let { draft, clearing, update, save, cancel, busy = false, error, active, adding = false, sheet = false }: {
+    draft: Pick<Draft, "text" | "start" | "end" | "direction" | "removed">;
+    adding?: boolean;
+    sheet?: boolean;
     clearing: boolean;
     update: (patch: Partial<Pick<Draft, "text" | "start" | "end" | "direction">>) => void;
     save: () => void;
@@ -56,23 +58,24 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (editor shortcuts include its buttons) -->
 <form onkeydown={key} onsubmit={event => { event.preventDefault(); if (!blocked) save(); }}>
-  <textarea aria-label="Personal note" rows="4" bind:this={field} value={draft.text}
+  <textarea readonly={busy && adding} aria-label="Personal note" rows="4" bind:this={field} value={draft.text}
     oncompositionstart={() => composing = true} oncompositionend={() => composing = false}
     oninput={() => remember(true)} onselect={() => remember()} onkeyup={() => remember()}
     onclick={() => remember()} onblur={() => remember()}
     placeholder="What would you like to remember?"></textarea>
   {#if error}<p role="alert">{error}</p>{/if}
+  {#if sheet}<small class="privacy">Private · Only on this device</small>{/if}
   <div class="buttons">
     <small class={{ over: note.tooLong }} aria-live="polite">
       {#if note.showCount}{note.bytes.toLocaleString()} / 16,384 bytes
       {:else if clearing && !note.text && !draft.removed}Save to remove the note and keep the favorite.{/if}
     </small>
-    <button class="button small" type="button" disabled={busy || composing} onclick={cancel}>
+    <button class={sheet ? "button" : "button small"} type="button" disabled={busy || composing} onclick={cancel}>
       {draft.removed ? "Discard Draft" : "Cancel"}
     </button>
-    <button class="button small quiet" type="submit" disabled={blocked}
+    <button class={sheet ? "button primary" : "button small quiet"} type="submit" disabled={blocked}
       data-tooltip={note.tooLong ? "Personal notes can be up to 16 KiB." : keys("Mod+Enter")}>
-      {draft.removed ? "Restore to Favorites" : "Save"}
+      {draft.removed ? "Restore to Favorites" : adding ? "Add to Favorites" : "Save"}
     </button>
   </div>
 </form>
@@ -95,5 +98,6 @@
   textarea:focus { background: var(--field-focus-bg); box-shadow: var(--focus-ring); outline: none; }
   .buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
   small { flex: 1; min-width: 115px; font-size: var(--text-caption); color: var(--text2); }
+  .privacy { display: block; margin-bottom: 14px; }
   p, .over { color: var(--red); }
 </style>

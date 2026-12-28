@@ -9,7 +9,7 @@
   import CommitChanges from "../CommitChanges.svelte";
   import Menu from "../Menu.svelte";
   import type { FavoriteDisplay } from "./detail";
-  import { cardMenu } from "./menu";
+  import { favoriteMenu, fileTarget } from "./menu";
   import FavoriteStar from "./FavoriteStar.svelte";
 
   let { id, summary, row, version, color, display, find, reveal, compare, split, onUnshallow }: {
@@ -47,13 +47,13 @@
   });
 
   function target(file: FileChange) {
-    return { key: { kind: "file", path: file.path }, label: file.path, sourceOid: id } as const;
+    return fileTarget(favorites, id, file);
   }
 
   const popup = commitFilePopup(scope, () => id, file => ({
     summary: changes.detail?.summary ?? summary,
     inHead: favorites.git.inHead, compare, split,
-    favorites: cardMenu(scope, target(file), reveal),
+    favorites: favoriteMenu(scope, target(file), reveal, "card"),
   }));
   const menu = $derived(popup.menu);
   $effect(() => {
@@ -68,7 +68,8 @@
     {onUnshallow} openFileMenu={popup.openFileMenu} menuPath={menu?.buttonPath ?? null}
     displayMemory={display}>
     {#snippet fileActions(diff)}
-      <FavoriteStar target={target(diff.file)} {reveal}/>
+      {const favorite = $derived(target(diff.file))}
+      {#if favorite}<FavoriteStar target={favorite} {reveal}/>{/if}
     {/snippet}
   </CommitChanges>
 </div>

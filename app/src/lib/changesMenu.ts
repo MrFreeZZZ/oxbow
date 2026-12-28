@@ -231,7 +231,8 @@ export function commitFileMenu(scope: RepoScope, repo: string, file: FileChange,
   if (split) entries.push({ kind: "item", label: "Split into a New Commit…", icon: menuIcons.split, run: () => split(file.path) });
   const changes = commitFileEntries(scope, file, commit, ctx, "changes");
   if (changes.length) entries.push({ kind: "sep" }, ...changes);
-  if (ctx.favorites?.length) entries.push({ kind: "sep" }, ...ctx.favorites);
+  if (ctx.favorites?.length && scope.favorites.validOid(commit) && file.status !== "untracked" && file.status !== "conflicted")
+    entries.push({ kind: "sep" }, ...ctx.favorites);
   return { entries, label: `${name} menu` };
 }
 

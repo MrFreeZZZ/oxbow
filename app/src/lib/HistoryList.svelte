@@ -40,6 +40,7 @@
     expandedIds,
     filterTriggers,
     files,
+    favorite,
     menuFor,
     linkFor,
     copyLink,
@@ -63,6 +64,7 @@
     filterTriggers?: ReadonlyMap<string, Snippet>;
     expandedIds?: ReadonlySet<string>;
     files?: Snippet<[HistoryRow, HistoryFilesViewport, HistoryFileTitle]>;
+    favorite?: Snippet<[HistoryRow]>;
     /** Entries of a commit's right-click menu; none, no menu. */
     menuFor: (row: HistoryRow, picked: HistoryRow | null) => MenuEntry[];
     linkFor: (id: string) => Promise<string | null>;
@@ -695,7 +697,7 @@
     if (rows[0]) onSelect(rows[0].id);
   }
 
-  const rowActions = ".new-list, .commit-link, .open-changes";
+  const rowActions = ".new-list, .commit-link, .open-changes, .favorite-star:not(:disabled)";
   function onKey(event: KeyboardEvent) {
     if (event.defaultPrevented) return;
     const target = event.target;
@@ -1047,7 +1049,7 @@
                   {row.summary}
                 {/if}
               </span>
-              {#if row.worktree}{@render newList()}{/if}
+              {#if row.worktree}{@render newList()}{:else}{@render favorite?.(row)}{/if}
             </span>
             <span class={["meta", { "auto-fit": !compact && !row.worktree }]}>
               {#if pill && pill !== "testing"}
@@ -1888,6 +1890,7 @@
   .row.pointed {
     background: var(--flash);
   }
+  .row:not(:hover,:focus-within) :global(.favorite-star:not(.saved)) { opacity: 0; }
   .summary {
     font-size: var(--text-body);
     font-weight: 500;

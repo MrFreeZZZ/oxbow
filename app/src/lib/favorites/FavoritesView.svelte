@@ -2,8 +2,12 @@
   import { tick, untrack } from "svelte";
   import { DETAILS_PANEL_MIN as min } from "../detailsChrome";
   import { detailsChrome, resizeDetailsChrome, setPanelWidth } from "../detailsChrome.svelte";
-  import { switchRequest } from "../branches";
-  import { linkedBranch, type CardActions, type Destination } from "./detail";
+  import { remoteCheckoutRequest, switchRequest } from "../branches";
+  import { revealLabel } from "../changesMenu";
+  import { shortId } from "../format";
+  import { workingFileAction } from "../openFile";
+  import { openWorkingFile, watchWorkingFiles } from "../openFile.svelte";
+  import { branchCommands, fileCommands, linkedBranch, type CardActions, type Destination } from "./detail";
   import FavoriteDetail from "./FavoriteDetail.svelte";
   import LucideIcon from "../LucideIcon.svelte";
   import Menu, { type MenuEntry } from "../Menu.svelte";
@@ -11,6 +15,7 @@
   import Spinner from "../Spinner.svelte";
   import type { FavoriteSnapshot, FavoriteSort, History } from "../types";
   import { branchKey, keyOf } from "./model";
+  import { favoriteMenu } from "./menu";
   import FavoriteList from "./FavoriteList.svelte";
   import {
     favoriteCount, favoriteRow, favoriteSelection, firstFavorite, kinds, revealFavorite, selectFavorites,
@@ -178,6 +183,40 @@
     return target(item.id) ? undefined : "Checking this favorite…";
   }
 
+  // The card and both list menu triggers follow the same selected object, also in list-only mode.
+  const pathOnHead = $derived(active?.key.kind === "file" && target(active.id) ? active.key.path : null);
+  const statusOf = watchWorkingFiles(scope, () => pathOnHead ? [pathOnHead] : []);
+  const commands = $derived.by(() => {
+    const item = active;
+    if (!item || item.removed) return [];
+    const { id, key } = item;
+    const oid = target(id);
+    const version = favorites.gitVersion;
+    const current = () => visible && version === favorites.gitVersion && git.selected === id && selected === id && target(id) === oid &&
+      !!active && keyOf(active.key) === keyOf(key);
+    if (key.kind === "branch" && oid) {
+      const source = history.refs.find(r => branchKey(r)?.ref === key.ref && r.target === oid);
+      if (!source) return [];
+      return branchCommands(source, history, favorites.index, (ref, linked) => {
+        if (!current()) return;
+        void actions.run(ref.kind === "local" ? switchRequest(scope, actions.ctx, ref.name)
+          : remoteCheckoutRequest(scope, actions.ctx, ref, item.fact?.author ?? "", linked));
+      }, (base, ref) => { if (current()) actions.compare(base, ref); });
+    }
+    if (key.kind !== "file") return [];
+    const { path } = key;
+    const working = workingFileAction(statusOf(path), false);
+    const alternative = item.fact?.status === "missing" && git.selected === id && !git.loading ? git.alternative : null;
+    return fileCommands({
+      revealLabel,
+      open: () => { if (current()) openWorkingFile(scope, path); },
+      reveal: () => { if (current()) scope.api.revealFile(path).catch(err => confirm.fail(err)); },
+      copy: () => copy(path, "Copied path."),
+      browse: () => { if (current() && oid) nav.openBrowse(oid, history.head.branch ?? shortId(oid), path); },
+      switchBranch: () => { if (current()) void switchFile(item); },
+    }, !!oid, working, alternative?.ref ?? null);
+  });
+
   const action = (item: FavoriteRow) => item.key.kind === "file" ? "Show File History" : "Show in History";
   type Popup = { opener: HTMLElement; anchor?: HTMLElement; x?: number; y?: number; entries: MenuEntry[]; id?: string };
   let menu = $state.raw<Popup | null>(null);
@@ -204,18 +243,26 @@
     event.preventDefault();
     if (item.removed) return;
     select(item.id, false);
+    git.show(item.id);
+    open(event, [], anchor, item.id);
+  }
+
+  const menuEntries = $derived.by(() => {
+    if (!menu?.id || !active || active.id !== menu.id) return menu?.entries ?? [];
+    const item = active;
     const { key, id } = item;
-    const value = key.kind === "file" ? key.path : key.kind === "commit" ? key.oid : key.ref;
-    const label = key.kind === "file" ? "Copy Path" : key.kind === "commit" ? "Copy SHA" : "Copy Ref";
-    open(event, [
+    const entries: MenuEntry[] = [
       { kind: "item", label: action(item), off: !target(id), detail: disabledReason(item),
         icon: key.kind === "file" ? "file-clock" : "history", run: () => show(item) },
-      { kind: "item", label, icon: "copy", run: () => copy(value, "Copied to clipboard.") },
-      { kind: "sep" },
-      { kind: "item", label: "Remove from Favorites", icon: "star", off: key.kind === "branch" && !favorites.refsReady,
-        run: () => { const entry = favorites.entry(id); if (entry && keyOf(entry.key) === keyOf(key)) void favoriteActions.remove(id); } },
-    ], anchor, id);
-  }
+      ...commands,
+    ];
+    if (key.kind !== "file") entries.push({
+      kind: "item", label: key.kind === "commit" ? "Copy SHA" : "Copy Ref", icon: "copy",
+      run: () => copy(key.kind === "commit" ? key.oid : key.ref, "Copied to clipboard."),
+    });
+    entries.push({ kind: "sep" }, ...favoriteMenu(scope, item, reveal, "list"));
+    return entries;
+  });
 
   $effect(() => {
     if (!menu?.id) return;
@@ -339,7 +386,7 @@
           }}></button>
       {/if}
       {#key item.id}
-        <FavoriteDetail {item} {history} {actions} {narrow} {toList} {copy} {reveal} {retry} {switchFile}
+        <FavoriteDetail {item} {history} {actions} {narrow} {toList} {commands} {reveal} {retry}
           find={filters.query?.trim() || null}
           reason={disabledReason(item)} show={() => show(item)}
           hidden={id => !order.includes(id)}
@@ -354,7 +401,7 @@
 </div>
 
 {#if menu}
-  <Menu label="Favorite actions" entries={menu.entries} anchor={menu.anchor} belowAnchor={!!menu.anchor}
+  <Menu label="Favorite actions" entries={menuEntries} anchor={menu.anchor} belowAnchor={!!menu.anchor}
     alignRight={!!menu.anchor} x={menu.x} y={menu.y} onClose={close}/>
 {/if}
 

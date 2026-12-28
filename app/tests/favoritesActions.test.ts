@@ -577,3 +577,23 @@ test("restoring an externally deleted card sends the original storage entry with
   assert.deepEqual(calls[0].change, { kind: "restoreDraft", entry, note: "keep me" });
   assert.equal(drafts.get(entry.id), undefined);
 });
+
+test("Show on a concurrent add asks before discarding the exact draft and never writes to the winner", async () => {
+  const { state, actions, db, calls, drafts, questions } = fixture();
+  await state.open();
+  const form = state.form = { target: { key: entry.key, label: "A" }, version: state.gitVersion };
+  drafts.addText = "keep this";
+  db.agree = async () => false;
+  assert.equal(await actions.showExisting(form, entry.id), false);
+  assert.equal(drafts.addText, "keep this");
+  assert.equal(questions.length, 1);
+  db.agree = async () => { drafts.addText = "newer"; return true; };
+  assert.equal(await actions.showExisting(form, entry.id), false);
+  assert.equal(drafts.addText, "newer");
+  db.agree = async () => true;
+  assert.equal(await actions.showExisting(form, entry.id), true);
+  assert.equal(state.drafts.addText, "");
+  assert.equal(state.form, null);
+  assert.equal(state.entry(entry.id)?.note, "mine");
+  assert.deepEqual(calls, []);
+});

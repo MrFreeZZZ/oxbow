@@ -37,6 +37,12 @@ export class FavoriteActions {
     this.#active = active;
   }
 
+  onScreen() {
+    const session = this.#state.session;
+    const screen = this.#screen;
+    return () => !!session && session === this.#state.session && screen === this.#screen && this.#active();
+  }
+
   leave() {
     this.#screen++;
     if (this.#toast && this.#confirm.toast?.id === this.#toast) this.#confirm.dismiss();
@@ -82,9 +88,8 @@ export class FavoriteActions {
       if ((!busy.key && !busy.id) || (!lock.key && !lock.id) || (lock.id && lock.id === busy.id) ||
           (lock.key && busy.key && state.sameStar(lock.key, busy.key))) return false;
     }
-    const session = state.session;
-    const screen = this.#screen;
-    const current = () => session === state.session && screen === this.#screen && this.#active();
+    const current = this.onScreen();
+    if (!current()) return false;
     this.#busy.add(lock);
     try {
       return await run(current);
@@ -117,9 +122,7 @@ export class FavoriteActions {
   }
 
   #validTarget(key: FavoriteKey, target: Target) {
-    return keyOf(target.key) === keyOf(key)
-      && (key.kind !== "commit" || this.#state.validOid(key.oid))
-      && (target.sourceOid === undefined || (key.kind === "file" && this.#state.validOid(target.sourceOid)));
+    return keyOf(target.key) === keyOf(key) && this.#state.validTarget(target);
   }
 
   toggle(key: FavoriteKey, target: Target = targetFor(key), openCard?: (id: string) => void) {
@@ -151,6 +154,23 @@ export class FavoriteActions {
       });
       return true;
     });
+  }
+
+  async showExisting(form: NonNullable<FavoritesState["form"]>, id: string) {
+    const state = this.#state;
+    const text = state.drafts.addText;
+    const current = this.onScreen();
+    const matches = () => current() && state.form === form && !form.id && state.status === "ready" &&
+      state.index.entryFor(form.target.key)?.id === id && state.drafts.addText === text;
+    if (!matches()) return false;
+    if (text && !await this.#ask({
+      title: "Discard Unsaved Note?", button: "Discard and Show",
+      body: ["This item was added in another tab. Do you really want to discard your unsaved note and show the existing favorite?"],
+    }, async () => {})) return false;
+    if (!matches()) return false;
+    state.drafts.addText = "";
+    state.form = null;
+    return true;
   }
 
   saveNote(id: string, expectedNoteRevision: number, input: string, hidden?: { test: () => boolean; show: () => void }) {
@@ -191,6 +211,7 @@ export class FavoriteActions {
     return this.#run({ id, key: entry?.key }, async current => {
       if (!entry) return false;
       if (entry.key.kind === "branch" && !state.refsReady) return false;
+      const version = state.gitVersion;
       const linked = entry.key.kind === "branch" && state.index.linkedRef(entry.key.ref);
       const other = linked && state.index.entryFor({ kind: "branch", ref: linked });
       const partner = other && other.id !== id ? other : null;
@@ -198,7 +219,7 @@ export class FavoriteActions {
       const draft = state.drafts.get(id);
       const revision = draft && dirty(draft) ? state.revision : undefined;
       const write = async () => {
-        if (entry.key.kind === "branch" && (!state.refsReady || linked !== state.index.linkedRef(entry.key.ref))) throw conflict;
+        if (!current() || entry.key.kind === "branch" && (!state.refsReady || version !== state.gitVersion || linked !== state.index.linkedRef(entry.key.ref))) throw conflict;
         await state.apply({ kind: "remove", id }, revision);
         if (draft) state.drafts.discardRemoved(id, draft);
       };

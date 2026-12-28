@@ -23,6 +23,7 @@ import { dropsPushed, lockedCommit, lockedNote, protectedHead } from "./protect"
 
 /** What the menu needs from the window: the repository as shown, and what its items do. */
 export interface CommitMenuApp {
+  favorites?: MenuEntry[];
   history: History | null;
   ctx: BranchContext | null;
   selectedRow: HistoryRow | null;
@@ -118,12 +119,17 @@ export function commitMenu(scope: RepoScope, row: HistoryRow, app: CommitMenuApp
   }
   const stash = history.stashes.find((s) => s.id === row.id);
   if (stash) return withViewing(stashMenu(scope, ctx, stash, run, (text) => copyText(text, `Copied ${text.length > 40 ? "it" : text}.`), app.openStash));
+  const favorites = app.favorites?.length && scope.favorites.validOid(row.id) &&
+    !row.labels.some(label => label.kind === "stash") ? app.favorites : null;
+  if (favorites) viewing.push({ kind: "sep" }, ...favorites);
   const item = (label: string, icon: LucideName, act: () => void, danger = false): MenuEntry => ({ kind: "item", label, icon, run: act, danger });
   if (history.bisect) return withViewing(bisectMenu(scope, row, ctx, item, history, app));
   const isHead = row.id === history.head.commit;
   const here = history.head.branch ?? "HEAD";
   const entries: MenuEntry[] = [{ kind: "header", label: `${row.id.slice(0, 7)} · ${row.summary}` }];
-  entries.push(...viewing, copyMenu(row, app), browseItem(row, item, app));
+  entries.push(...viewing);
+  if (favorites) entries.push({ kind: "sep" });
+  entries.push(copyMenu(row, app), browseItem(row, item, app));
   const group = (items: MenuEntry[]) => {
     if (items.length) entries.push({ kind: "sep" }, ...items);
   };

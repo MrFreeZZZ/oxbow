@@ -10,7 +10,7 @@
   import type { FavoriteDisplay } from "./detail";
   import FavoritePager from "./FavoritePager.svelte";
   import FavoriteStar from "./FavoriteStar.svelte";
-  import { cardMenu } from "./menu";
+  import { favoriteMenu, historyTarget } from "./menu";
 
   let { branch, color, display, reveal, jump }: {
     branch: boolean;
@@ -49,15 +49,13 @@
     });
   });
 
-  function target(c: CompareCommit) {
-    return { key: { kind: "commit", oid: c.id }, label: c.summary, author: c.authorName, commitTime: c.time } as const;
-  }
-
   function context(event: MouseEvent, c: CompareCommit) {
     event.preventDefault();
+    const target = historyTarget(favorites, c);
+    if (!target) return;
     menu = { x: event.clientX, y: event.clientY, entries: [
       { kind: "item", label: "Show in History", icon: "history", run: () => jump(c.id) },
-      { kind: "sep" }, ...cardMenu(scope, target(c), reveal),
+      { kind: "sep" }, ...favoriteMenu(scope, target, reveal, "card"),
     ] };
   }
 </script>
@@ -65,7 +63,8 @@
 <div bind:this={root}>
   <h3>{label}</h3>
   {#each items.slice(0, limit) as commit (commit.id)}
-    {#if favorites.validOid(commit.id)}
+    {const target = $derived(historyTarget(favorites, commit))}
+    {#if target}
       <!-- Both buttons dispatch the same bubbling contextmenu on Shift+F10. -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="related" oncontextmenu={event => context(event, commit)}>
@@ -81,7 +80,7 @@
           </span>
           <code>{shortId(commit.id)}</code>
         </button>
-        <FavoriteStar target={target(commit)} {reveal}/>
+        <FavoriteStar {target} {reveal}/>
       </div>
     {/if}
   {/each}
