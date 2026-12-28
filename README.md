@@ -48,6 +48,14 @@ Right-click a commit and choose **Browse Files at This Commit**. Switch to **Con
 
 If you know when a bug was absent and when it appeared, start **Bisect** with those two commits. Mark each revision **Good** or **Bad**, or **Skip** one you can’t test.
 
+### Save commits, branches and files
+
+Click the star beside a commit, branch or file in a commit to save it. Choose **Add note…** in the notification, or open **Favorites** under **Workspace** to search your notes and review changes. Use **Add** there to pick a file from the current branch.
+
+Linked worktrees share favorites. A separate clone has its own list. Oxbow stores your notes locally on this device, outside Git, without encrypting them. Removing a repository from Recents keeps its favorites. Use **Clear Favorites…** to remove them from all linked worktrees.
+
+If a branch disappears, a path is missing from the current branch or a commit leaves the history, the note stays in **Favorites**. Select **Unavailable** to find the entry. Use **Relink** to choose a replacement and keep the note and original date. A favorite does not prevent Git from pruning an unreachable commit.
+
 ## Security
 
 If Oxbow asks whether you trust a repository, choose **Open Restricted** to disable the listed hooks and settings. Your own Git settings still apply. By default, Oxbow shows the Git command before a risky operation so you can review it before confirming.

@@ -16,6 +16,7 @@ import { reviewFileScenarios } from "./reviewFiles.mjs";
 import { stashWidthScenarios } from "./stashWidths.mjs";
 import { operationLogScenarios, savedFilesScenario, standaloneFiles } from "./operationLog.mjs";
 import customComparison from "./custom-comparison.mjs";
+import favorites from "./favorites.mjs";
 import fileHistoryCompare from "./file-history-compare.mjs";
 import themes from "./themes.mjs";
 import { bareGit, git, read, rebaseInConflict, repo, submodulesOneFails, withWorktree, write } from "./fixtures.mjs";
@@ -626,6 +627,7 @@ export const SCENARIOS = [
   ...commitTemplateScenarios,
   fileHistoryCompare,
   customComparison,
+  favorites,
   {
     name: "Commit restores the overview with empty Staged and lists Amend paths once",
     async run(ctx) {

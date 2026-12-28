@@ -146,3 +146,55 @@ export function comparisonConflict(dir, file) {
   execFileSync("git", ["update-index", "--index-info"], { cwd: dir, env: ENV, input: entries.join("\n") + "\n" });
   write(dir, file, "<<<<<<< ours\nhead 1\n=======\nindex 2\n>>>>>>> theirs\n");
 }
+
+// A real graph beyond History's first 2,000 rows, with deliberately different upstream names.
+export function favoritesRepo(root, hash, refs) {
+  const dir = path.join(root, hash + "-" + refs);
+  const remote = dir + "-origin.git", linked = dir + "-review", clone = dir + "-clone";
+  const [, major, minor] = git(root, "version").match(/git version (\d+)\.(\d+)/);
+  const format = +major > 2 || +minor >= 98 ? "ref-storage-format" : "ref-format";
+  const flag = "--" + format + "=" + refs;
+  git(root, "init", "-q", "-b", "main", "--object-format=" + hash, flag, dir);
+  // One import instead of thousands of git processes. No replace refs or hand-written refs.
+  const commits = Array.from({ length: 2010 }, (_, i) => {
+    const message = i ? "Revision " + i : "Deep ancestor";
+    return `commit refs/heads/main
+committer Fixture <fixture@example.com> ${1600000000 + i} +0000
+data ${message.length}
+${message}
+M 100644 inline old.txt
+data ${String(i).length}
+${i}
+
+`;
+  });
+  execFileSync("git", ["fast-import", "--quiet"], { cwd: dir, env: ENV, input: commits.join("") });
+  git(dir, "restore", "--source=HEAD", "--staged", "--worktree", ".");
+  const ancestor = git(dir, "rev-list", "--max-parents=0", "HEAD");
+  const file = "src/" + "long folder/".repeat(4) + "résumé 東京.txt";
+  git(dir, "mv", "old.txt", "renamed.txt");
+  write(dir, file, lines(30, "saved line"));
+  write(dir, "image.bin", "binary\0data");
+  for (let i = 0; i < 45; i++) write(dir, "docs/page-" + i + ".txt", lines(100, "section " + i));
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "Favorite changes");
+  const tip = git(dir, "rev-parse", "HEAD");
+  git(dir, "tag", "topic", ancestor);
+  git(dir, "branch", "topic", "HEAD");
+  git(root, "clone", "-q", "--bare", flag, dir, remote);
+  bareGit(remote, "branch", "team/review", "refs/heads/main~1");
+  git(dir, "remote", "add", "origin", remote);
+  git(dir, "fetch", "-q", "origin");
+  git(dir, "branch", "--set-upstream-to=origin/team/review", "topic");
+  git(dir, "worktree", "add", "-q", "-b", "review", linked, "HEAD~1");
+  git(root, "clone", "-q", flag, remote, clone);
+  for (const checkout of [dir, linked, clone]) {
+    const actual = git(checkout, "rev-parse", "--show-object-format", "--show-" + format);
+    if (actual !== hash + "\n" + refs) throw new Error(`Expected ${hash}/${refs} at ${checkout}, got ${actual}`);
+  }
+  write(dir, file, "staged edit\n");
+  git(dir, "add", file);
+  write(dir, file, "unstaged edit\n");
+  write(dir, "scratch.txt", "untracked\n");
+  return { dir, linked, clone, remote, ancestor, tip, file };
+}
