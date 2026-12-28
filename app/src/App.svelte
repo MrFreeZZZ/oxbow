@@ -3460,7 +3460,7 @@
       {:else if view === "favorites"}
         {#key repo.path}
           <FavoritesView.component bind:this={favoritesView} bind:position={favoritePosition}
-            width={contentWidth} {history} {reload} onHistory={showFavorite} copy={copyText}
+            width={contentWidth} {history} repo={repo.name} {reload} onHistory={showFavorite} copy={copyText}
             actions={{ ctx: branchCtx!, version, run, lookup: id => rowsById.get(id),
               compare: (base, target) => openCompare(base, target, "tips"),
               canSplit: id => !operation && headStack.has(id) && rowsById.get(id)?.parents.length === 1,
@@ -3851,7 +3851,7 @@
 {/if}
 {#if favorites.form && repo}
   {#key favorites.form}
-    <AddFavoriteSheet form={favorites.form} repo={repo.name} reveal={revealFavorite} hidden={hiddenFavorite}/>
+    <AddFavoriteSheet form={favorites.form} repo={repo.name} {history} {reload} reveal={revealFavorite} hidden={hiddenFavorite}/>
   {/key}
 {/if}
 <ConfirmSheet

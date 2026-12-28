@@ -13,6 +13,7 @@ function startOf(index: number) {
 /** Keep only the first page and a few recent ranges. Closing a picker also ends its count. */
 export function candidatePages(
   client: Client, query: string, selectedId: string | null, changed: () => void, failed: (error: unknown) => void,
+  { count = true } = {},
 ) {
   const lane = "comparison-picker-" + ++sequence;
   const pages = new Map<number, Pick<CompareCandidatesPage, "items" | "next">>();
@@ -51,7 +52,7 @@ export function candidatePages(
     if (!start) {
       directId = page.directId;
       selected = page.selected;
-      if (page.total === null) {
+      if (count && page.total === null) {
         void client.compareCandidatesTotal(lane, page.searchId).then(count => {
           if (closed) return;
           total = count;
@@ -91,5 +92,5 @@ export function candidatePages(
   function snapshot() {
     return { row, total, directId, selected, selectedAt };
   }
-  return { load, row, close, snapshot };
+  return { load, row, close, snapshot, page: (start: number) => pages.get(start) };
 }

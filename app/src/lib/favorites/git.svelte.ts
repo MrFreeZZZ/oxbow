@@ -240,9 +240,10 @@ export class FavoriteReads {
         publish();
         read(offset + batch.length);
       };
+      // ReadLane drops superseded replies. A still-current "stopped" must settle as unknown too.
       void this.#facts.run(() => this.#api.favoriteFacts({
         keys: batch.map(e => e.key), head, includeFileDates: dates, selectedOid: selected, lane: "favorites-facts",
-      }), complete, error => { if (String(error) !== "stopped") complete([]); });
+      }), complete, () => complete([]));
     };
     read(0);
   }

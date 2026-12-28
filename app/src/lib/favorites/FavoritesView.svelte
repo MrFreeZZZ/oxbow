@@ -7,7 +7,8 @@
   import { shortId } from "../format";
   import { workingFileAction } from "../openFile";
   import { openWorkingFile, watchWorkingFiles } from "../openFile.svelte";
-  import { branchCommands, fileCommands, linkedBranch, type CardActions, type Destination } from "./detail";
+  import { branchCommands, fileCommands, linkedBranch, type CardActions, type CardCommand, type Destination } from "./detail";
+  import { recoveryTarget, relinkLabel } from "./picker";
   import FavoriteDetail from "./FavoriteDetail.svelte";
   import LucideIcon from "../LucideIcon.svelte";
   import Menu, { type MenuEntry } from "../Menu.svelte";
@@ -22,7 +23,8 @@
     type FavoriteFilters, type FavoritePosition, type FavoriteRow, type Kind,
   } from "./selectors";
 
-  let { history, actions, width, position = $bindable(), onHistory, reload, copy }: {
+  let { history, repo, actions, width, position = $bindable(), onHistory, reload, copy }: {
+    repo: string;
     history: History;
     actions: CardActions;
     width: number;
@@ -183,6 +185,12 @@
     return target(item.id) ? undefined : "Checking this favorite…";
   }
 
+  function add() {
+    if (!visible || favorites.form) return;
+    drafts.addText = "";
+    favorites.form = { version: favorites.gitVersion };
+  }
+
   // The card and both list menu triggers follow the same selected object, also in list-only mode.
   const pathOnHead = $derived(active?.key.kind === "file" && target(active.id) ? active.key.path : null);
   const statusOf = watchWorkingFiles(scope, () => pathOnHead ? [pathOnHead] : []);
@@ -203,18 +211,42 @@
           : remoteCheckoutRequest(scope, actions.ctx, ref, item.fact?.author ?? "", linked));
       }, (base, ref) => { if (current()) actions.compare(base, ref); });
     }
-    if (key.kind !== "file") return [];
+    const replacements: CardCommand[] = [];
+    if (favorites.refsReady && (item.fact?.status === "missing" || item.fact?.status === "outsideHistory")) {
+      const source = () => {
+        const entry = favorites.entry(id);
+        const fact = git.facts.get(id);
+        if (current() && !favorites.form && favorites.refsReady && entry && fact &&
+            keyOf(fact.key) === keyOf(key) && (fact.status === "missing" || fact.status === "outsideHistory")) return entry;
+      };
+      const previous = recoveryTarget(favorites, item, item.fact);
+      if (previous) replacements.push({
+        kind: "item", label: "Relink to " + previous.target.label, off: previous.occupied,
+        tooltip: previous.occupied ? "Already in Favorites" : previous.target.label,
+        run: () => {
+          const entry = source();
+          const fresh = entry && recoveryTarget(favorites, entry, git.facts.get(id));
+          if (fresh && !fresh.occupied && fresh.target.key.ref === previous.target.key.ref)
+            void favoriteActions.relink(id, fresh.target);
+        },
+      });
+      replacements.push({ kind: "item", label: relinkLabel(key.kind) + "…", off: false, run: () => {
+        const entry = source();
+        if (entry) favorites.form = { relink: entry, version };
+      } });
+    }
+    if (key.kind !== "file") return replacements;
     const { path } = key;
     const working = workingFileAction(statusOf(path), false);
     const alternative = item.fact?.status === "missing" && git.selected === id && !git.loading ? git.alternative : null;
-    return fileCommands({
+    return [...replacements, ...fileCommands({
       revealLabel,
       open: () => { if (current()) openWorkingFile(scope, path); },
       reveal: () => { if (current()) scope.api.revealFile(path).catch(err => confirm.fail(err)); },
       copy: () => copy(path, "Copied path."),
       browse: () => { if (current() && oid) nav.openBrowse(oid, history.head.branch ?? shortId(oid), path); },
       switchBranch: () => { if (current()) void switchFile(item); },
-    }, !!oid, working, alternative?.ref ?? null);
+    }, !!oid, working, alternative?.ref ?? null)];
   });
 
   const action = (item: FavoriteRow) => item.key.kind === "file" ? "Show File History" : "Show in History";
@@ -309,6 +341,9 @@
     <div class="top">
       <h2>Favorites</h2>
       {#if ready}<span class="count">{favoriteCount(result)}</span>{/if}
+      <button class="button mini" disabled={!ready} onclick={add} data-tooltip="Add to Favorites…">
+        <LucideIcon name="plus" size={14}/>Add
+      </button>
       <button class="button mini icon-only" aria-label="Favorites menu" aria-haspopup="menu" disabled={!ready || !result.total}
         data-tooltip="Favorites menu" onclick={e => open(e, [
           { kind: "item", label: "Clear Favorites…", icon: "trash-2", danger: true, run: () => void favoriteActions.clearFavorites() },
@@ -325,7 +360,10 @@
         {/if}
       </div>
     {:else if !entries.length}
-      <div class="empty"><LucideIcon name="star" size={30}/><b>No favorites yet</b></div>
+      <div class="empty"><LucideIcon name="star" size={30}/><b>No favorites yet</b>
+        <span>Save commits, branches and files from {repo} with a personal note.</span>
+        <button class="button small" onclick={add}>Add to Favorites…</button>
+      </div>
     {:else}
       <div class="search-control">
         <LucideIcon name="search" size={13}/>

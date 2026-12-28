@@ -132,9 +132,9 @@ export class FavoriteActions {
     return this.#add(target, "", true, openCard);
   }
 
-  addWithNote(key: FavoriteKey, note: string, target: Target = targetFor(key)) {
+  addWithNote(key: FavoriteKey, note: string, target: Target = targetFor(key), reveal?: (id: string) => void) {
     if (!this.#validTarget(key, target)) return Promise.resolve(false);
-    return this.#add(target, note, false);
+    return this.#add(target, note, false, reveal);
   }
 
   #add(target: Target, input: string, quick: boolean, openCard?: (id: string) => void) {
@@ -152,16 +152,17 @@ export class FavoriteActions {
         state.editNote(saved.id, openCard ? "card" : "form");
         openCard?.(saved.id);
       });
+      if (!quick && current()) openCard?.(entry.id);
       return true;
     });
   }
 
-  async showExisting(form: NonNullable<FavoritesState["form"]>, id: string) {
+  async showExisting(form: NonNullable<FavoritesState["form"]>, id: string, key = form.target?.key) {
     const state = this.#state;
     const text = state.drafts.addText;
     const current = this.onScreen();
     const matches = () => current() && state.form === form && !form.id && state.status === "ready" &&
-      state.index.entryFor(form.target.key)?.id === id && state.drafts.addText === text;
+      !!key && state.index.entryFor(key)?.id === id && state.drafts.addText === text;
     if (!matches()) return false;
     if (text && !await this.#ask({
       title: "Discard Unsaved Note?", button: "Discard and Show",

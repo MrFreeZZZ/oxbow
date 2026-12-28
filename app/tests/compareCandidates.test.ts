@@ -190,3 +190,19 @@ test("reference search debounces, detaches and ignores queued worker events afte
   assert.ok(workers.at(-1)?.terminated);
   assert.deepEqual(results, [[["main", 0, 1]], null, null, null, null, null]);
 });
+
+test("a filtered consumer follows the cursor without requesting the unfiltered count", async () => {
+  let counts = 0;
+  const pages = candidatePages({
+    compareCandidatesPage: async ({ cursor }) => cursor
+      ? { ...page(10, 4, 14), next: null } : page(0, 10, null),
+    compareCandidatesTotal: async () => ++counts,
+    stopReads: async () => {},
+  }, "", null, () => {}, assert.fail, { count: false });
+  await pages.load(0);
+  assert.equal(counts, 0);
+  await pages.load(10);
+  assert.equal(pages.page(10)?.items.length, 4);
+  assert.equal(pages.page(10)?.next, null);
+  pages.close();
+});

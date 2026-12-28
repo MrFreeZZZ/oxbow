@@ -597,3 +597,22 @@ test("Show on a concurrent add asks before discarding the exact draft and never 
   assert.equal(state.entry(entry.id)?.note, "mine");
   assert.deepEqual(calls, []);
 });
+
+test("only explicit Add reveals the acknowledged ID, and a picker collision preserves both texts until Show", async () => {
+  const { state, actions, db, drafts } = fixture(snapshot(1, []));
+  await state.open();
+  const shown: string[] = [];
+  const target = { key: entry.key, label: entry.label };
+  db.write = async () => db.save([entry]);
+  assert.ok(await actions.addWithNote(entry.key, entry.note, target, id => shown.push(id)));
+  assert.deepEqual(shown, [entry.id]);
+  const form = state.form = { version: state.gitVersion };
+  drafts.addText = "unsaved";
+  db.agree = async () => false;
+  assert.equal(await actions.showExisting(form, entry.id, entry.key), false);
+  assert.equal(drafts.addText, "unsaved");
+  db.agree = async () => true;
+  assert.ok(await actions.showExisting(form, entry.id, entry.key));
+  assert.equal(state.entry(entry.id)?.note, "mine");
+  assert.equal(state.form, null);
+});

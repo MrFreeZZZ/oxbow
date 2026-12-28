@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { entry, local, refs, remote, snapshot, Store, tick } from "./favoritesFixture.ts";
+import { selectFavorites } from "../src/lib/favorites/selectors.ts";
 import type { api } from "../src/lib/api.ts";
 import type {
   FavoriteEntry, FavoriteFact, FavoritePage, FavoriteRequest, FavoriteSnapshot, FileHistory, History,
@@ -234,6 +235,68 @@ const git = (commit = first) => ({ head: { branch: "main", commit }, refs, probl
 const savedCommit = (id: string, oid: string): FavoriteEntry => ({ ...entry, id, key: { kind: "commit", oid } });
 type Request = Parameters<typeof api.favoriteFacts>[0];
 const available = ({ keys }: Request): FavoriteFact[] => keys.map(key => ({ key, status: "available" }));
+
+test("an interrupted current HEAD check ends as unknown and Relink can retry without a new HEAD", async () => {
+  const calls: Request[] = [];
+  const state = new Store({
+    favorites: async () => snapshot(),
+    changeFavorite: async () => assert.fail(),
+    favoriteFileBranch: async () => null,
+    favoriteFacts: async args => {
+      calls.push(args);
+      if (calls.length === 2 || calls.length === 3) throw "stopped";
+      return args.keys.map(key => ({ key, status: "missing" }));
+    },
+  });
+  await state.open();
+  state.history(git(), true);
+  state.git.show(entry.id);
+  await tick();
+  assert.equal(state.git.facts.get(entry.id)?.status, "missing");
+  state.form = { relink: entry, version: state.gitVersion };
+  state.history(git(second), true);
+  await tick();
+  for (const count of [2, 3]) {
+    assert.deepEqual(state.git.progress, { done: 1, total: 1 });
+    assert.equal(state.git.facts.get(entry.id)?.status, "unknown");
+    assert.equal(selectFavorites([entry], state.git.facts, { unavailable: true }).matchCount, 0);
+    state.history(git(second), true);
+    await tick();
+    assert.equal(calls.length, count);
+    state.git.retry();
+    await tick();
+  }
+  assert.equal(state.form?.relink?.id, entry.id);
+  assert.equal(state.git.facts.get(entry.id)?.status, "missing");
+  assert.deepEqual(calls.map(r => r.head), [first, second, second, second]);
+});
+
+test("stopped replies for an old HEAD or a closed tab never settle the active fact lane", async () => {
+  const requests: PromiseWithResolvers<FavoriteFact[]>[] = [];
+  const state = new Store({
+    favorites: async () => snapshot(),
+    changeFavorite: async () => assert.fail(),
+    favoriteFacts: () => {
+      const read = Promise.withResolvers<FavoriteFact[]>();
+      requests.push(read);
+      return read.promise;
+    },
+  });
+  await state.open();
+  state.history(git(), true);
+  state.git.show(entry.id);
+  state.history(git(second), true);
+  requests[0].reject("stopped");
+  await tick();
+  assert.equal(state.git.facts.size, 0);
+  assert.deepEqual(state.git.progress, { done: 0, total: 1 });
+  state.dispose();
+  requests[1].reject("stopped");
+  await tick();
+  assert.equal(state.git.facts.size, 0);
+  assert.deepEqual(state.git.progress, { done: 0, total: 0 });
+  assert.equal(requests.length, 2);
+});
 
 test("lazy, bounded facts reuse loaded commits and file dates and keep notes available after Git errors", async () => {
   const calls: Request[] = [];

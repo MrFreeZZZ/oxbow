@@ -1,7 +1,7 @@
 import type { CardTarget } from "./menu";
 import type { FavoriteDisplay } from "./detail";
 import type { api } from "../api";
-import type { FavoriteChange, FavoriteKey, FavoriteSnapshot, HistoryRow, RefInfo } from "../types";
+import type { FavoriteChange, FavoriteEntry, FavoriteKey, FavoriteSnapshot, HistoryRow, RefInfo } from "../types";
 import { FavoriteReads, type FavoriteBackend, type GitSnapshot } from "./git.svelte";
 import { FavoriteDrafts } from "./drafts.ts";
 import { branchKey, commitKey, favoriteIndex, keyOf } from "./model.ts";
@@ -41,7 +41,7 @@ export class FavoritesState {
     }
     return tips;
   });
-  form = $state.raw<{ id?: string; target: CardTarget; version: number } | null>(null);
+  form = $state.raw<{ id?: string; target?: CardTarget; relink?: FavoriteEntry; version: number } | null>(null);
   get gitVersion() { return this.#opened?.git ?? -1; }
   #api: Backend;
 
