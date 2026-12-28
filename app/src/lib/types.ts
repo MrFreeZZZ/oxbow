@@ -18,6 +18,34 @@ export interface RefInfo {
   tracking: Tracking | null;
 }
 
+export type FavoriteKey =
+  | { kind: "commit"; oid: string }
+  | { kind: "branch"; ref: string }
+  | { kind: "file"; path: string };
+
+export interface FavoriteEntry {
+  id: string;
+  key: FavoriteKey;
+  note: string;
+  noteRevision: number;
+  addedAt: number;
+  addedOrder: number;
+  label: string;
+  author?: string;
+  commitTime?: number;
+  /** Recovery hint only. Sharing follows the current refs and tracking. */
+  lastLinkedRef?: string;
+}
+
+export type FavoriteSort = "recent" | "name" | "commitDate";
+
+export interface FavoriteSnapshot {
+  repositoryKey: string;
+  revision: number;
+  entries: FavoriteEntry[];
+  preferences: { sort: FavoriteSort; collapsed: FavoriteKey["kind"][] };
+}
+
 export interface Segment {
   from: number;
   to: number;

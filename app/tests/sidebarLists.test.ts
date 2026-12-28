@@ -4,7 +4,9 @@ import * as ts from "./transpile.ts";
 import type { RefInfo } from "../src/lib/types.ts";
 import type { MenuEntry } from "../src/lib/Menu.svelte";
 import { test } from "node:test";
-import { SIDEBAR_INITIAL_LIMIT, nextSidebarLimit, sidebarRemoteBranches, shownSidebarRefs, type RemoteBranchRow } from "../src/lib/sidebarLists.ts";
+import {
+  SIDEBAR_INITIAL_LIMIT, localBranchIndex, nextSidebarLimit, sidebarRemoteBranches, shownSidebarRefs, type RemoteBranchRow,
+} from "../src/lib/sidebarLists.ts";
 
 const refs = Array.from({ length: 42 }, (_, index) => ({ ref: { name: `branch-${index}`, kind: "local" as const } }));
 
@@ -39,6 +41,19 @@ const remote = (name: string, server = "origin"): RefInfo => ({
 const local = (name: string, branch?: string, server = "origin"): RefInfo => ({
   kind: "local", name, remote: null, target: name,
   tracking: branch ? { branch, remote: server, gone: false, ahead: 0, behind: 0, rewritten: null, replay: null } : null,
+});
+
+test("configured upstreams never include the same-name checkout fallback", () => {
+  const main = local("main");
+  const first = local("feature/a", "team/a");
+  const second = local("feature/b", "team/a");
+  const fork = local("forked", "team/a", "fork");
+  const refs = [main, first, fork, second, remote("main"), remote("team/a")];
+  const { trackedBy } = localBranchIndex(refs);
+  assert.equal(trackedBy("origin", "main"), undefined);
+  assert.deepEqual(trackedBy("origin", "team/a"), [first, second]);
+  assert.deepEqual(trackedBy("fork", "team/a"), [fork]);
+  assert.deepEqual(sidebarRemoteBranches("origin", refs, new Map()).own[0].locals, [main]);
 });
 
 test("remote rows prefer actual tracking branches and keep name collisions outside Tracked locally", () => {
