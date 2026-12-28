@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { ask, open } from "@tauri-apps/plugin-dialog";
+  import { confirmDraftClose } from "./lib/favorites/drafts";
   import { settings, type RepoNotice } from "./lib/api";
   import { WORKTREE_ID, type Gone, type History, type HistoryRow, type ReadPart, type RecentRepo, type ReflogEntry, type RepoSummary } from "./lib/types";
   import { RepoSession } from "./lib/repoSession.svelte";
@@ -67,7 +68,7 @@
   } = $props();
   const tabFilters = useTextSelection();
   const scope = useRepoScope();
-  const { kept, ci } = scope;
+  const { kept, ci, favorites, favoriteActions } = scope;
   const keepRequest = keepRequestInRepo.bind(null, scope);
   const newBranchRequest = newBranchRequestInRepo.bind(null, scope);
   const switchRequest = switchRequestInRepo.bind(null, scope);
@@ -170,9 +171,20 @@
   const SnapshotPanel = new Lazy(() => import("./lib/SnapshotPanel.svelte"));
   const LostCommitPanel = new Lazy(() => import("./lib/LostCommitPanel.svelte"));
 
+  function forgetFavorites() {
+    favoriteActions.leave();
+    favorites.dispose();
+    confirm.relinkRequired = false;
+  }
+
+  // Standalone hosts replace the repository here. Managed tabs use the window batch guard.
+  const canReplace = () => confirmDraftClose([favorites.drafts], text =>
+    ask(text, { title: "Unsaved Favorites", kind: "warning", okLabel: "Discard", cancelLabel: "Cancel" }));
+
   // The window's repository and its history: repoSession.svelte.ts, historyLoad.svelte.ts.
   const session = new RepoSession(scope, {
     leaving() {
+      forgetFavorites();
       // The commit panel must not ask the new repository about the old one's commits.
       selected = null;
       commitOnClean = false;
@@ -186,6 +198,7 @@
       resolving = false;
     },
     opened(next) {
+      void favorites.open();
       // Start on the checked-out commit, like the design: HEAD's latest commit is selected.
       selected = next.head.commit ?? next.rows[0]?.id ?? null;
       requestAnimationFrame(() => selected && list?.reveal(selected));
@@ -209,6 +222,7 @@
       }
     },
     closed() {
+      forgetFavorites();
       selected = null;
       search.clear();
       forgetPlaces();
@@ -239,6 +253,7 @@
   const load = async (path: string, restoring = false) => {
     if (!alive) return;
     if (!openPath) {
+      if (!await canReplace() || !alive) return;
       overviewShown = false;
       return session.load(path);
     }
@@ -263,7 +278,7 @@
   export const reopenTab: OpenFrom["reopened"] = async (id, summary) => {
     if (scope.id !== id) return;
     overviewShown = false;
-    if (!session.gone) return;
+    if (!session.gone || !await canReplace() || !alive) return;
     const next = await loader.first();
     if (alive) session.attach(summary, next);
   };
@@ -286,6 +301,7 @@
   }
   export function notice(event: RepoNotice) {
     switch (event.event) {
+      case "favorites-relink-required": confirm.relinkRequired = true; break;
       case "action-event": confirm.onEvent(event.payload); break;
       case "fetch-event": activity.onFetch(event.payload); break;
       case "clone-line": scope.clone.line?.(event.payload); break;
@@ -324,7 +340,10 @@
   const retryRead = (part: ReadPart) => loader.retryRead(part);
   const loadOlder = (until: string | null = null) => loader.loadOlder(until);
   const ensureLoaded = (id: string) => loader.ensureLoaded(id);
-  const closeRepo = () => closeTab ? closeTab() : session.close();
+  const closeRepo = async () => {
+    if (closeTab) return closeTab();
+    if (await canReplace() && alive) await session.close();
+  };
   const findFolder = (old: string) => session.findFolder(old, load);
   $effect(() => {
     if (loader.history?.unpushedPending) untrack(() => loader.settleUnpushed());
@@ -584,6 +603,20 @@
   const dockedSplit = $derived(narrow || sideHidden ? null : { sidebarWidth, contentWidth, panelWidth: shownPanelWidth });
   /** The screen next to the sidebar. */
   let view = $state<"history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "series" | "reviews" | "ci" | "browse">("history");
+  $effect(() => {
+    const current = loader.refsCurrent && reads?.tracking.phase === "ready";
+    const snapshot = history;
+    untrack(() => favorites.history(snapshot, current));
+  });
+  $effect(() => confirm.showRelinkWarning(scope.isActive() && !overviewShown));
+  $effect.pre(() => {
+    void view;
+    void overviewShown;
+    void showConflicts;
+    void onChanges;
+    void scope.isActive();
+    untrack(() => favoriteActions.leave());
+  });
   const graphLabel = $derived(view === "stashes" ? (expanded ? "Show Stash List" : "Hide Stash List") : expanded ? "Show Graph" : "Hide Graph");
   // Without tabs the repository picker shares this row with the extra menu button.
   const compactHistoryToolbar = $derived(view === "history" && !showConflicts &&
@@ -808,6 +841,7 @@
       }
       wasActive = active;
       if (becameActive) {
+        void favorites.reload();
         // Show the existing History before a quiet refresh starts reading Git.
         refreshOnReturn = requestAnimationFrame(() => {
           refreshOnReturn = requestAnimationFrame(() => {
@@ -2798,6 +2832,7 @@
     const scoped = !!openPath;
     return () => {
       alive = false;
+      forgetFavorites();
       ci.clear();
       clearTimeout(slideTimer);
       if (scoped) { confirm.dispose(); session.dispose(); }

@@ -9,6 +9,7 @@
   import { api, apiForSession, settings, type RepoProject, type RepoSessionId } from "./lib/api";
   import { setBackgroundContext } from "./lib/background.svelte";
   import { keepCommitMessage, keepMessagesForRestart, rememberCommitForm } from "./lib/commitDrafts.svelte";
+  import { closeWarning, confirmDraftClose, restartProblem } from "./lib/favorites/drafts";
   import { themeStore } from "./lib/themeStore.svelte";
   import { FIRST_HISTORY_PAGE } from "./lib/historyLoad.svelte";
   import type { RepoScope } from "./lib/repoScope";
@@ -113,6 +114,16 @@
     if (!tabsEnabled || visibleTabs.length < 2) setNumberPhase("idle");
   });
 
+  const favoriteDrafts = () => [...screens.values()].map(({ scope }) => scope.favorites.drafts);
+  function beforeCloseBatch(ids: readonly RepoSessionId[]) {
+    const drafts = ids.flatMap(id => {
+      const tab = screens.get(id);
+      return tab ? [tab.scope.favorites.drafts] : [];
+    });
+    return confirmDraftClose(drafts, text =>
+      ask(text, { title: "Unsaved Favorites", kind: "warning", okLabel: "Discard", cancelLabel: "Cancel" }));
+  }
+
   async function tabDraftProblem(id: RepoSessionId) {
     const scope = screens.get(id)?.scope;
     const tab = tabs.find(tab => tab.id === id);
@@ -170,6 +181,7 @@
     },
     canSwitch,
     switchProblem: () => noDialog() ? null : DIALOG_IN_THE_WAY,
+    beforeCloseBatch,
     beforeClose: async (id) => {
       const problem = await tabDraftProblem(id);
       if (problem) throw new Error(problem);
@@ -396,27 +408,32 @@
       api.cancelQuit().catch(() => {});
       return event.preventDefault();
     }
-    const drafts = draftSaves();
-    for (const save of drafts) save.retry();
-    const [conflicts, reviewWhy] = await Promise.all([
-      Promise.all(drafts.map((save) => save.settle(3000))),
-      settleReviewSaves(3000),
-    ]);
-    const conflictWhy = conflicts.find(Boolean);
-    const why = conflictWhy ?? reviewWhy;
-    if (why === null) return;
-    event.preventDefault();
     askingToClose = true;
-    const kind = conflictWhy ? "conflict" : "review";
-    const answer = await message(`Oxbow couldn’t save your ${kind} draft: ${why.replace(/\.$/, "")}. Do you really want to close without it?`, {
-      title: `Your ${kind} draft isn’t saved`,
-      kind: "warning",
-      buttons: { yes: "Try Again", no: "Close Without Saving", cancel: "Cancel" },
-    }).catch(() => "Cancel");
-    askingToClose = false;
-    if (answer === "Close Without Saving") return void getCurrentWindow().destroy();
-    if (answer === "Try Again") return void getCurrentWindow().close();
-    api.cancelQuit().catch(() => {});
+    try {
+      const drafts = draftSaves();
+      for (const save of drafts) save.retry();
+      const [conflicts, reviewWhy] = await Promise.all([
+        Promise.all(drafts.map((save) => save.settle(3000))),
+        settleReviewSaves(3000),
+      ]);
+      const conflictWhy = conflicts.find(Boolean);
+      const why = conflictWhy ?? reviewWhy;
+      const kind = conflictWhy ? "conflict" : "review";
+      const warning = closeWarning(kind, why, favoriteDrafts());
+      if (!warning) return;
+      event.preventDefault();
+      const answer = await message(warning, {
+        title: why === null ? "Unsaved Favorites" : `Your ${kind} draft isn’t saved`,
+        kind: "warning",
+        buttons: why === null ? { ok: "Close Without Saving", cancel: "Cancel" }
+          : { yes: "Try Again", no: "Close Without Saving", cancel: "Cancel" },
+      }).catch(() => "Cancel");
+      if (answer === "Close Without Saving") return void getCurrentWindow().destroy();
+      if (answer === "Try Again") return void getCurrentWindow().close();
+      api.cancelQuit().catch(() => {});
+    } finally {
+      askingToClose = false;
+    }
   }
 
   onMount(() => {
@@ -433,7 +450,7 @@
       const drafts = [...screens.values()].filter(({ scope }) => scope.id !== null).map(({ scope }) => scope.draftSaves);
       for (const save of drafts) save.retry();
       const failed = (await Promise.all(drafts.map(save => save.settle(3000)))).find(Boolean);
-      return failed ? "Oxbow could not save a conflict draft. Save it before restarting to install the update." : null;
+      return failed ? "Oxbow could not save a conflict draft. Save it before restarting to install the update." : restartProblem(favoriteDrafts());
     });
     const stops = [
       window.onCloseRequested(closeRequested),
@@ -442,6 +459,9 @@
       }),
       window.listen<string>("menu-open", ({ payload }) => { if (!blocked) activeScreen()?.recentFromMenu(payload); }),
       window.onFocusChanged(({ payload }) => { if (payload) activeScreen()?.windowFocused(); }),
+      listen<[string, number]>("favorites-changed", ({ payload: [key, revision] }) => {
+        for (const { scope } of screens.values()) scope.favorites.changed(key, revision);
+      }),
       listen("account-changed", () => { for (const { screen } of screens.values()) screen.accountChanged(); }),
       listen("repo-projects-changed", () => void refreshProjects().catch(report)),
       listen<string>("code-theme-warmup", ({ payload }) => void themeStore.warmup(payload)),
@@ -462,6 +482,9 @@
           await tick();
           if (!noDialog()) problem = "Close unfinished dialogs before hiding repository tabs.";
           else problem = (await Promise.all(closing.map(tabDraftProblem))).find(Boolean) ?? null;
+          if (!problem && alive && preparing === generation && !await beforeCloseBatch(closing)) {
+            problem = "Keep the tabs open to save your Favorites drafts.";
+          }
         } catch (error) {
           problem = String(error);
         }

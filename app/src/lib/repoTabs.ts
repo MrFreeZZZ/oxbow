@@ -139,6 +139,7 @@ interface WindowHooks {
   /** Why a switch is refused, when the user should hear it. Null stays quiet, as a mode change does. */
   switchProblem?(): string | null;
   beforeClose(id: RepoSessionId): Promise<boolean>;
+  beforeCloseBatch(ids: readonly RepoSessionId[]): Promise<boolean>;
   whileClosing(run: () => Promise<void>): Promise<void>;
   notice(notice: RepoNotice): void;
   /** Open a restored repository the first time its tab is shown. */
@@ -715,6 +716,7 @@ export class RepoTabs {
     await this.#hooks.whileClosing(async () => {
       for (const id of ids) if (!await this.#hooks.beforeClose(id)) return;
       const real = ids.filter(id => !this.#pending(id));
+      if (real.length && !await this.#hooks.beforeCloseBatch(real)) return;
       const layout = !project && this.#projects.length ? normalizeProjectLayout(
         this.#tabs.filter(tab => !ids.includes(tab.id)).map(tab => tab.repo.canonicalPath), this.#projects,
       ) : undefined;

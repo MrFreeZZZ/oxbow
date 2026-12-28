@@ -23,6 +23,8 @@ test("auxiliary popovers can use the fallback scope without subscribing to fetch
     SvelteSet: Set,
     KeptScreens: class {},
     CiState: class {},
+    FavoritesState: class {},
+    FavoriteActions: class {},
     Activity: class { constructor() { created++; } },
   };
   const useRepoScope = Function(...Object.keys(globals), `${js}; return useRepoScope;`)(...Object.values(globals));
@@ -1156,4 +1158,15 @@ test("A quiet history read does not swallow an earlier disk event for a working 
   const previous = loader.comparisonRevision("allChanges");
   await loader.outsideChanged({ at: 1, git: false, files: true, window: null });
   assert.equal(loader.comparisonRevision("allChanges"), previous + 1);
+});
+
+test("failed reopen suspends shared stars until a fresh History read", async () => {
+  const first = Promise.withResolvers<typeof firstPage>();
+  const { loader } = historyLoader(() => first.promise);
+  assert.equal(loader.refsCurrent, true);
+  const read = loader.refreshQuietly();
+  assert.equal(loader.refsCurrent, false);
+  first.reject("Cannot reopen");
+  await read;
+  assert.equal(loader.refsCurrent, false);
 });

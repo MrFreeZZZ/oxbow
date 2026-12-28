@@ -504,3 +504,104 @@ test("cancelling a multi-step action keeps its total in the toast and releases t
   assert.equal(sheet.toast?.text, "Stopped after 2 of 3. Nothing else was run.");
   sheet.dispose();
 });
+
+test("timed toast actions pause and expire, and silent local requests leave no second toast", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { sheet } = fixture(false);
+  const action = { label: "Undo", run: () => {} };
+  const request: Request = {
+    title: "Remove?", button: "Remove", icon: "discard", always: true, body: [],
+    local: { commands: [], run: async () => "" },
+  };
+  const done = sheet.run(request);
+  assert.equal(sheet.phase, "ask");
+  sheet.go();
+  assert.ok(await done);
+  assert.equal(sheet.toast, null);
+  sheet.say("Removed", "done", action, 8000);
+  assert.equal(sheet.toast?.id, 1);
+  assert.equal(sheet.toastTime, 8000);
+  t.mock.timers.tick(1000);
+  sheet.hold();
+  t.mock.timers.tick(9000);
+  assert.equal(sheet.toastTime, 7000);
+  sheet.release();
+  t.mock.timers.tick(7000);
+  assert.equal(sheet.toast, null);
+  sheet.say("Existing", "info", action);
+  t.mock.timers.tick(10000);
+  assert.equal(sheet.toast?.text, "Existing");
+  assert.ok(await sheet.run({ ...request, always: false, local: { commands: [], run: async () => "Normal" } }));
+  assert.equal(sheet.toast?.text, "Normal");
+  assert.equal(sheet.toastTime, 5000);
+});
+
+test("manual relink waits for rename output, the failure sheet and the originating tab", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const failed of [false, true]) {
+    const { sheet, reply, execution } = fixture();
+    const done = sheet.run({ ...rename("new"), done: "Renamed" });
+    await reply("new");
+    sheet.go();
+    sheet.relinkRequired = true;
+    sheet.showRelinkWarning(true);
+    assert.equal(sheet.toast, null);
+    if (failed) execution.reject("push -u failed");
+    else execution.resolve("");
+    await new Promise(resolve => setImmediate(resolve));
+    sheet.showRelinkWarning(true);
+    if (failed) {
+      assert.equal(sheet.failure?.output, "push -u failed");
+      assert.equal(sheet.toast, null);
+      sheet.cancel();
+    } else {
+      assert.equal(sheet.toast?.text, "Renamed");
+      sheet.dismiss();
+    }
+    assert.equal(await done, !failed);
+    sheet.showRelinkWarning(false);
+    assert.equal(sheet.toast, null);
+    sheet.showRelinkWarning(true);
+    assert.equal(sheet.toast?.text, "Could not update Favorites. Relink the branch manually.");
+    sheet.dismiss();
+    sheet.showRelinkWarning(true);
+    assert.equal(sheet.toast, null);
+    sheet.relinkRequired = true;
+    sheet.dispose();
+    sheet.showRelinkWarning(true);
+    assert.equal(sheet.toast, null);
+  }
+});
+
+test("Favorites uses one real local sheet and one timed Undo with confirmations disabled", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { entry, Store, snapshot } = await import("./favoritesFixture.ts");
+  const { FavoriteActions } = await import("../src/lib/favorites/actions.ts");
+  const { sheet } = fixture(false);
+  let revision = 1;
+  const state = new Store({
+    favorites: async () => snapshot(),
+    changeFavorite: async ({ change }) => snapshot(++revision, change.kind === "remove" ? [] : [entry]),
+  });
+  const actions = new FavoriteActions(state, sheet, () => true);
+  await state.open();
+  state.drafts.edit(entry, "card");
+  state.drafts.update(entry.id, { text: "separate" });
+  const removed = actions.remove(entry.id);
+  assert.equal(sheet.request?.always, true);
+  assert.equal(sheet.phase, "ask");
+  sheet.go();
+  assert.ok(await removed);
+  assert.equal(sheet.toast?.id, 1);
+  assert.equal(sheet.toastTime, 8000);
+  assert.equal(sheet.toast?.action?.label, "Undo");
+  assert.equal(sheet.toastUndo, null);
+  const undo = sheet.toast!.action!;
+  sheet.dismiss();
+  undo.run();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sheet.request, null);
+  assert.equal(sheet.toast, null);
+  assert.equal(state.entry(entry.id)?.note, "mine");
+  assert.equal(state.drafts.get(entry.id)?.text, "separate");
+});

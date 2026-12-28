@@ -8,6 +8,8 @@ import { DraftSaves } from "./draftSaves";
 import { provideDiffHighlight } from "./diffHighlight.svelte";
 import type { OutputLine } from "./types";
 import { draftSaves } from "./conflictDrafts";
+import { FavoriteActions } from "./favorites/actions";
+import { FavoritesState } from "./favorites/state.svelte";
 import { GitHubState, github } from "./github.svelte";
 import { KeptScreens } from "./kept";
 import { Lens, lens } from "./lens.svelte";
@@ -29,17 +31,21 @@ export function createRepoScope(id: RepoSessionId | null, isActive: () => boolea
   const bound = id === null ? api : apiForSession(id);
   const ci = new CiState(bound);
   const blameRead = new ReadLane(() => bound.stopReads(["history-blame"]));
+  const favorites = new FavoritesState(bound);
+  const log = id === null ? oplog : new OplogState(bound);
+  const confirmation = id === null ? confirm : new ConfirmState(bound, log, false);
+  const favoriteActions = new FavoriteActions(favorites, confirmation, isActive);
   if (id === null) {
     let activity: Activity | undefined;
     return {
-      api, ci, textSelection, blameRead, get activity() { return activity ??= new Activity(); },
+      api, ci, favorites, favoriteActions, textSelection, blameRead, get activity() { return activity ??= new Activity(); },
       confirm, draftSaves, github, lens, lfs, nav, oplog, search, start, tips, isActive, clone, id, filesChanged, fileSteppers, kept,
     };
   }
-  const log = new OplogState(bound);
-  const confirmation = new ConfirmState(bound, log, false);
   return {
     api: bound,
+    favorites,
+    favoriteActions,
     textSelection,
     ci,
     blameRead,

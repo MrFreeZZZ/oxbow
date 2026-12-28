@@ -328,6 +328,17 @@ export class ConfirmState {
   planning = $state(false);
   recovering = $state(false);
   #disposed = false;
+  relinkRequired = $state(false);
+  #announcing = $state(false);
+
+  // Rename can finish in a background tab. Wait for its result (including async Undo)
+  // and let the user read any Git error before starting the warning timer.
+  showRelinkWarning(active: boolean) {
+    if (!this.relinkRequired || !active || this.#announcing || this.request || this.toast || this.#disposed) return;
+    this.relinkRequired = false;
+    this.say("Could not update Favorites. Relink the branch manually.", "warn");
+  }
+
   commands = $state<GitCommand[]>([]);
   /** What Undo can't bring back once the action ran, from the plan. */
   notKept = $state<NotKept[]>([]);
@@ -675,7 +686,11 @@ export class ConfirmState {
       // Two facts, said apart: the action is done; Undo can't take it back. Not a failure, so
       // nothing offers to run it again.
       if (notLogged !== null) this.#showToast(`${done ?? `${firstSentence(title)}.`} ${notLoggedWords(notLogged, withoutUndo)}`, null, "warn");
-      else if (done) this.#showToast(done, undo ?? (await this.#undoFromLog(action, started)), "done");
+      else if (done) {
+        this.#announcing = true;
+        try { this.#showToast(done, undo ?? (await this.#undoFromLog(action, started)), "done"); }
+        finally { this.#announcing = false; }
+      }
     } catch (err) {
       const failure = toFailure(err);
       const replan = this.request?.replan;
@@ -713,7 +728,7 @@ export class ConfirmState {
     try {
       const said = await request.local!.run();
       this.#finish(true);
-      this.#showToast(said, request.undo ?? null, "done");
+      if (said) this.#showToast(said, request.undo ?? null, "done");
     } catch (err) {
       // A step Oxbow did itself says what went wrong in words, under what ran before it.
       if (this.lines.length) this.lines = [...this.lines, { kind: "err", text: String(err) }];
@@ -847,8 +862,8 @@ export class ConfirmState {
   }
 
   /** A short message in the top right corner, e.g. after copying a name. */
-  say(text: string, tone: Tone = "info", action?: { label: string; run: () => void }) {
-    this.#showToast(text, null, tone, action);
+  say(text: string, tone: Tone = "info", action?: { label: string; run: () => void }, duration?: number) {
+    this.#showToast(text, null, tone, action, duration);
   }
 
   /** Something that didn't work, e.g. the editor couldn't be opened: it stays until closed. */
@@ -888,14 +903,14 @@ export class ConfirmState {
     else void this.run(undo());
   }
 
-  #showToast(text: string, undo: (() => Request) | null = null, tone: Tone = "info", action?: { label: string; run: () => void }) {
+  #showToast(text: string, undo: (() => Request) | null = null, tone: Tone = "info", action?: { label: string; run: () => void }, duration?: number) {
     if (this.#disposed) return;
     clearTimeout(this.#toastTimer);
     this.toast = { text, tone, id: ++this.#toastCount, action };
     this.toastUndo = undo;
     // An error waits to be read and closed; an Undo or a warning stays a little longer, so there
     // is time to reach it.
-    this.#toastLeft = action || tone === "error" ? 0 : undo || tone === "warn" ? 8000 : 5000;
+    this.#toastLeft = duration ?? (action || tone === "error" ? 0 : undo || tone === "warn" ? 8000 : 5000);
     this.#toastSince = Date.now();
     if (this.#toastLeft) this.#toastTimer = setTimeout(() => this.dismiss(), this.#toastLeft);
   }

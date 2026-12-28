@@ -19,7 +19,7 @@ type TabBackend = ConstructorParameters<typeof RepoTabs>[0];
 function windowTabs(
   backend: Omit<TabBackend, "closeBatch" | "publish" | "updateProjects"> & Partial<Pick<TabBackend, "closeBatch" | "publish" | "updateProjects">>,
   beforeClose = async (_id: number) => true,
-  hooks: Partial<Pick<ConstructorParameters<typeof RepoTabs>[1], "canSwitch" | "switchProblem" | "repoSelected" | "showHome" | "releaseProject">> = {},
+  hooks: Partial<Pick<ConstructorParameters<typeof RepoTabs>[1], "canSwitch" | "switchProblem" | "repoSelected" | "showHome" | "releaseProject" | "beforeCloseBatch">> = {},
 ) {
   const state = { tabs: [] as readonly ShownTab[], active: null as number | null, highlighted: null as number | null, free: true };
   const errors: unknown[] = [];
@@ -47,6 +47,7 @@ function windowTabs(
     showHome: hooks.showHome,
     releaseProject: hooks.releaseProject,
     beforeClose,
+    beforeCloseBatch: hooks.beforeCloseBatch ?? (async () => true),
     whileClosing: (run) => run(),
     notice: (notice) => notices.push(notice),
     restored: from,
@@ -296,6 +297,8 @@ test("collapse tries another visible repository when the nearest restored reposi
 });
 
 test("closing a project with a blocked draft keeps the tabs and skips the catalog update", async () => {
+  let blocked = true;
+  const asked: number[][] = [];
   const changes: unknown[] = [];
   const { tabs, state, from } = windowTabs({
     open: async (path) => opened(Number(path)),
@@ -303,11 +306,16 @@ test("closing a project with a blocked draft keeps the tabs and skips the catalo
     activate: async () => {},
     close: async () => {},
     closeBatch: async (_ids, _next, _previous, change) => { changes.push(change); },
-  }, async id => id !== 2);
+  }, async id => !blocked || id !== 2, { beforeCloseBatch: async ids => { asked.push([...ids]); return false; } });
   await tabs.open("1", from);
   await tabs.open("2", from);
   await tabs.putProject({ id: "project", name: "", color: "blue", paths: ["/repo/1", "/repo/2"], collapsed: false });
   await tabs.closeProject("project", false);
+  assert.deepEqual(asked, []);
+  blocked = false;
+  await tabs.closeProject("project", false);
+  assert.deepEqual(asked, [[1, 2]]);
+  assert.equal(state.active, 2);
   assert.deepEqual(changes, []);
   assert.equal(state.tabs.length, 2);
   assert.equal(tabs.projects.length, 1);
@@ -710,6 +718,7 @@ test("removing worktrees with tabs disabled prunes both layouts and opens a surv
 test("closing the other tabs checks all guards before selecting the target and closing anything", async () => {
   const events: string[] = [];
   let blocked = 3;
+  let agreed = false;
   const { tabs, state, from } = windowTabs({
     open: async (path) => opened(Number(path)),
     history: async () => history,
@@ -719,7 +728,7 @@ test("closing the other tabs checks all guards before selecting the target and c
   }, async (id) => {
     events.push(`guard:${id}`);
     return id !== blocked;
-  });
+  }, { beforeCloseBatch: async ids => { events.push("ask:" + ids); return agreed; } });
   for (const id of ["1", "2", "3"]) await tabs.open(id, from);
   events.length = 0;
   await tabs.closeOthers(2);
@@ -730,7 +739,13 @@ test("closing the other tabs checks all guards before selecting the target and c
   blocked = 0;
   events.length = 0;
   await tabs.closeOthers(2);
-  assert.deepEqual(events, ["guard:1", "guard:3", "close:1,3;keep:2"]);
+  assert.deepEqual(events, ["guard:1", "guard:3", "ask:1,3"]);
+  assert.deepEqual(state.tabs.map(tab => tab.id), [1, 2, 3]);
+  assert.equal(state.active, 3);
+  agreed = true;
+  events.length = 0;
+  await tabs.closeOthers(2);
+  assert.deepEqual(events, ["guard:1", "guard:3", "ask:1,3", "close:1,3;keep:2"]);
   assert.deepEqual(state.tabs.map(tab => tab.id), [2]);
   assert.equal(state.active, 2);
 });
@@ -1118,15 +1133,17 @@ test("legacy replacement preserves the previous screen on refusal and enabling t
 });
 
 test("a close batch rejected by the backend leaves every tab and the active selection in place", async () => {
+  const agreed: number[][] = [];
   const { tabs, state, from } = windowTabs({
     open: async (path) => opened(Number(path)),
     history: async () => history,
     activate: async () => {},
     close: async () => assert.fail("closed outside the batch"),
     closeBatch: async () => { throw new Error("Waiting for a Git operation"); },
-  });
+  }, undefined, { beforeCloseBatch: async ids => { agreed.push([...ids]); return true; } });
   for (const id of ["1", "2", "3"]) await tabs.open(id, from);
   await assert.rejects(tabs.closeOthers(2), /Waiting for a Git operation/);
+  assert.deepEqual(agreed, [[1, 3]]);
   assert.deepEqual(state.tabs.map(tab => tab.id), [1, 2, 3]);
   assert.equal(state.active, 3);
 });

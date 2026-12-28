@@ -52,6 +52,8 @@ export class HistoryLoader {
   history = $state.raw<History | null>(null);
   /** How well each part of `history` besides the commits was read: see reads.ts. */
   reads = $state<ReadStates | null>(null);
+  /** A failed reopen leaves the old graph on screen. Its refs cannot establish new links. */
+  refsCurrent = $state(false);
   #worktreePhase = $state<WorktreePhase>("loading");
   #worktreeRevision = 0;
   /** Older commits on their way: "more" for the next page, or the commit loaded down to. */
@@ -185,6 +187,7 @@ export class HistoryLoader {
 
   /** No repository: nothing to show. */
   clear() {
+    this.refsCurrent = false;
     this.history = null;
     this.reads = null;
     this.#invalidateWorktree();
@@ -245,6 +248,7 @@ export class HistoryLoader {
    *  front, something changed outside, a fetch, which leaves the files alone. What the watch
    *  noticed no change in isn't asked of git again; when nothing changed, nothing is read again. */
   refreshQuietly(): Promise<void> {
+    this.refsCurrent = false;
     this.#reopen = true;
     return this.#reloads.ask();
   }
@@ -263,6 +267,7 @@ export class HistoryLoader {
   }
 
   async #reloadNow() {
+    this.refsCurrent = false;
     const session = this.#session;
     const mine = session.tickets.take();
     let quiet = false;
@@ -322,6 +327,7 @@ export class HistoryLoader {
     const settled = settle(carryStates(next, shown), shown, shown ? this.reads : null, Date.now());
     this.history = settled.history;
     this.reads = settled.states;
+    this.refsCurrent = !this.#unseen;
     if (revision === this.#worktreeRevision) this.#worktreePhase = "ready";
     this.#loadFolders();
     return true;
@@ -372,6 +378,7 @@ export class HistoryLoader {
    *  or what is staged moving goes to Activity. The selection and the scrolled-to commit stay. */
   async outsideChanged(change: OutsideChange, returning = false) {
     if (!this.#session.repo || !this.history) return;
+    if (change.git && this.#readSince <= change.at) this.refsCurrent = false;
     if (!change.refsOnly && this.#readSince <= change.at) {
       this.#invalidateWorktree(this.#canKeepWorktreeStatus ? "checking" : "loading");
     }
@@ -474,7 +481,10 @@ export class HistoryLoader {
       this.#all = true;
       replacement = this.#reloads.ask(true);
     } catch (err) {
-      if (session.tickets.current(mine)) session.error = String(err);
+      if (session.tickets.current(mine)) {
+        this.refsCurrent = false;
+        session.error = String(err);
+      }
       return false;
     } finally {
       if (this.#page === mine.requestId) {
