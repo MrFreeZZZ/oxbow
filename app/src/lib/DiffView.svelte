@@ -6,6 +6,13 @@
   import type { Snippet as SnippetOf } from "svelte";
   import type { DiffLine as LineOf, FileDiff as FileOf, Hunk as HunkOf } from "./types";
 
+  /** Per-commit choices that survive remounting before all files have loaded. */
+  export interface DiffDisplayMemory {
+    folds: Map<string, boolean>;
+    allFolded?: boolean;
+    extra: number;
+  }
+
   /** Which changed lines of a hunk are picked; the others dim once any is. */
   export interface LinePicker {
     enabled: (hunk: HunkOf) => boolean;
@@ -371,6 +378,7 @@
     shut,
     fileFolds,
     foldPaths,
+    displayMemory,
     notes = null,
     onFileMenu,
     menuPath = null,
@@ -445,6 +453,7 @@
     /** Manual choices kept by the working-copy section, including files outside the current page. */
     fileFolds?: Map<string, boolean>;
     foldPaths?: readonly string[];
+    displayMemory?: DiffDisplayMemory;
     /** Comments on lines, for reviewing a pull request. */
     notes?: LineNotes | null;
     /** Opens a file's context menu on right-click of its header bar or click on its ⋯ button. */
@@ -523,8 +532,12 @@
   let folded = $state<Record<string, boolean>>({});
   // A bulk choice applies to files that have yet to arrive from the next page, too.
   let allFolded = $state<boolean>();
+  function manualFold(path: string) {
+    if (displayMemory) return displayMemory.folds.get(path) ?? allFolded ?? displayMemory.allFolded;
+    return fileFolds ? fileFolds.get(path) : own(folded, path) ?? allFolded;
+  }
   const isFolded = (diff: FileDiff) => foldable && (
-    (fileFolds ? fileFolds.get(diff.file.path) : own(folded, diff.file.path) ?? allFolded) ??
+    manualFold(diff.file.path) ??
     (!!shut?.(diff) || (diffs.length + pending > 1 && startsFolded(diff)))
   );
   const anyExpanded = $derived(foldable && diffs.some((diff) => !isFolded(diff)));
@@ -536,13 +549,17 @@
 
   /** Fold or unfold one file, as when a review ticks it Viewed. */
   export function fold(path: string, shut: boolean) {
-    if (fileFolds) fileFolds.set(path, shut);
+    if (displayMemory) displayMemory.folds.set(path, shut);
+    else if (fileFolds) fileFolds.set(path, shut);
     else folded = { ...folded, [path]: shut };
   }
 
   /** Fold or unfold every file, from the file list's buttons or ⌥-click on a chevron. */
   export function setAll(fold: boolean) {
-    if (fileFolds) {
+    if (displayMemory) {
+      displayMemory.folds.clear();
+      displayMemory.allFolded = fold;
+    } else if (fileFolds) {
       const paths = foldPaths ?? diffs.map((d) => d.file.path);
       for (const path of paths) fileFolds.set(path, fold);
     } else {
@@ -622,6 +639,7 @@
 
   /** Lines shown past `lineBudget`: each Show More adds a portion, never everything at once. */
   let extra = $state(0);
+  $effect(() => { if (displayMemory) displayMemory.extra = extra; });
   const PORTION = 20_000;
   /** What a folded file's header, or a card in place of the code, costs of the budget, in lines. */
   const FOLDED_LINES = 8;
@@ -1189,8 +1207,8 @@
     untrack(() => {
       if (!extendsPage) {
         folded = {};
-        allFolded = undefined;
-        if (!same || !sameMode || !working || !next.length) extra = 0;
+        allFolded = displayMemory?.allFolded;
+        if (!same || !sameMode || !working || !next.length) extra = displayMemory?.extra ?? 0;
       }
       if (!same) {
         full = new Map();

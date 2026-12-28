@@ -43,16 +43,16 @@ test("near watchers share an observation and hidden diff roots are never near", 
 });
 
 test("open History lists keep metadata alive without keeping their inactive commit diffs", () => {
-  const component = fs.readFileSync(new URL("../src/lib/CommitPanel.svelte", import.meta.url), "utf8");
-  const start = component.indexOf("  $effect(() => {\n    const current = id;\n    const path = tab;");
+  const component = fs.readFileSync(new URL("../src/lib/commitChanges.svelte.ts", import.meta.url), "utf8");
+  const start = component.indexOf("  $effect(() => {\n    const current = id;\n    source.repo;\n    const path = tab;");
   const end = component.indexOf("  // A commit never changes", start);
   const effect = component.slice(start, end);
   const createPanel = Function(`
-    const id = "commit", tab = null, whole = false, DIFF = "diff", FULL = "full";
+    const source = {}, id = "commit", tab = null, whole = false, DIFF = "diff", FULL = "full";
     const api = { stopReads: () => Promise.resolve() };
     const ignoring = false, diffSettings = () => "", untrack = callback => callback();
     const detail = { files: [{ path: "a" }] }, firstFiles = new Map([["a", detail.files[0]]]);
-    let update, showDetails, diffs, summary, summaryKey, firstPage, loadingMore, shownTab, error, diffRequest = 0;
+    let update, showDetails, diffs, summary, summaryKey, firstPage, loadingMore, shownTab, diffError, diffRequest = 0;
     const $effect = effect => { update = effect; };
     const loadDiffs = () => {
       diffs = [{ file: firstFiles.get("a"), hunks: [{ lines: ["large diff"] }] }];

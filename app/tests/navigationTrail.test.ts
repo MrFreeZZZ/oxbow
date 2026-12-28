@@ -157,3 +157,19 @@ test("an older Back request cannot leave a newly selected favorite", async () =>
   moveToPlace(state, 1, graph);
   assert.deepEqual(shown(), { view: "favorites", position: next });
 });
+
+test("a linked tip must still belong to the same tracking pair before a History jump", async () => {
+  const { refs, local } = await import("./favoritesFixture.ts");
+  const { favoriteIndex } = await import("../src/lib/favorites/model.ts");
+  const { linkedBranch } = await import("../src/lib/favorites/detail.ts");
+  const state = navigation();
+  const favorite: Place = { view: "favorites", position: { ...newFavoritePosition(), id: local.id, detail: true, detailScroll: 517 } };
+  recordPlace(state.state, favorite);
+  const linked = () => linkedBranch(local.key, refs, favoriteIndex([local], refs));
+  assert.equal(linked()?.target, "b".repeat(40));
+  const renamed = [refs[0], { ...refs[1], name: "origin/a" }];
+  assert.equal(linkedBranch(local.key, renamed, favoriteIndex([local], renamed)), undefined);
+  recordPlace(state.state, history(linked()!.target));
+  moveToPlace(state.state, 0, state.graph);
+  assert.deepEqual(state.shown(), favorite);
+});

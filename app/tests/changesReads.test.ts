@@ -21,7 +21,7 @@ const view = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.u
 const paging = view.slice(view.indexOf("  /** Lines shown past"), view.indexOf("  /** Lines one click"))
   .replace(/^  const statusOf = .*\n/m, "");
 const js = ts.transpile(`${source}
-  function pagingView(state, { mode = "smart", allFolded, lineBudget = 4000 } = {}) {
+  function pagingView(state, { mode = "smart", allFolded, displayMemory, lineBudget = 4000 } = {}) {
     const autoLoad = true;
     const pending = $derived(state.pending);
     const items = $derived(state.diffs.map(diff => ({ hunks: [], ...diff })));

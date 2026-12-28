@@ -170,13 +170,13 @@ for (const split of [undefined, () => {}]) {
 // A text file in the same menu and repository reveals Blame; a binary file, a closed menu, another
 // commit or another repository does not.
 {
-  const panel = fs.readFileSync(new URL("../src/lib/CommitPanel.svelte", import.meta.url), "utf8");
+  const panel = fs.readFileSync(new URL("../src/lib/commitFilePopup.svelte.ts", import.meta.url), "utf8");
   const openFileMenu = panel.match(/function openFileMenu\(event: MouseEvent, file: FileChange\) \{[\s\S]*?\n  \}/);
-  assert.ok(openFileMenu, "CommitPanel openFileMenu");
+  assert.ok(openFileMenu, "shared openFileMenu");
   assert.match(openFileMenu[0], /let canBlame = \$state\(false\)/);
   assert.match(openFileMenu[0], /commitFileMenu\(repo, file, commit, ctx, \(\) => canBlame\)/);
   assert.match(openFileMenu[0], /if \(file\.status === "deleted" \|\| file\.submodule\) return;/);
-  assert.match(openFileMenu[0], /api\.fileIsBinaryAt\(commit, file\.path\)\.then\(\(binary\) => \{\n\s*if \(!binary && menu === opened && row\.id === commit && nav\.repo === repo\)\n\s*canBlame = true;\n\s*\}, \(\) => \{\}\)/);
+  assert.match(openFileMenu[0], /api\.fileIsBinaryAt\(commit, file\.path\)\.then\(\(binary\) => \{\n\s*if \(!binary && menu === opened && getId\(\) === commit && nav\.repo === repo\)\n\s*canBlame = true;\n\s*\}, \(\) => \{\}\)/);
 }
 
 // A hidden item stays in the model at its index and is not a menu button, so focus does not move.
@@ -221,4 +221,12 @@ for (const split of [undefined, () => {}]) {
   assert.ok(!visibleLabels(historyMenu({ ...c, parents: ["left", "right"] }).entries).includes("Save File Patch…"));
   await item(entries, "Save File Patch…").run();
   assert.deepEqual(saved, [[repo, sha, c.path, c.oldPath, dialog.to]]);
+}
+
+// Favorites opts in at the call site. Existing History and comparison menus stay unchanged.
+{
+  const favorite: MenuEntry = { kind: "item", label: "Add to Favorites", run() {} };
+  const labels = visibleLabels(menu(file("deleted"), undefined, { ...ctx, favorites: [favorite] }).entries);
+  assert.deepEqual(labels.slice(-2), ["---", "Add to Favorites"]);
+  assert.ok(!visibleLabels(menu(file("deleted")).entries).includes("Add to Favorites"));
 }

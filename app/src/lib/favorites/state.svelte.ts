@@ -1,3 +1,4 @@
+import type { FavoriteDisplay } from "./detail";
 import type { api } from "../api";
 import type { FavoriteChange, FavoriteKey, FavoriteSnapshot, RefInfo } from "../types";
 import { FavoriteReads, type FavoriteBackend, type GitSnapshot } from "./git.svelte";
@@ -31,6 +32,7 @@ export class FavoritesState {
   #format: "sha1" | "sha256" | null = null;
   #api: Backend;
 
+  readonly displays = new Map<string, FavoriteDisplay>();
   readonly git: FavoriteReads;
 
   constructor(backend: Backend) {
@@ -65,6 +67,12 @@ export class FavoritesState {
 
   entry(id: string) { return this.snapshot?.entries.find(e => e.id === id); }
 
+  // Only the stored entry may be sent back by Restore Draft, never the decorated list row.
+  editNote(id: string, mode: "form" | "card") {
+    const entry = this.entry(id);
+    if (entry) this.drafts.edit(entry, mode);
+  }
+
   starred(key: FavoriteKey) {
     if (this.status !== "ready") return null;
     return !!this.index.entryFor(key) || this.#adding.some(k => this.sameStar(k, key));
@@ -90,6 +98,7 @@ export class FavoritesState {
     this.status = "loading";
     this.snapshot = null;
     this.#pending = [];
+    this.displays.clear();
     this.git.dispose();
     this.drafts.clear();
   }

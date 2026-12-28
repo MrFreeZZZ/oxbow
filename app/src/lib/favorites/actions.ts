@@ -122,11 +122,11 @@ export class FavoriteActions {
       && (target.sourceOid === undefined || (key.kind === "file" && this.#state.validOid(target.sourceOid)));
   }
 
-  toggle(key: FavoriteKey, target: Target = targetFor(key)) {
+  toggle(key: FavoriteKey, target: Target = targetFor(key), openCard?: (id: string) => void) {
     if (!this.#validTarget(key, target)) return Promise.resolve(false);
     const entry = this.#state.index.entryFor(key);
     if (entry) return this.remove(entry.id);
-    return this.#add(target, "", true);
+    return this.#add(target, "", true, openCard);
   }
 
   addWithNote(key: FavoriteKey, note: string, target: Target = targetFor(key)) {
@@ -134,7 +134,7 @@ export class FavoriteActions {
     return this.#add(target, note, false);
   }
 
-  #add(target: Target, input: string, quick: boolean) {
+  #add(target: Target, input: string, quick: boolean, openCard?: (id: string) => void) {
     const state = this.#state;
     const { key } = target;
     return this.#run({ key }, async current => {
@@ -145,7 +145,9 @@ export class FavoriteActions {
       if (!quick && state.drafts.addText === input) state.drafts.addText = "";
       this.#say(current, "Added to Favorites", quick ? "Add note…" : undefined, () => {
         const saved = state.entry(entry.id);
-        if (saved) state.drafts.edit(saved, "form");
+        if (!saved) return;
+        state.editNote(saved.id, openCard ? "card" : "form");
+        openCard?.(saved.id);
       });
       return true;
     });

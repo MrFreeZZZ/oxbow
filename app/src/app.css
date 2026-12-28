@@ -7,6 +7,7 @@
 
 :root {
   color-scheme: light dark;
+  --favorite: #966725;
   --window-base: #ffffff;
   --win: var(--theme-window, var(--window-base));
   /* Light repository tabs and selected files share the Pearl surface. */
@@ -270,6 +271,7 @@
 
 /* Dark, when the Appearance setting or the system asks for it (prefs.svelte.ts sets data-theme). */
 :root[data-theme="dark"] {
+  --favorite: #d3ab6b;
   --window-background-brightness: 0.55;
   --window-background-filter: brightness(var(--window-background-brightness)) saturate(0.85);
   color-scheme: dark;

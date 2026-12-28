@@ -294,7 +294,7 @@ test("diff file header bars wire right-click and right-aligned ⋯ menu triggers
   assert.match(changesPanel, /<Menu x=\{menu\.x\} y=\{menu\.y\} alignRight=\{menu\.alignRight\}/);
 
   const commitPanel = read("CommitPanel.svelte");
-  assert.match(commitPanel, /onFileMenu=\{\(e, d\) => openFileMenu\(e, d\.file\)\}/);
+  assert.match(read("CommitChanges.svelte"), /onFileMenu=\{\(e, d\) => openFileMenu\(e, d\.file\)\}/);
   assert.match(commitPanel, /menuPath=\{menu\?\.buttonPath \?\? null\}/);
   assert.match(commitPanel, /<Menu x=\{menu\.x\} y=\{menu\.y\} alignRight=\{menu\.alignRight\}/);
 });

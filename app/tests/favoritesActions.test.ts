@@ -552,3 +552,28 @@ test("typing during removal or Clear survives as a removed draft and follows Und
     assert.equal(state.entry(entry.id)?.note, entry.note);
   }
 });
+
+test("Add note from a card opens only the confirmed ID, even after selection changes", async () => {
+  const { state, actions, db, toasts } = fixture(snapshot(1, []));
+  await state.open();
+  db.write = async () => db.save([entry]);
+  const opened: string[] = [];
+  await actions.toggle(entry.key, { key: entry.key, label: entry.label }, id => opened.push(id));
+  assert.deepEqual(opened, []);
+  toasts[0].action!.run();
+  assert.deepEqual(opened, ["a"]);
+  assert.equal(state.drafts.get("a")?.mode, "card");
+});
+
+test("restoring an externally deleted card sends the original storage entry without presentation fields", async () => {
+  const { state, actions, drafts, db, calls } = fixture();
+  await state.open();
+  state.editNote(entry.id, "card");
+  drafts.update(entry.id, { text: "keep me", start: 2, end: 4 });
+  db.save([]);
+  await state.reload();
+  db.write = async () => db.save([{ ...entry, note: "keep me", noteRevision: 2 }]);
+  assert.ok(await actions.restoreDraft(entry.id));
+  assert.deepEqual(calls[0].change, { kind: "restoreDraft", entry, note: "keep me" });
+  assert.equal(drafts.get(entry.id), undefined);
+});

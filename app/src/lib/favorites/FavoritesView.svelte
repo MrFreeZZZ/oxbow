@@ -2,8 +2,9 @@
   import { tick, untrack } from "svelte";
   import { DETAILS_PANEL_MIN as min } from "../detailsChrome";
   import { detailsChrome, resizeDetailsChrome, setPanelWidth } from "../detailsChrome.svelte";
-  import { fullDate, shortId } from "../format";
-  import HistoryIcon from "../HistoryIcon.svelte";
+  import { switchRequest } from "../branches";
+  import { linkedBranch, type CardActions, type Destination } from "./detail";
+  import FavoriteDetail from "./FavoriteDetail.svelte";
   import LucideIcon from "../LucideIcon.svelte";
   import Menu, { type MenuEntry } from "../Menu.svelte";
   import { useRepoScope } from "../repoScope";
@@ -16,11 +17,12 @@
     type FavoriteFilters, type FavoritePosition, type FavoriteRow, type Kind,
   } from "./selectors";
 
-  let { history, width, position = $bindable(), onHistory, reload, copy }: {
+  let { history, actions, width, position = $bindable(), onHistory, reload, copy }: {
     history: History;
+    actions: CardActions;
     width: number;
     position: FavoritePosition;
-    onHistory: (id: string, oid: string) => void;
+    onHistory: (id: string, oid: string, destination?: Destination) => void;
     reload: () => void;
     copy: (text: string, done: string) => void;
   } = $props();
@@ -47,6 +49,7 @@
   const pending = $derived(git.progress.done < git.progress.total && favorites.refsReady);
   const unknown = $derived(!favorites.refsReady || [...git.facts.values()].some(f => f.status === "unknown"));
   const visible = $derived(scope.isActive() && ready);
+  let switching = $state<string>();
   let list = $state<FavoriteList>();
   let search = $state<HTMLInputElement>();
   const narrow = $derived(width < 2 * min);
@@ -78,6 +81,7 @@
     if (!visible) return;
     const ids = order;
     const old = selected;
+    if (old && old === switching) return;
     if (!old && pending) return;
     if (old && favorites.entry(old) && !ids.includes(old) && (filters.unavailable || filters.query) &&
       (pending || !ids.length && unknown)) return;
@@ -110,13 +114,20 @@
     select(id, true);
     await tick();
     if (entry.key.kind === "file") await list?.expand(entry.key.path);
-    if (visible && !narrow && selected === id) list?.focus(id);
+    // A card opened via Add note owns the keyboard, even after expanding a file tree.
+    if (visible && !narrow && selected === id) list?.focus(id, !drafts.get(id));
   }
 
-  export function target(id: string) {
+  export function target(id: string, destination?: Destination, oid?: string) {
     const row = rows.find(item => item.id === id);
     if (!visible || !favorites.refsReady || row?.fact?.status !== "available") return null;
     const { key, fact } = row;
+    if (destination) {
+      if (id !== selected || id !== git.selected) return null;
+      if (destination === "linked") return linkedBranch(key, history.refs, favorites.index)?.target;
+      const commits = key.kind === "branch" ? git.recent?.items : git.fileHistory?.commits;
+      return commits?.find(c => c.id === oid)?.id;
+    }
     if (key.kind === "commit") return key.oid;
     if (key.kind === "file") return history.head.commit;
     return history.refs.some(ref => branchKey(ref)?.ref === key.ref && ref.target === fact.oid) ? fact.oid : null;
@@ -133,6 +144,27 @@
       git.show(item.id);
       onHistory(item.id, oid);
     }
+  }
+
+  async function switchFile(item: FavoriteRow) {
+    if (switching || !visible || selected !== item.id || item.key.kind !== "file") return;
+    const { id, key } = item;
+    const session = favorites.session;
+    const current = () => {
+      const saved = favorites.entry(id);
+      return visible && session === favorites.session && selected === id && saved && keyOf(saved.key) === keyOf(key);
+    };
+    const verified = await git.beforeCheckout();
+    if (!current() || !verified || !favorites.refsReady) return;
+    const ref = history.refs.find(r => branchKey(r)?.ref === verified.ref && r.target === verified.tip);
+    if (!ref || ref.kind !== "local") return;
+    switching = id;
+    try {
+      if (await actions.run(switchRequest(scope, actions.ctx, ref.name)) && current() &&
+        history.head.branch === ref.name && history.head.commit === verified.tip) {
+        position = { ...position, id, detail: true, filters: { ...filters, unavailable: false } };
+      }
+    } finally { switching = undefined; }
   }
 
   function retry() {
@@ -205,9 +237,9 @@
   }
 
   function keys(e: KeyboardEvent) {
-    if (menu || e.isComposing || e.defaultPrevented || !visible || confirm.request ||
+    if (menu || e.isComposing || e.keyCode === 229 || e.defaultPrevented || !visible || confirm.request ||
       e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || !(e.target instanceof HTMLElement) ||
-      e.target.closest("textarea, [role=dialog], [role=menu], [contenteditable=true]")) return;
+      e.target.closest("textarea, .working-comparison, [role=dialog], [role=menu], [contenteditable=true]")) return;
     if (e.key === "Escape") {
       if (narrow && details) void toList();
       else if (filters.query) filter({ ...filters, query: "" });
@@ -221,14 +253,6 @@
     e.preventDefault();
   }
 
-  function focusBack(node: HTMLButtonElement) {
-    // Back from File History remounts the narrow pane without a new row click.
-    if (untrack(() => scope.isActive() && !confirm.request)) node.focus({ preventScroll: true });
-  }
-
-  function restoreDetail(node: HTMLElement) {
-    node.scrollTop = untrack(() => position.detailScroll);
-  }
 </script>
 
 <!-- Keys bubble from the search field, file tree and row buttons. -->
@@ -301,8 +325,6 @@
   </section>
   {#if ready && active && details}
     {const item = $derived(active)}
-    {const key = $derived(item.key)}
-    {const when = $derived(item.fact?.commitTime ?? (key.kind === "commit" ? item.commitTime : undefined))}
     <section class="detail" aria-label="Favorite details" style:width={narrow ? "100%" : panel + "px"}>
       {#if !narrow}
         <button class="vertical-splitter" aria-label="Resize details" data-tooltip="Drag to resize"
@@ -317,56 +339,15 @@
           }}></button>
       {/if}
       {#key item.id}
-        <div class="body thin-scroll" {@attach restoreDetail}
-          onscroll={e => position = { ...position, detailScroll: e.currentTarget.scrollTop }}>
-          {#if narrow}
-            <button class="button small back" {@attach focusBack} onclick={toList}><LucideIcon name="chevron-left" size={14}/>Favorites</button>
-          {/if}
-          <div class="top">
-            <div class="kind">
-              {#if key.kind === "commit"}
-                <LucideIcon name="git-commit-horizontal" size={16}/>Commit <code data-tooltip={key.oid}>{shortId(key.oid)}</code>
-              {:else if key.kind === "branch"}
-                <LucideIcon name="git-branch" size={16}/>Branch
-              {:else}
-                <HistoryIcon path={key.path}/>File
-              {/if}
-            </div>
-            {#if !item.removed}
-              <button class="button quiet" disabled={!target(item.id)}
-                data-tooltip={disabledReason(item)}
-                onclick={() => show(item)}>
-                <LucideIcon name={key.kind === "file" ? "file-clock" : "history"} size={16}/>{action(item)}
-              </button>
-            {/if}
-          </div>
-          <h1>{item.title}</h1>
-          <div class="meta">
-            {#if item.reason}<span><LucideIcon name="triangle-alert" size={14}/> {item.reason}</span>{/if}
-            {#if key.kind === "commit"}
-              <span>{item.fact?.author ?? item.author ?? ""}</span>
-            {:else if key.kind === "branch"}
-              {history.head.branch && key.ref === "refs/heads/" + history.head.branch ? "HEAD"
-                : key.ref.startsWith("refs/remotes/") ? "Remote branch" : "Local branch"}
-              {#if item.fact?.oid}<code data-tooltip={item.fact.oid}>{shortId(item.fact.oid)}</code>{/if}
-              {#if item.fact?.upstream}<span>{item.fact.upstream}</span>{/if}
-            {:else}
-              <LucideIcon name="git-branch" size={14}/>{history.head.branch ?? (history.head.commit ? shortId(history.head.commit) : "No HEAD")}
-            {/if}
-            {#if when != null}<span>{fullDate(when)}</span>{/if}
-          </div>
-          {#if item.removed || item.note}
-            <h3>Personal note</h3>
-            <div class="note">{item.removed ? drafts.get(item.id)?.text : item.note}</div>
-            <small>Private · Only on this device</small>
-          {/if}
-          {#if item.removed}
-            <div class="options">
-              <button class="button small" onclick={() => drafts.discard(item.id)}>Discard Draft</button>
-              <button class="button small" onclick={() => favoriteActions.restoreDraft(item.id)}>Restore to Favorites</button>
-            </div>
-          {/if}
-        </div>
+        <FavoriteDetail {item} {history} {actions} {narrow} {toList} {copy} {reveal} {retry} {switchFile}
+          find={filters.query?.trim() || null}
+          reason={disabledReason(item)} show={() => show(item)}
+          hidden={id => !order.includes(id)}
+          jump={(oid, destination) => {
+            if (target(item.id, destination, oid) === oid) onHistory(item.id, oid, destination);
+          }}
+          scroll={position.detailScroll}
+          onScroll={top => { if (selected === item.id) position = { ...position, detailScroll: top }; }}/>
       {/key}
     </section>
   {/if}
@@ -382,7 +363,7 @@
   .favorites, .pane { flex: 1; }
   .pane { flex-direction: column; background: var(--surface-graph); }
   .pane > .top { padding: 12px 12px 10px 15px; min-height: 46px; }
-  .top, .kind, .meta, .progress, .options { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .top, .progress, .options { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
   .top { justify-content: space-between; }
   .count { margin-right: auto; font-size: var(--text-small); color: var(--text2); font-variant-numeric: tabular-nums; }
   h2 { margin: 0; font-size: var(--text-heading); }
@@ -418,12 +399,5 @@
   .empty b { color: var(--text); font-size: var(--text-heading); }
   .empty span { overflow-wrap: anywhere; max-width: 320px; }
   .detail { position: relative; background: var(--win); border-left: 1px solid var(--sep); }
-  .body { flex: 1; min-width: 0; padding: 14px 18px 12px; overflow: auto; }
-  .back { margin-bottom: 12px; }
-  .kind, .meta, .progress, small { font-size: var(--text-small); color: var(--text2); }
-  .meta, .note, h1 { overflow-wrap: anywhere; user-select: text; }
-  h1 { margin: 13px 0 9px; font-size: var(--text-title); line-height: 1.35; }
-  h3 { margin: 20px 0 8px; font-size: var(--text-body); }
-  .note { white-space: pre-wrap; line-height: 1.5; }
-  small { display: block; margin: 8px 0; }
+  .progress { font-size: var(--text-small); color: var(--text2); }
 </style>

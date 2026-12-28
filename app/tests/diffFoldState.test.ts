@@ -30,19 +30,37 @@ test("nextFoldAll collapses when expanded and expands when collapsed", () => {
   assert.equal(nextFoldAll(false), false);
 });
 
-test("bulk folds apply to incoming files and only collapse resets the rendering budget", () => {
+function mountFolds(displayMemory?: { folds: Map<string, boolean>; allFolded?: boolean }) {
   const view = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.url), "utf8");
   const override = view.slice(view.indexOf("  /** Overrides made by the user."), view.indexOf("  function toggle(diff:"));
   const body = ts.transpile(override.replaceAll("export function", "function"));
-  const folds = Function("$state", "$derived", "own", `
+  return Function("$state", "$derived", "own", "displayMemory", `
     let extra = 0;
     const PORTION = 20_000, shown = { hidden: 1 }, foldable = true, pending = 1;
-    const diffs = [{ file: { path: "first" } }], fileFolds = undefined, shut = undefined;
+    const diffs = [{ file: { path: "first" } }], fileFolds = undefined, foldPaths = undefined, shut = undefined;
     const startsFolded = () => false;
     ${body}
     return { setAll, fold, isFolded, budget: () => extra, addBudget: () => extra += PORTION };
   `)((value?: unknown) => value, (value: unknown) => value, (record: Record<string, boolean>, path: string) =>
-    Object.hasOwn(record, path) ? record[path] : undefined);
+    Object.hasOwn(record, path) ? record[path] : undefined, displayMemory);
+}
+
+test("Favorites folds pages before metadata arrives, including after a remount and individual changes", () => {
+  const memory = { folds: new Map([["late", false]]) };
+  const first = { file: { path: "first" } }, late = { file: { path: "late" } };
+  const folds = mountFolds(memory);
+  folds.setAll(true);
+  assert.equal(folds.isFolded(late), true);
+  folds.fold("first", false);
+  const restored = mountFolds(memory);
+  assert.equal(restored.isFolded(first), false);
+  assert.equal(restored.isFolded(late), true);
+  restored.setAll(false);
+  assert.equal(mountFolds(memory).isFolded(late), false);
+});
+
+test("bulk folds apply to incoming files and only collapse resets the rendering budget", () => {
+  const folds = mountFolds();
   const incoming = { file: { path: "constructor" } };
   folds.setAll(true);
   assert.equal(folds.isFolded(incoming), true);
@@ -65,7 +83,7 @@ test("switching from one file to all changes resets folding and budget but keeps
   const reset = view.slice(view.indexOf("  $effect.pre(() => {\n    const key = viewKey"), view.indexOf("  $effect.pre(retainContexts)"));
   const source = ts.transpile(`
     function mount() {
-      const nav = { repo: "repo" }, commit = "commit", side = "unstaged", working = true;
+      const nav = { repo: "repo" }, commit = "commit", side = "unstaged", working = true, displayMemory = undefined;
       const first = { file: { path: "first" } }, second = { file: { path: "second" } };
       let diffs = $state.raw([first]), foldable = $state(false);
       let folded = $state({}), allFolded = $state(undefined), extra = $state(0);
@@ -101,7 +119,7 @@ test("switching from one file to all changes resets folding and budget but keeps
 
 test("diff headings always show All Changes, section headers, and FoldAll buttons", () => {
   const changesPanel = fs.readFileSync(new URL("../src/lib/ChangesPanel.svelte", import.meta.url), "utf8");
-  const commitPanel = fs.readFileSync(new URL("../src/lib/CommitPanel.svelte", import.meta.url), "utf8");
+  const commitPanel = fs.readFileSync(new URL("../src/lib/CommitChanges.svelte", import.meta.url), "utf8");
   const changesDiff = fs.readFileSync(new URL("../src/lib/ChangesDiff.svelte", import.meta.url), "utf8");
 
   assert.doesNotMatch(changesPanel, /\bonlySection\b/);

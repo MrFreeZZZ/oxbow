@@ -187,6 +187,7 @@ export function fileMenu(scope: RepoScope, repo: string, file: FileChange, group
 
 /** What the menu of a file of a commit needs from the view it is in. */
 export interface CommitFileContext {
+  favorites?: MenuEntry[];
   /** The commit's summary, for the sheets. */
   summary: string | null;
   /** Whether the commit is in the checked-out commit's history; null when that isn't known. */
@@ -230,6 +231,7 @@ export function commitFileMenu(scope: RepoScope, repo: string, file: FileChange,
   if (split) entries.push({ kind: "item", label: "Split into a New Commit…", icon: menuIcons.split, run: () => split(file.path) });
   const changes = commitFileEntries(scope, file, commit, ctx, "changes");
   if (changes.length) entries.push({ kind: "sep" }, ...changes);
+  if (ctx.favorites?.length) entries.push({ kind: "sep" }, ...ctx.favorites);
   return { entries, label: `${name} menu` };
 }
 

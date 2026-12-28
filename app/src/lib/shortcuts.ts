@@ -497,3 +497,10 @@ export const saveResolution = (event: KeyboardEvent) => strokeOf(event) === "Mod
 
 /** In the reference picker, toggle regular expression matching. */
 export const referencePattern = "Alt+R";
+
+/** In a personal note, plain Return inserts a newline. WebKit may end composition before keydown. */
+export function favoriteNoteKey(event: KeyboardEvent, composing: boolean, onMac = mac) {
+  if (composing || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return null;
+  if (event.key === "Escape") return "cancel";
+  return strokeOf(event, onMac) === "Mod+Enter" ? "save" : null;
+}

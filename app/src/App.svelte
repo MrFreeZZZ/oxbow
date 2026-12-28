@@ -1,5 +1,6 @@
 <script lang="ts">
   import { ask, open } from "@tauri-apps/plugin-dialog";
+  import type { Destination } from "./lib/favorites/detail";
   import type FavoritesScreen from "./lib/favorites/FavoritesView.svelte";
   import { newFavoritePosition, showFavoriteCommit } from "./lib/favorites/selectors";
   import { keyOf } from "./lib/favorites/model";
@@ -1026,7 +1027,7 @@
     }
   }
 
-  async function showFavorite(id: string, oid: string) {
+  async function showFavorite(id: string, oid: string, destination?: Destination) {
     const entry = favorites.entry(id);
     if (!entry || !history || !favorites.validOid(oid) || !favorites.refsReady || view !== "favorites") return;
     const request = ++moveRequest;
@@ -1047,7 +1048,7 @@
       },
       present: target => {
         const row = rowsById.get(target);
-        return loader.refsCurrent && favorites.refsReady && favoritesView?.target(id) === target &&
+        return loader.refsCurrent && favorites.refsReady && favoritesView?.target(id, destination, target) === target &&
           !!row && !row.worktree && row.id !== WORKTREE_ID;
       },
       pick: target => {
@@ -3429,7 +3430,12 @@
       {:else if view === "favorites"}
         {#key repo.path}
           <FavoritesView.component bind:this={favoritesView} bind:position={favoritePosition}
-            width={contentWidth} {history} {reload} onHistory={showFavorite} copy={copyText} />
+            width={contentWidth} {history} {reload} onHistory={showFavorite} copy={copyText}
+            actions={{ ctx: branchCtx!, version, run, lookup: id => rowsById.get(id),
+              compare: (base, target) => openCompare(base, target, "tips"),
+              canSplit: id => !operation && headStack.has(id) && rowsById.get(id)?.parents.length === 1,
+              split: (row, path) => { if (!operation) openSplit(row, path); },
+              unshallow: history.shallow && history.defaultRemote ? () => run(unshallowRequest(history!.defaultRemote!)) : null }} />
         {/key}
       {:else if view === "file" && nav.file}
         {#key JSON.stringify([repo.path, nav.file.path, nav.file.base])}

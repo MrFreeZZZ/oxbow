@@ -54,12 +54,12 @@
     await tick();
   }
 
-  export function focus(id = position.id) {
+  export function focus(id = position.id, moveFocus = true) {
     if (!id) return;
     const key = CSS.escape(id);
     const row = root?.querySelector<HTMLButtonElement>(`[data-favorite="${key}"], [data-file-focus="${key}"]`);
     if (row) {
-      keyFocus(row, true);
+      if (moveFocus) keyFocus(row, true);
       row.scrollIntoView({ block: "nearest" });
     }
   }

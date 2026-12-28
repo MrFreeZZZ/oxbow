@@ -4,24 +4,19 @@
   import { canAlignReplacements } from "./diffRows";
   import { useRepoScope } from "./repoScope";
   import FileLineCounts from "./FileLineCounts.svelte";
-  import { diffScroll } from "./diffScroll";
   import FileList from "./FileList.svelte";
   import FileListRow from "./FileListRow.svelte";
   import { compileFileFilter, fileFilterActive, hasFileFilter, optionCount, type FileFilterState } from "./fileFilter";
   import { tick, untrack, type Snippet } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
-  import { stopped } from "./api";
-  import { diffSettings, wholeByDefault } from "./prefs.svelte";
-  import type { CommitDetail, DiffPage, FileChange, FileDiff, HistoryRow } from "./types";
+  import { commitChanges } from "./commitChanges.svelte.ts";
+  import CommitChanges from "./CommitChanges.svelte";
+  import { wholeByDefault } from "./prefs.svelte";
+  import type { FileChange, HistoryRow } from "./types";
   import { commitTimeTooltip, fullDate, initials, lane, person, plate, shortId, tint, fileDeletionWidth } from "./format";
   import { fileTabs, tabStepper } from "./tabs";
   import { activateFile, focusFileRow, moveHistoryFileFocus, plainEnter } from "./diffFileNavigation";
   import { fileListViewport } from "./fileListViewport.svelte";
-  import TextFilterNotice from "./TextFilterNotice.svelte";
-  import DiffView from "./DiffView.svelte";
-  import DiffSectionHeading from "./DiffSectionHeading.svelte";
-  import DiffTools from "./DiffTools.svelte";
-  import FoldAll from "./FoldAll.svelte";
   import { commitSummary } from "./commitSummary";
   import { commitBranch } from "./graph";
   import CommitChain from "./CommitChain.svelte";
@@ -29,7 +24,8 @@
   import { fileTree, openFileAncestors } from "./fileTree";
   import FileTree from "./FileTree.svelte";
   import Menu from "./Menu.svelte";
-  import { commitFileMenu as commitFileMenuInRepo, fileMenuAnchor, openMenuWithKey, type FileMenu } from "./changesMenu";
+  import { openMenuWithKey } from "./changesMenu";
+  import { commitFilePopup } from "./commitFilePopup.svelte";
   import type { CommitFile } from "./commitFiles";
   import WorkingCopyPanel from "./WorkingCopyPanel.svelte";
   import type { HistoryFileSelection } from "./backStack";
@@ -39,7 +35,6 @@
   import { ignoreSpaces } from "./textFilters";
   const scope = useRepoScope();
   const { api, confirm, nav } = scope;
-  const commitFileMenu = commitFileMenuInRepo.bind(null, scope);
 
   let {
     row,
@@ -112,30 +107,12 @@
   } = $props();
   const ignoring = $derived(variant !== "commit" && scope.textSelection.has(ignoreSpaces));
 
-  let diffView = $state<DiffView>();
-
-  /** Lines of diff a page of the Summary brings, about what the diff shows at first. */
-  const PAGE_LINES = 4000;
-
-  let detail = $state.raw<CommitDetail | null>(null);
-  let diffs = $state.raw<FileDiff[]>([]);
-  let summary = $state.raw<DiffPage | null>(null);
-  let summaryKey = "";
-  let shownTab = $state<string | null>(null);
-  let diffRequest = 0;
-  /** Summary's first page of diffs for a commit, whose files the counted list then skips. */
-  let firstPage: { id: string; files: Promise<FileChange[]> } | null = null;
-  /** The files of that first page, with their counts. */
-  let firstFiles = $state.raw<Map<string, FileChange>>(new Map());
-  let loadingMore = $state(false);
   let tab = $state<string | null>(null); // null = All Changes, otherwise a file path
   let whole = $state(wholeByDefault());
   // Diff's default view applies again when it changes.
   $effect(() => {
     whole = wholeByDefault();
   });
-  let error = $state<string | null>(null);
-  let scroller = $state<HTMLDivElement>();
   let filesBox = $state<HTMLDivElement>();
   const standalone = fileListViewport();
 
@@ -146,6 +123,53 @@
   });
 
   $effect(() => { if (showDetails) onFileSelection?.(id, tab === null ? null : { path: tab }); });
+
+  // Effects follow the id, not the row object, so reloading the history keeps the panel as it is.
+  const id = $derived(row.id);
+  const color = $derived(row.graph.color);
+  // A stash has no branch line of its own; its capsule names the stash entry.
+  const tip = $derived(commitBranch(row.labels, row.graph.branch, remotes));
+  const branchName = $derived(tip?.name ?? row.graph.branch ?? row.labels.find((l) => l.kind === "stash")?.name ?? null);
+  const remoteName = $derived(tip?.kind === "remote" ? tip.name : tip?.pairedRemote);
+  const tags = $derived(row.labels.filter((l) => l.kind === "tag").map((l) => l.name));
+  // Restore a saved file before the reader decides between one file and All Changes.
+  $effect(() => {
+    id;
+    nav.repo;
+    untrack(() => {
+      tab = null;
+      standalone.view.scrollTo(0);
+      closedFolders.clear();
+      filteredFolders.clear();
+      filter = { text: "" };
+      anchor = undefined;
+    });
+  });
+
+  $effect(() => {
+    const current = id;
+    const saved = restoreFile;
+    if (saved?.id !== current) return;
+    tab = saved.selection && "path" in saved.selection ? saved.selection.path : null;
+    comparing = null;
+  });
+
+  const instance = $props.id();
+  const changes = commitChanges(api, instance, {
+    get id() { return id; },
+    get repo() { return nav.repo; },
+    get tab() { return tab; },
+    get whole() { return whole; },
+    get ignoring() { return ignoring; },
+    get showDetails() { return showDetails; },
+    get version() { return version; },
+  });
+  const detail = $derived(changes.detail);
+  const files = $derived(changes.files);
+  const totals = $derived(changes.totals);
+  const diffs = $derived(changes.diffs);
+  const error = $derived(changes.error);
+  const known = $derived(new Set(detail?.counted ? [] : diffs.map((d) => d.file.path)));
 
   // The standalone list may mount after a file was restored. Late line counts must not reset its scroll.
   const loadedId = $derived(detail?.id);
@@ -161,213 +185,6 @@
       else revealHistoryFile(list, key);
     });
     return () => cancelAnimationFrame(frame);
-  });
-
-  // Effects follow the id, not the row object, so reloading the history keeps the panel as it is.
-  const id = $derived(row.id);
-  const color = $derived(row.graph.color);
-  // A stash has no branch line of its own; its capsule names the stash entry.
-  const tip = $derived(commitBranch(row.labels, row.graph.branch, remotes));
-  const branchName = $derived(tip?.name ?? row.graph.branch ?? row.labels.find((l) => l.kind === "stash")?.name ?? null);
-  const remoteName = $derived(tip?.kind === "remote" ? tip.name : tip?.pairedRemote);
-  const tags = $derived(row.labels.filter((l) => l.kind === "tag").map((l) => l.name));
-  /** The files as far as they are known: until the counted list comes, a loaded diff has counts. */
-  const files = $derived.by(() => {
-    if (!detail) return [];
-    const from = detail.countedFrom;
-    if (detail.counted) return from ? detail.files.map((f, i) => (i < from ? (firstFiles.get(f.path) ?? f) : f)) : detail.files;
-    const loaded = new Map(diffs.map((d) => [d.file.path, d.file]));
-    return detail.files.map((f) => loaded.get(f.path) ?? f);
-  });
-  const totals = $derived(
-    detail?.counted ? files.reduce((t, f) => ({ add: t.add + f.additions, del: t.del + f.deletions }), { add: 0, del: 0 }) : null,
-  );
-  const known = $derived(new Set(detail?.counted ? [] : diffs.map((d) => d.file.path)));
-
-  /** Lanes of this panel's reads: a newer read in a lane stops the older one. */
-  const instance = $props.id();
-  const COUNTS = `panel-counts-${instance}`;
-  const DIFF = `panel-diff-${instance}`;
-  const FULL = `panel-full-${instance}`;
-
-  // The panel's reads stop when it closes: their answers would go nowhere.
-  $effect(() => () => {
-    diffRequest++;
-    api.stopReads([COUNTS, DIFF, FULL]).catch(() => {});
-  });
-  // Show Diff Anyway's read is for the commit it was asked on.
-  $effect(() => {
-    id;
-    untrack(() => api.stopReads([FULL]).catch(() => {}));
-  });
-
-  /** The commit's details: the list of files at once, then their line counts. */
-  function loadDetail(current: string) {
-    api.commitDetail(current, true).then(
-      (d) => {
-        if (id !== current) return;
-        if (!detail?.counted) detail = d;
-        error = null;
-        if (d.shallowEnd) return;
-        // The files of Summary's first page are counted by their diffs already.
-        const first = firstPage?.id === current ? firstPage.files : Promise.resolve([]);
-        first
-          .then((known) => {
-            if (id !== current) return null;
-            firstFiles = new Map(known.map((f) => [f.path, f]));
-            return api.commitDetail(current, false, COUNTS, known.length);
-          })
-          .then(
-            (counted) => {
-              if (counted && id === current) detail = counted;
-            },
-            // Counts are a nicety: the list stays without them.
-            () => {},
-          );
-      },
-      // An answer for a commit that is no longer shown must not cover the current one.
-      (err) => {
-        if (id === current && !stopped(err)) error = String(err);
-      },
-    );
-  }
-
-  /** The diffs to show: Summary's first page, or the file of the tab. */
-  function loadDiffs(current: string, path: string | null, wholeFile: boolean, keep = false) {
-    const request = ++diffRequest;
-    const settings = diffSettings(ignoring);
-    const key = JSON.stringify([current, wholeFile, settings]);
-    if (summaryKey !== key || keep) {
-      summaryKey = key;
-      summary = null;
-    }
-    loadingMore = false;
-    const still = () => request === diffRequest && id === current && tab === path && whole === wholeFile && diffSettings(ignoring) === settings;
-    const show = (loaded: FileDiff[]) => {
-      if (shownTab !== path && scroller) scroller.scrollTop = 0;
-      shownTab = path;
-      diffs = loaded;
-    };
-    const failed = (err: unknown) => {
-      if (still() && !stopped(err) && !keep) error = String(err);
-    };
-    if (!keep && summary) {
-      if (path === null) {
-        show(summary.diffs);
-        return;
-      }
-      const file = summary.diffs.find((d) => d.file.path === path);
-      if (file) {
-        show([file]);
-        return;
-      }
-    }
-    if (path === null) {
-      const page = api.commitDiffPage(current, 0, PAGE_LINES, wholeFile, DIFF, ignoring);
-      if (!keep) firstPage = { id: current, files: ignoring ? Promise.resolve([]) : page.then((p) => p.diffs.map((d) => d.file), () => []) };
-      page.then((page) => {
-        if (!still()) return;
-        summary = page;
-        show(page.diffs);
-      }, failed);
-    } else {
-      api.commitDiff(current, path, wholeFile, false, DIFF, ignoring).then((d) => {
-        if (still()) show(d);
-      }, failed);
-    }
-  }
-
-  /** The next page of Summary's diffs. */
-  function loadMore() {
-    const page = summary;
-    if (!page || page.next === null || loadingMore || tab !== null || shownTab !== null) return;
-    const current = id;
-    const wholeFile = whole;
-    const settings = diffSettings(ignoring);
-    if (summaryKey !== JSON.stringify([current, wholeFile, settings])) return;
-    const request = diffRequest;
-    const still = () => request === diffRequest && id === current && tab === null && whole === wholeFile && diffSettings(ignoring) === settings;
-    loadingMore = true;
-    api
-      .commitDiffPage(current, page.next, PAGE_LINES, wholeFile, DIFF, ignoring)
-      .then(
-        (more) => {
-          if (!still()) return;
-          // Cleared with the new files, so the view can ask for the next page right away.
-          loadingMore = false;
-          diffs = [...page.diffs, ...more.diffs];
-          summary = { ...more, diffs };
-        },
-        (err) => {
-          if (!still()) return;
-          loadingMore = false;
-          if (!stopped(err)) error = String(err);
-        },
-      );
-  }
-
-  // A new commit resets the tab; the diff mode is kept.
-  $effect(() => {
-    const current = id;
-    untrack(() => {
-      tab = null;
-      shownTab = null;
-      diffs = [];
-      firstFiles = new Map();
-      detail = null;
-      error = null;
-      standalone.view.scrollTo(0);
-      closedFolders.clear();
-      filteredFolders.clear();
-      filter = { text: "" };
-      anchor = undefined;
-      loadDetail(current);
-    });
-  });
-
-  $effect(() => {
-    const current = id;
-    const saved = restoreFile;
-    if (saved?.id !== current) return;
-    tab = saved.selection && "path" in saved.selection ? saved.selection.path : null;
-    comparing = null;
-  });
-
-  $effect(() => {
-    const current = id;
-    const path = tab;
-    const wholeFile = whole;
-    const active = showDetails;
-    diffSettings(ignoring);
-    untrack(() => {
-      if (!active) {
-        diffRequest++;
-        api.stopReads([DIFF, FULL]).catch(() => {});
-        diffs = [];
-        summary = null;
-        summaryKey = "";
-        firstPage = null;
-        shownTab = null;
-        loadingMore = false;
-        return;
-      }
-      error = null;
-      loadDiffs(current, path, wholeFile);
-    });
-  });
-
-  // A commit never changes, but what a submodule card says about it does: whether the submodule
-  // is cloned here, which of its commits this clone has. A commit where a shallow clone stops
-  // shows its changes once a fetch brings its parent, and one that failed to load may load now.
-  // A reload asks again for these, keeping the panel on screen meanwhile.
-  $effect(() => {
-    version;
-    untrack(() => {
-      const again = !!detail?.shallowEnd || error !== null;
-      if (!again && !diffs.some((d) => d.submodule) && !summary?.diffs.some((d) => d.submodule)) return;
-      if (again) loadDetail(id);
-      if (showDetails) loadDiffs(id, tab, whole, true);
-    });
   });
 
   function openTab(path: string | null) {
@@ -389,7 +206,7 @@
     if (path !== null && openMenuWithKey(event)) return;
     activateFile(event, () => {
       openTab(path);
-      if (plainEnter(event)) void tick().then(() => scroller?.focus({ preventScroll: true }));
+      if (plainEnter(event)) void tick().then(() => changes.scroller?.focus({ preventScroll: true }));
     }, true);
   }
 
@@ -403,31 +220,18 @@
     })(by, wrap);
   }
 
-  let menu = $state.raw<({ x: number; y: number; alignRight?: boolean; buttonPath?: string | null } & FileMenu) | null>(null);
-  $effect(() => {
-    id;
-    scope.isActive();
-    untrack(() => (menu = null));
-  });
-  function openFileMenu(event: MouseEvent, file: FileChange) {
-    event.preventDefault();
-    const commit = row.id;
-    const repo = nav.repo;
-    let canBlame = $state(false);
-    const ctx = { summary: detail?.summary ?? row.summary, inHead: inHead ? inHead(commit) : null, compare: (f: CommitFile) => {
+  const popup = commitFilePopup(scope, () => id, () => ({
+    summary: detail?.summary ?? row.summary,
+    inHead: inHead ? inHead(id) : null,
+    compare: file => {
       onActivate?.();
-      comparing = { commit, file: f };
-    }, split: onSplit };
-    const at = fileMenuAnchor(event);
-    const opened = { x: at.x, y: at.y, alignRight: at.alignRight, buttonPath: at.fromButton ? file.path : null, ...commitFileMenu(repo, file, commit, ctx, () => canBlame) };
-    menu = opened;
-    if (file.status === "deleted" || file.submodule) return;
-    // The diff's binary flag describes both sides, and is missing until inspection.
-    api.fileIsBinaryAt(commit, file.path).then((binary) => {
-      if (!binary && menu === opened && row.id === commit && nav.repo === repo)
-        canBlame = true;
-    }, () => {});
-  }
+      comparing = { commit: id, file };
+    },
+    split: onSplit,
+  }));
+  const { openFileMenu } = popup;
+  const menu = $derived(popup.menu);
+
   /** Compare with Working Copy: a file of this commit beside the file on disk, in place of the details. */
   let comparing = $state<{ commit: string; file: CommitFile } | null>(null);
   // Another commit shows its details again.
@@ -442,11 +246,6 @@
   const matches = $derived(compileFileFilter(filter));
   const shownFiles = $derived(filtering ? files.filter(matches) : files);
   const filterDiff = $derived(filtering && inHistory && tab === null);
-  const shownDiffs = $derived(filterDiff ? diffs.filter(({ file }) => matches(file)) : diffs);
-  const commitExpanded = $derived(diffView?.hasExpanded() ?? false);
-  const pendingDiffs = $derived(tab === null && shownTab === null && summary?.next != null
-    ? filterDiff && detail ? Math.max(0, shownFiles.length - shownDiffs.length) : summary.files - diffs.length
-    : 0);
   const closedFolders = new SvelteSet<string>();
   const filteredFolders = new SvelteSet<string>();
   const folders = $derived(filtering ? filteredFolders : closedFolders);
@@ -502,7 +301,7 @@
   }
   async function openSummary() {
     if (!detail || detail.id !== id) return;
-    const loaded = new Map(firstFiles);
+    const loaded = new Map(changes.firstFiles);
     for (const { file } of diffs) loaded.set(file.path, file);
     const graph = lookup(row.id)?.graph ?? row.graph;
     try {
@@ -617,89 +416,17 @@
 
   <div class="body">
     {#if !inHistory}{@render filesPane()}{/if}
-    <div class="diff" aria-label="Diff">
-      <div class="header-container">
-        <div class={["dhead diff-toolbar", { "all-changes": shownTab === null, "with-totals": inHistory, "with-text": variant === "commit" }]}>
-          {#if shownTab === null}
-            <div class="heading-slot" style:--file-deletion-width={fileDeletionWidth([], totals?.del)}>
-              <DiffSectionHeading
-                label="All Changes"
-                expanded={commitExpanded}
-                disabled={shownDiffs.length === 0}
-                onToggle={(fold) => diffView?.setAll(fold)}
-              >
-                {#snippet meta()}
-                  {#if detail}
-                    <span class="diff-count">{filterDiff ? `${shownFiles.length.toLocaleString()} of ` : ""}{detail.files.length.toLocaleString()}</span>
-                    {#if inHistory && !detail.shallowEnd}{@render lineTotals()}{/if}
-                  {/if}
-                {/snippet}
-              </DiffSectionHeading>
-            </div>
-          {:else}
-            {const at = $derived(detail?.files.findIndex((f) => f.path === shownTab) ?? -1)}
-            <span class="caption grow">
-              <span class="diff-count">
-                {#if at >= 0 && detail}File {at + 1} of {detail.files.length.toLocaleString()}{/if}
-              </span>
-            </span>
-          {/if}
-          {#snippet foldButtons()}
-            <FoldAll onFold={(fold) => diffView?.setAll(fold)} disabled={shownDiffs.length === 0} />
-          {/snippet}
-          <DiffTools textFilters={variant === "commit"} foldButtons={shownTab === null ? foldButtons : undefined}
-            {whole} onToggleWhole={() => (whole = !whole)} />
-        </div>
-      </div>
-      {#if variant === "commit"}<TextFilterNotice />{/if}
-      <div class="scroll diff-paint-contained" tabindex="-1" bind:this={scroller} {@attach fromAction(diffScroll, () => color)}>
-        {#if error}
-          <p class="error" role="alert">{error}</p>
-        {/if}
-        {#if detail?.shallowEnd}
-          <div class="end">
-            <LucideIcon name="info" size={15} color="var(--text2)" />
-            <span class="end-text">
-              History ends here
-              <span class="sub">This is a shallow clone, and the commit before this one isn’t downloaded, so its changes can’t be shown yet.</span>
-            </span>
-            {#if onUnshallow}<button class="button small" onclick={() => onUnshallow?.()}>Fetch Full History…</button>{/if}
-          </div>
-        {:else if filterDiff && detail && !shownFiles.length}
-          <p class="empty">No files match the filter.</p>
-        {/if}
-        <DiffView
-          {ignoring}
-          textFilters={variant === "commit"}
-          {fullWidthOneSided}
-          alignReplacements={alignReplacements && canAlignReplacements(row)}
-          bind:this={diffView}
-          foldable={shownTab === null}
-          compactFileHeaders
-          diffs={shownDiffs}
-          {color}
-          {whole}
-          {find}
-          commit={row.id}
-          pending={pendingDiffs}
-          onMore={loadMore}
-          onToggleWhole={() => (whole = !whole)}
-          loadFull={(d) => api.commitDiff(row.id, d.file.path, whole, true, FULL, ignoring).then((all) => all[0])}
-          command={(d) =>
-            detail?.parents.length ? `git diff ${row.id.slice(0, 7)}~1 ${row.id.slice(0, 7)} -- ${d.file.path}` : `git show ${row.id.slice(0, 7)} -- ${d.file.path}`}
-          tools={false}
-          onFileMenu={(e, d) => openFileMenu(e, d.file)}
-          menuPath={menu?.buttonPath ?? null}
-        />
-      </div>
-    </div>
+    <CommitChanges {changes} {id} {color} bind:whole {ignoring} {find} {fullWidthOneSided}
+      alignReplacements={alignReplacements && canAlignReplacements(row)}
+      textFilters={variant === "commit"} {inHistory} {onUnshallow} {openFileMenu} menuPath={menu?.buttonPath ?? null}
+      filter={filterDiff ? { matches, count: shownFiles.length } : undefined} />
   </div>
 </div>
 
 {/if}
 
 {#if menu}
-  <Menu x={menu.x} y={menu.y} alignRight={menu.alignRight} label={menu.label} entries={menu.entries} onClose={() => (menu = null)} />
+  <Menu x={menu.x} y={menu.y} alignRight={menu.alignRight} label={menu.label} entries={menu.entries} onClose={popup.close} />
 {/if}
 
 {#snippet lineTotals()}
@@ -1051,7 +778,7 @@
     color: inherit;
   }
 
-  .body, .diff {
+  .body {
     flex-grow: 1;
     min-width: 0;
     min-height: 0;
@@ -1097,90 +824,11 @@
     min-width: 0;
   }
 
-  /* Over the diff: how many files, and how the diff is drawn. */
-  .dhead {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-height: 46px;
-    flex-shrink: 0;
-  }
-  .diff .dhead {
-    min-height: 34px;
-    padding-top: var(--space-2);
-    padding-bottom: var(--space-1);
-  }
-  .diff .scroll {
-    --diff-first-file-top: 0px;
-  }
-  .heading-slot {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-  }
-  .all-changes.with-text {
-    flex-wrap: wrap;
-    row-gap: var(--space-1);
-  }
-  .all-changes.with-text .heading-slot { flex-basis: auto; }
-  /* Let flex sizing account for the heading's negative leading margin at the wrap point. */
-  .all-changes.with-text :global(.diff-section-heading) { max-width: none; }
-  .all-changes.with-text :global(.tools) { margin-left: auto; }
   @container commit-panel (width < 420px) {
     .commit-actions:has(:global(.ci-run-link)) :global(.button.small) {
       padding-inline: var(--space-1);
       gap: var(--space-1);
     }
-    .dhead.all-changes {
-      --diff-tool-width: 22px;
-      gap: 0;
-      padding-inline-end: var(--space-2);
-    }
-    .all-changes:not(.with-totals) .diff-count {
-      display: none;
-    }
-    .all-changes :global(.label) {
-      font-size: var(--text-caption);
-      letter-spacing: normal;
-    }
-  }
-  .caption {
-    font-size: var(--text-small);
-    color: var(--text2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .scroll {
-    flex-grow: 1;
-    overflow-y: auto;
-    min-height: 0;
-  }
-  /* The same card as at the end of a shallow clone's history. */
-  .end {
-    margin: 0 var(--space-3) var(--space-2);
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: var(--space-3);
-    border-radius: var(--radius-l);
-    background: var(--glass);
-    border: 0.5px solid var(--glass-border);
-    font-size: var(--text-body);
-  }
-  .end-text {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-    flex-grow: 1;
-    font-weight: 500;
-  }
-  .end-text .sub {
-    font-weight: 400;
-    font-size: var(--text-small);
-    color: var(--text2);
   }
   .error {
     color: var(--red);
