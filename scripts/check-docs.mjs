@@ -61,6 +61,8 @@ function parsePage(file, text) {
   return { text, links, anchors };
 }
 
+const buildGuides = new Set(['docs/macos-runner.md', 'docs/macos-signing-setup.md', 'docs/maintenance.md']);
+
 function checkLinks(root, pages, errors) {
   let checked = 0;
   for (const [file, { links }] of pages) {
@@ -78,6 +80,14 @@ function checkLinks(root, pages, errors) {
       }
       const target = resolve(root, name ? (name.startsWith('/') ? '.' + name : join(dirname(file), name)) : file);
       const key = relative(root, target).split(sep).join('/');
+      // Local Mac guides reference the adjacent private checkout. Check only file
+      // existence there, without reading its contents or following redirected paths.
+      if (buildGuides.has(file) && /^\.\.\/oxbow-build\/(?:\.github\/workflows|docs|macos|scripts)\/[\w-]+\.\w+$/.test(key)) {
+        if (!existsSync(target) || realpathSync(target) !== target || !statSync(target).isFile()) {
+          errors.push(file + ': missing local target ' + link);
+        }
+        continue;
+      }
       if (key === '..' || key.startsWith('../') || !existsSync(target) ||
           relative(root, realpathSync(target)).split(sep)[0] === '..') {
         errors.push(file + ': missing local target ' + link);
@@ -177,7 +187,7 @@ function checkVersions(root, pages, errors) {
 
 function checkChangelog(git, text, errors) {
   const fail = message => errors.push('docs/changelog.md: ' + message);
-  const header = text.match(/^Список сверен .+ на `([a-f0-9]{7,40})`\. Текущий релиз — `(v\d+\.\d+\.\d+)` \(`([a-f0-9]{7,40})`\)/m);
+  const header = text.match(/^Список сверен (?:.+ )?с `preview` на `([a-f0-9]{7,40})`(?: и `oxbow-build\/main` на `[a-f0-9]{7,40}`)?\. Текущий релиз — `(v\d+\.\d+\.\d+)` \(`([a-f0-9]{7,40})`\)/m);
   if (!header) return fail('invalid Список сверен header');
   const [, checked, tag, released] = header;
   if (!git('rev-parse', 'HEAD').startsWith(checked)) fail('Список сверен is behind HEAD ' + git('rev-parse', '--short', 'HEAD'));

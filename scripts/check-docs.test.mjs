@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { audit, reviewDocs } from './check-docs.mjs';
 
 function repo(t, local = true) {
-  const root = mkdtempSync(join(tmpdir(), 'oxbow-docs-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sandbox = mkdtempSync(join(tmpdir(), 'oxbow-docs-'));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+  const root = join(sandbox, 'oxbow');
+  mkdirSync(root);
   // A hook can point Git at another repository or index even with a different cwd.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
   env.GIT_CONFIG_GLOBAL = devNull;
@@ -75,6 +77,30 @@ test('reads ignored notes, decoded links, repeated headings, references and HTML
   for (const name of ['#lost', 'missing.png', 'ghost.png', 'app/gone.ts']) assert.ok(errors.includes(name), errors);
 });
 
+test('only the Mac guides and maintenance map may link to the adjacent build sources', t => {
+  const { root, put, check } = repo(t);
+  put('../oxbow-build/scripts/sign.py', 'example');
+  put('../oxbow-build/docs/macos-signing-setup.md', '# Setup');
+  put('../oxbow-build/.github/workflows/macos.yml', 'name: Mac');
+  put('docs/macos-runner.md', '[sign](../../oxbow-build/scripts/sign.py)');
+  put('docs/maintenance.md', '[setup](../../oxbow-build/docs/macos-signing-setup.md)');
+  put('docs/macos-signing-setup.md', '[job](../../oxbow-build/.github/workflows/macos.yml)');
+  assert.deepEqual(check().errors, []);
+
+  put('../other/file', 'outside');
+  put('README.md', '[private](../oxbow-build/scripts/sign.py)');
+  put('docs/macos-runner.md', '[missing](../../oxbow-build/scripts/gone.py) [other](../../other/file) ' +
+    '[escape](../../oxbow-build/scripts/%2e%2e/../other/file)');
+  const errors = check().errors;
+  assert.equal(errors.length, 4);
+  assert.ok(errors.some(e => e.startsWith('README.md:')));
+  if (process.platform !== 'win32') {
+    symlinkSync('../../other/file', join(root, '../oxbow-build/scripts/alias.py'));
+    put('docs/macos-runner.md', '[alias](../../oxbow-build/scripts/alias.py)');
+    assert.match(check().errors.join('\n'), /alias\.py/);
+  }
+});
+
 test('missing map paths and mismatched versions are errors, planned paths are allowed', t => {
   const { put, check } = repo(t);
   put('docs/superpowers/plans/future.md', '`app/future.ts`');
@@ -131,6 +157,18 @@ test('source line anchors and ignored nested documents are checked, build output
   assert.deepEqual(check().errors, []);
   put('scripts/example.mjs', 'one\n');
   assert.match(check().errors.join('\n'), /QA.md: invalid line range/);
+});
+
+test('the changelog checks the preview SHA even when the private build SHA follows it', t => {
+  const { put, check, release } = repo(t);
+  const header = (preview, build) => put('docs/changelog.md',
+    'Список сверен 27 декабря 2026 года с `preview` на `' + preview + '` и `oxbow-build/main` на `' + build +
+    '`. Текущий релиз — `v2026.1.0` (`' + release + '`).\n\n## Unreleased\n\n## v2026.1.0\n');
+  const other = release.startsWith('0000000') ? '1111111' : '0000000';
+  header(release, other);
+  assert.deepEqual(check().errors, []);
+  header(other, release);
+  assert.match(check().errors.join('\n'), /behind HEAD/);
 });
 
 test('Unreleased must cover the range, even with an up-to-date header', t => {
