@@ -69,6 +69,45 @@ export function segmentsAt(history: History, row: number): Segment[] {
   return [...runs.map((r) => ({ from: r.column, to: r.column, color: r.color, dashed: r.dashed, thick: r.thick })), ...own];
 }
 
+type GraphRow = {
+  column: number;
+  y: number;
+  outgoingY: number;
+  nextY: number;
+  segments: (Segment & { opacity: number })[];
+};
+type GraphPath = Segment & { opacity: number; d: string };
+
+/** Separate SVG end caps can leave seams. Continue solid strokes past other lanes' nodes. */
+export function graphPaths(rows: GraphRow[], x: (column: number) => number): GraphPath[][] {
+  let incoming = new Map<number, GraphPath>();
+  return rows.map(({ column, y, outgoingY, nextY, segments }) => {
+    const paths: GraphPath[] = [];
+    const next = new Map<number, GraphPath>();
+    for (const seg of segments) {
+      const passing = seg.from !== column && !seg.dashed;
+      const start = x(seg.from);
+      let path = passing ? incoming.get(seg.from) : undefined;
+      if (!path || path.color !== seg.color || path.thick !== seg.thick || path.opacity !== seg.opacity) {
+        path = { ...seg, d: `M${start} ${passing ? y : outgoingY}` };
+        paths.push(path);
+      }
+      if (passing && outgoingY !== y) path.d += `V${outgoingY}`;
+      if (seg.from === seg.to) {
+        path.d += `V${nextY}`;
+      } else {
+        const mid = (outgoingY + nextY) / 2;
+        const end = x(seg.to);
+        path.d += `C${start} ${mid} ${end} ${mid} ${end} ${nextY}`;
+      }
+      incoming.delete(seg.from);
+      if (!seg.dashed) next.set(seg.to, path);
+    }
+    incoming = next;
+    return paths;
+  });
+}
+
 /** Rightmost lane column passing vertically alongside row `row` (for inline file list inset). */
 export function maxPassingColumn(history: History, row: number, column: number): number {
   let maxCol = column;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { commitBranch, GRAPH_FIRST_LANE_X, historyLabels, maxPassingColumn } from "../src/lib/graph.ts";
+import { commitBranch, GRAPH_FIRST_LANE_X, graphPaths, historyLabels, maxPassingColumn } from "../src/lib/graph.ts";
 import { commitTimeTooltip, fullDate, historyDayGroup, historyDayLayout, historyRowTime, isAutoTag } from "../src/lib/format.ts";
 import type { History, Label } from "../src/lib/types.ts";
 
@@ -77,6 +77,35 @@ test("GRAPH_FIRST_LANE_X stays 20 and maxPassingColumn follows lanes alongside a
   assert.equal(maxPassingColumn(history, 1, 1), 3);
   // Row 2 sits at column 2 with no further lanes to the right.
   assert.equal(maxPassingColumn(history, 2, 2), 2);
+});
+
+test("one solid path passes neighbouring commits, day dividers and expanded files into a bend", () => {
+  const side = { from: 2, to: 2, color: 7, thick: false, dashed: false, opacity: 1 };
+  const other = { ...side, from: 0, to: 0, color: 3 };
+  const paths = graphPaths([
+    { column: 2, y: 60, outgoingY: 60, nextY: 108, segments: [side] },
+    { column: 0, y: 108, outgoingY: 108, nextY: 186, segments: [side, other] },
+    { column: 0, y: 186, outgoingY: 286, nextY: 334, segments: [other, { ...side, to: 1 }] },
+  ], col => 20 + 18 * col);
+  assert.deepEqual(paths.flat().map(p => p.d), [
+    "M56 60V108V186V286C56 310 38 310 38 334",
+    "M20 108V186",
+    "M20 286V334",
+  ]);
+});
+
+test("graph paths stop at their own nodes, missing edges, dashes and style changes", () => {
+  const edge = { from: 1, to: 1, color: 2, thick: true, dashed: false, opacity: 1 };
+  const row = { column: 0, y: 0, outgoingY: 0, nextY: 30, segments: [edge] };
+  const next = { ...row, y: 30, outgoingY: 30, nextY: 60 };
+  const x = (n: number) => n;
+  for (const style of [{ color: 0 }, { thick: false }, { opacity: 0.3 }, { dashed: true }]) {
+    assert.equal(graphPaths([row, { ...next, segments: [{ ...edge, ...style }] }], x).flat().length, 2);
+  }
+  const dashed = [{ ...edge, dashed: true }];
+  assert.equal(graphPaths([{ ...row, segments: dashed }, { ...next, segments: dashed }], x).flat().length, 2);
+  assert.equal(graphPaths([row, { ...next, column: 1 }], x).flat().length, 2);
+  assert.equal(graphPaths([row, { ...next, segments: [] }, { ...row, y: 60, outgoingY: 60, nextY: 90 }], x).flat().length, 2);
 });
 
 test("the commit mask covers vertical lines even when the path group's bounding box has zero width", () => {

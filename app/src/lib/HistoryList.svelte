@@ -15,7 +15,7 @@
   import { prefs } from "./prefs.svelte";
   import { split, type Found } from "./search.svelte";
   import { bisectPills, bisectRange, type BisectPill } from "./bisect";
-  import { GRAPH_FIRST_LANE_X, historyLabels, maxPassingColumn, segmentsAt, type HistoryLabel } from "./graph";
+  import { GRAPH_FIRST_LANE_X, graphPaths, historyLabels, maxPassingColumn, segmentsAt, type HistoryLabel } from "./graph";
   import { throughRow, historyIndexAt, historyPosition, historyRowTop, historyScrollTop, type HistoryPosition } from "./backStack";
   import { fileListDefaults } from "./fileListSettings";
   import { HISTORY_FILE_ROW, HISTORY_TITLE_GAP, historyTitleVisible, type HistoryFileTitle, historyFileGeometry, historyFileAt, historyFileTop, registerHistoryFiles, type HistoryFilesViewport } from "./historyFiles";
@@ -463,19 +463,14 @@
     return `M${x(from)} ${y0}C${x(from)} ${y0 + ROW * 0.3} ${x(to)} ${y0 + ROW * 0.12} ${x(to)} ${y1}`;
   }
 
-  /** Straight line, or an S-curve over one row when the column changes. */
-  function segmentPath(index: number, from: number, to: number): string {
-    const y0 = outgoingY(index);
-    const y1 = y(index + 1);
-    if (from === to) return `M${x(from)} ${y0}V${y1}`;
-    const mid = (y0 + y1) / 2;
-    return `M${x(from)} ${y0}C${x(from)} ${mid} ${x(to)} ${mid} ${x(to)} ${y1}`;
-  }
-
   // Segments of the row above the first visible one, so curves entering the view are drawn too.
   const drawn = $derived(
     rows.slice(Math.max(0, first - 1), last).map((row, k) => ({ row, index: Math.max(0, first - 1) + k })),
   );
+  const paths = $derived(graphPaths(drawn.map(({ row, index }) => ({
+    column: columnOf(row), y: y(index), outgoingY: outgoingY(index), nextY: y(index + 1),
+    segments: segmentsOf(row, index),
+  })), x));
 
   function isMilestone(row: HistoryRow): boolean {
     return (
@@ -1272,15 +1267,15 @@
               <path d="M{x(lead.column)} 0V{y(lead.row) - 10}" stroke="var(--lead-in)" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round" fill="none" opacity={lead.opacity} />
             {/if}
           {/each}
-          {#each drawn as { row, index } (row.id)}
-            {#each segmentsOf(row, index) as seg, k (k)}
-              {#if isExpanded(row.id) && seg.from !== columnOf(row)}
+          {#each drawn as { row, index }, i (row.id)}
+            {#each paths[i] as seg, k (k)}
+              {#if seg.dashed && isExpanded(row.id) && seg.from !== columnOf(row)}
                 <path d={`M${x(seg.from)} ${y(index)}v${blockHeight(row.id)}`} stroke={lane(seg.color)}
                   stroke-width={seg.thick ? 2.5 : 1.75}
-                  stroke-dasharray={seg.dashed ? "2 5" : undefined} opacity={seg.opacity} fill="none" />
+                  stroke-dasharray="2 5" opacity={seg.opacity} fill="none" />
               {/if}
               <path
-                d={segmentPath(index, seg.from, seg.to)}
+                d={seg.d}
                 stroke={lane(seg.color)}
                 stroke-width={seg.thick ? 2.5 : 1.75}
                 opacity={seg.opacity}
