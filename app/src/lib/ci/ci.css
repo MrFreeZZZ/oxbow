@@ -141,7 +141,7 @@
 .ci-view .artifact-row:hover{background:var(--row-hover)}
 .ci-view .load-more-wrap{padding:8px 4px 4px;display:flex;justify-content:center}
 .ci-view .load-more{width:100%}
-.ci-view .logpane{position:relative;display:flex;flex-direction:column;flex:none;height:clamp(124px,var(--logsize),max(125px,100% - 130px));border-top:1px solid var(--sep);background:var(--win);min-height:0}
+.ci-view .logpane{position:relative;display:flex;flex-direction:column;flex:none;height:clamp(124px,var(--logsize),max(125px,100% - 130px));border-top:1px solid var(--sep);background:var(--surface-main);min-height:0}
 .ci-view .logpane.auto{flex:1 1 0%;height:auto;min-height:170px}
 .ci-view .logpane.compact-empty{flex:none;height:96px}
 .ci-view .divider{position:absolute;inset:-4px 0 auto;height:8px;width:100%;touch-action:none;cursor:row-resize;z-index:3}

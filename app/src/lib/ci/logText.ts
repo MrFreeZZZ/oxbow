@@ -131,12 +131,14 @@ export function decodeLog(raw: string, sha: string): DecodedLog {
       pos = token.index + token[0].length;
     }
     add(row.slice(pos));
+    const body = clean.replace(timestamp, "");
     // Tabs and non-ASCII fonts can occupy more than one cell. Let CodeMirror measure them.
     if (Number.isFinite(maxColumns)) {
-      maxColumns = /[^ -~]/.test(clean) ? Infinity : Math.max(maxColumns, clean.length);
+      const separator = body && body !== clean ? 1 : 0;
+      maxColumns = /[^ -~]/.test(clean) ? Infinity : Math.max(maxColumns, clean.length + separator);
     }
     if (error < 0 && severity(clean) === "bad") error = text.length;
-    const step = /^\s*(?:▸ )?Step (\d+)\/(\d+): (.+)$/.exec(clean.replace(timestamp, ""));
+    const step = /^\s*(?:▸ )?Step (\d+)\/(\d+): (.+)$/.exec(body);
     if (step && boundaries.length <= 1000) {
       boundaries.push({ number: Number(step[1]), count: Number(step[2]), name: step[3], line, offset: text.length });
     }

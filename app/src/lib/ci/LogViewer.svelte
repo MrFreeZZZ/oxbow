@@ -43,7 +43,11 @@
           const level = severity(line.text);
           if (level) ranges.push(Decoration.line({class:"log-" + level}).range(line.from));
           const time = timestamp.exec(line.text)?.[0] ?? "";
-          if (time) mark(0, time.length, {class:"log-time"});
+          if (time) {
+            mark(0, time.length, {class:"log-time"});
+            // Search and ANSI marks can split the timestamp into multiple spans.
+            if (time.length < line.length) mark(time.length-1, time.length, {class:"log-time-end"});
+          }
           if (/^\s*\$ /.test(line.text.slice(time.length))) mark(time.length, line.length, {class:"log-command"});
           for (const part of paintState.spans.get(i) ?? []) mark(part.from, part.to, {attributes:{style:part.style}});
         }
@@ -168,6 +172,11 @@
       endAtInput = scrollEnd();
     }
     function trackScroll() {
+      // WebKit can clamp scrollLeft while CodeMirror swaps out all visible lines.
+      const content = view.contentDOM;
+      if (!wrap && scroller.scrollLeft > 0) {
+        if (!content.style.minWidth) content.style.minWidth = content.offsetWidth + "px";
+      } else if (content.style.minWidth) content.style.minWidth = "";
       if (!live || follow || searching || !view.state.selection.main.empty) return;
       if (returnedToEnd(endAtInput, scroller.scrollTop, scrollEnd())) follow = true;
     }
@@ -183,12 +192,17 @@
       const width = scroller.clientWidth, height = scroller.clientHeight;
       if (!width || !height || width === lastWidth && height === lastHeight) return;
       endAtInput = undefined;
+      const reflow = wrap && width !== lastWidth;
       lastWidth = width;
       lastHeight = height;
-      view.dispatch({effects:anchor(view)});
+      // Showing the horizontal scrollbar changes only the height. A deferred
+      // snapshot would overwrite the first horizontal scroll with its old x.
+      if (reflow || follow || hit != null || guiding) view.dispatch({effects:anchor(view)});
     }
     window.addEventListener("resize",anchorResize);
     const gutters = scroller.querySelector<HTMLElement>(".cm-gutters");
+    // Keep horizontally scrolling output behind the same window image as the log.
+    gutters?.classList.add("background-sticky");
     function measureColumns() {
       const room = scroller.clientWidth - (gutters?.offsetWidth ?? 0) - 24;
       columns = Math.max(0, Math.floor(room / view.defaultCharacterWidth));
@@ -231,8 +245,10 @@
   $effect(() => {
     const view = editor, mode = needsWrap, width = prefs.get("oxbow.text.tabWidth");
     effectiveCodeTheme();
-    prefs.get("oxbow.text.fontSize"); prefs.get("oxbow.text.font"); prefs.get("oxbow.text.lineHeight");
+    prefs.get("oxbow.console.font") || prefs.get("oxbow.text.font");
+    prefs.get("oxbow.console.fontSize"); prefs.get("oxbow.console.lineHeight");
     if (!view) return;
+    view.contentDOM.style.minWidth = "";
     untrack(() => view.dispatch({effects:[layout.reconfigure(formatting(mode,width)),anchor(view)]}));
     void tick().then(() => { if (view === editor) view.requestMeasure(); });
   });
@@ -261,7 +277,8 @@
 
 <style>
   .log-editor{
-    min-height:0;min-width:0;flex:1;overflow:hidden;border-top:1px solid var(--sep);background:var(--surface-code);
+    min-height:0;min-width:0;flex:1;overflow:hidden;border-top:1px solid var(--sep);background:var(--text-diff-surface);
+    --code-font:var(--term-font);--code-size:var(--term-size);--code-line:var(--term-line);
     --log-ink:var(--code-fg);--log-pale:var(--text2);--log-red:var(--red);--log-green:var(--green);
     --log-orange:var(--orange);--log-blue:var(--accent-text);--log-purple:var(--theme-kw);--log-cyan:var(--theme-type);
   }
@@ -270,7 +287,10 @@
   .log-editor :global(.cm-line.log-bad){background:var(--red-soft);color:var(--red)}
   .log-editor :global(.cm-line.log-warn){color:var(--orange)}
   .log-editor :global(.cm-line.log-good){color:var(--green)}
-  .log-editor :global(.log-time){color:var(--text2);font-weight:400}
+  .log-editor :global(.log-time){color:var(--accent-text);font-weight:400}
+  .log-editor :global(.log-time-end){
+    padding-inline-end:.5ch;margin-inline-end:.5ch;box-shadow:inset -1px 0 color-mix(in srgb,currentColor 40%,transparent);
+  }
   .log-editor :global(.log-command){color:var(--theme-fn);font-weight:600}
   .log-editor :global(.log-link){color:var(--accent-text);text-decoration:underline;text-underline-offset:2px;cursor:pointer}
   .log-editor :global(.cm-line.log-bad .log-link){color:inherit}

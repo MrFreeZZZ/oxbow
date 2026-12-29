@@ -40,6 +40,11 @@ button.code-line-number:hover {
 .numbered-window .mark { --line-number-ink: var(--line-number-mark); }
 .numbered-output { --line-number-ink: var(--line-number-terminal); }
 
+/* CI log numbers cover the sticky window image with the same tint as the output. */
+:root[data-background="on"]:not([data-transparency="reduce"], [data-contrast="more"]) .log-editor .cm-lineNumbers {
+  background: var(--text-diff-surface);
+  --line-number-ink: inherit;
+}
 /* Only code painted on --surface-code follows the window image. */
 :root[data-background="on"]:not([data-transparency="reduce"], [data-contrast="more"]) .numbered-code:not(.solid) {
   --line-number-ink: var(--photo-no-context);

@@ -6,6 +6,17 @@ import { githubRun } from "./fixtures/ci.ts";
 const sha = githubRun.sha;
 const fail = "FAIL  test/integration/retry.test.ts:48";
 
+test("timestamp separators take one display column without changing log text or offsets", () => {
+  for (const time of ["2026-12-23T21:09:17.6531809Z", "[21:09:17]", "21:09:17"]) {
+    const first = time + " Checking inputs";
+    const log = decodeLog(first + "\n" + time + " ERROR", sha);
+    assert.equal(log.text, first + "\n" + time + " ERROR");
+    assert.equal(log.error, first.length + 1);
+    assert.equal(log.maxColumns, first.length + 1);
+    assert.equal(decodeLog(time, sha).maxColumns, time.length);
+  }
+});
+
 for (const [name, count] of [["shortFailure", 169], ["longFailure", 100000]] as const) {
   test(name, () => {
     const prefix = "[12:08:00] PASS worker\n".repeat(count-6);
