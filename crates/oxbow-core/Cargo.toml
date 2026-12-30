@@ -11,23 +11,23 @@ sha2 = "0.11.3"
 getrandom = "0.4.4"
 gix = { workspace = true }
 serde = { workspace = true }
-smallvec = "1.16.7"
+smallvec = "2.0.0"
 serde_json = { version = "1.0.157", features = ["raw_value"] }
 thiserror = { workspace = true }
 regex = "1.13.2"
 regex-syntax = "0.8.12"
-ureq = { version = "3.6.0", features = ["platform-verifier"] }
+ureq = { version = "3.6.1", features = ["platform-verifier"] }
 url = "2.5.9"
 notify = "9.0.1"
 tempfile = "3.27.0"
-serde-saphyr = { version = "3.1.0", default-features = false, features = ["deserialize"] }
+serde-saphyr = { version = "3.2.0", default-features = false, features = ["deserialize"] }
 base64 = "0.23.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.192"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1.1.6", features = ["pty", "termios"] }
+rustix = { version = "1.1.7", features = ["pty", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = ["Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_SystemServices"] }

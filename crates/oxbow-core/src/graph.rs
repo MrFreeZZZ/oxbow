@@ -49,7 +49,7 @@ const LATER: u8 = u8::MAX;
 pub struct GraphCommit {
     /// Rows of the parents, in parent order. `None` for a parent that is not part of the
     /// loaded history (shallow clone or a history limit).
-    pub parents: smallvec::SmallVec<[Option<RowIndex>; 2]>,
+    pub parents: smallvec::SmallVec<Option<RowIndex>, 2>,
     /// Whether this commit is on the trunk's first-parent chain.
     pub trunk: bool,
     /// Name used to color a branch line that starts at this commit (a branch tip).
@@ -889,11 +889,11 @@ mod tests {
         // 0 a merge of 5000 parents outside the loaded history, then 300 branches whose parents
         // are all outside it too.
         let mut merge = commit(&[], true);
-        merge.parents = smallvec::smallvec![None; 5000];
+        merge.parents = std::iter::repeat_n(None, 5000).collect();
         let mut commits = vec![merge];
         commits.extend((1..=300).map(|_| {
             let mut tip = commit(&[], false);
-            tip.parents = smallvec::smallvec![None];
+            tip.parents = [None].into();
             tip
         }));
         let rows = layout(&commits, None).rows;
@@ -906,7 +906,7 @@ mod tests {
     #[test]
     fn missing_parent_runs_to_the_bottom() {
         let mut c = commit(&[], true);
-        c.parents = smallvec::smallvec![None];
+        c.parents = [None].into();
         let rows = layout(&[c], None).rows;
         assert_eq!(rows[0].segments, vec![straight(0, 0)]);
     }
@@ -1068,7 +1068,7 @@ mod tests {
 
     fn with_wip(commits: &[GraphCommit], head: RowIndex, color: Option<u8>) -> Vec<GraphCommit> {
         let mut out = vec![GraphCommit {
-            parents: smallvec::smallvec![Some(head + 1)],
+            parents: [Some(head + 1)].into(),
             side: true,
             color,
             unpushed: true,

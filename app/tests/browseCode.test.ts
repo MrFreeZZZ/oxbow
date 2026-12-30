@@ -105,8 +105,8 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
   try {
     await import("../src/lib/browseCode.worker.ts");
     worker.onmessage({ data: { ink: diffSyntaxColors } });
-    // TextMate checks Date.now() before each scan. The worker checks performance.now()
-    // between lines and on resuming a retry. Expire one scan per selected line.
+    // TextMate and Shiki's scanner both check Date.now(). Keep time past the
+    // deadline once it expires, even when the first scanner read starts its timer.
     const interruptions = new Set([1, 4, SYNTAX_BLOCK_LINES]);
     let currentLine = 1;
     let reads = 0;
@@ -115,9 +115,10 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
       reads = 0;
       return 0;
     });
+    let coldTime = 0;
     const coldClock = t.mock.method(Date, "now", () => {
-      if (++reads === (currentLine === SYNTAX_BLOCK_LINES ? 2 : 3) && interruptions.delete(currentLine)) return 201;
-      return 0;
+      if (++reads === (currentLine === SYNTAX_BLOCK_LINES ? 2 : 3) && interruptions.delete(currentLine)) coldTime += 201;
+      return coldTime;
     });
     onYield = () => { reads = 0; };
     const profile = [

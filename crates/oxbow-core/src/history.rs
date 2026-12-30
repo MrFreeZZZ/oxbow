@@ -318,7 +318,7 @@ pub struct Label {
     pub head: bool,
 }
 
-type Parents = smallvec::SmallVec<[ObjectId; 2]>;
+type Parents = smallvec::SmallVec<ObjectId, 2>;
 
 #[derive(Debug, Clone)]
 struct Node {
@@ -1604,7 +1604,7 @@ impl Repo {
                 None => Some(head.branch.as_deref().map_or(graph::TRUNK_COLOR, graph::color_for_name)),
             };
             input[0] = GraphCommit {
-                parents: smallvec::smallvec![head_row.map(|r| r + 1)],
+                parents: [head_row.map(|r| r + 1)].into(),
                 side: true,
                 color,
                 unpushed: true,

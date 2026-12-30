@@ -440,10 +440,10 @@ Apache License 2.0 (full text under Material Theme above).
 
 The following libraries use the MIT License reproduced above.
 
-zip 9.10.0, https://github.com/zip-rs/zip2
+zip 9.10.1, https://github.com/zip-rs/zip2
 Copyright (c) 2014 Mathijs van de Nes
 
-plist 1.11.0, https://github.com/ebarnard/rust-plist
+plist 1.11.1, https://github.com/ebarnard/rust-plist
 Copyright (c) 2015 Edward Barnard
 
 sha2 0.11.3, https://github.com/RustCrypto/hashes
@@ -452,11 +452,11 @@ Copyright (c) 2016 Artyom Pavlov
 Copyright (c) 2009-2013 Mozilla Foundation
 Copyright (c) 2006-2009 Graydon Hoare
 
-uuid 1.29.3, https://github.com/uuid-rs/uuid
+uuid 1.30.0, https://github.com/uuid-rs/uuid
 Copyright (c) 2014 The Rust Project Developers
 Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
 
-rustix 1.1.6, https://github.com/bytecodealliance/rustix
+rustix 1.1.7, https://github.com/bytecodealliance/rustix
 Copyrights in the rustix project are retained by their contributors.
 
 windows 0.101.0 and windows-sys 0.101.0, https://github.com/microsoft/windows-rs
@@ -464,7 +464,7 @@ Copyright (c) Microsoft Corporation.
 
 ## Release notes
 
-Marked 18.4.2, https://github.com/markedjs/marked
+Marked 18.4.5, https://github.com/markedjs/marked
 
 ## Marked
 
@@ -507,7 +507,7 @@ This software is provided by the copyright holders and contributors “as is” 
 
 The following dependencies use the MIT License reproduced above.
 
-serde-saphyr 3.1.0, https://github.com/bourumir-wyngs/serde-saphyr
+serde-saphyr 3.2.0, https://github.com/bourumir-wyngs/serde-saphyr
 
 granit-parser 3.1.1, https://github.com/bourumir-wyngs/granit-parser
 Copyright (c) 2015 Chen Yuheng
