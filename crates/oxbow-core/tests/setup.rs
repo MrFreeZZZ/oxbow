@@ -158,6 +158,9 @@ fn clone_probe_and_glance() {
     };
     assert!(setup::clone(&failed, &mut |_| {}, &AtomicBool::new(false)).is_err());
     assert!(!dir.path().join("nothing").exists());
+    std::fs::create_dir(&failed.path).unwrap();
+    assert!(setup::clone(&failed, &mut |_| {}, &AtomicBool::new(false)).is_err());
+    assert_eq!(std::fs::read_dir(&failed.path).unwrap().count(), 0);
 }
 
 #[cfg(target_os = "macos")]
@@ -423,6 +426,80 @@ fi"#,
 
 #[cfg(unix)]
 #[test]
+fn clone_cleans_partial_files_on_error_and_stop() {
+    use std::time::{Duration, Instant};
+
+    use oxbow_core::Error;
+
+    if !support::in_child(|_| {}) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    git_wrapper(
+        dir.path(),
+        r#"if test "$3" = clone; then
+  # The URL and destination follow all clone options, including --progress.
+  while test "$#" -gt 2; do shift; done
+  mkdir -p "$2/.git/objects" || exit 1
+  echo partial > "$2/.git/objects/pack" || exit 1
+  case "$1" in
+    fail) exit 128 ;;
+    stop) echo waiting >&2; exec sleep 15 ;;
+    *) exit 2 ;;
+  esac
+fi"#,
+    );
+    let neighbor = dir.path().join("neighbor");
+    std::fs::write(&neighbor, "mine").unwrap();
+    for (existing, stop) in [(false, false), (false, true), (true, false), (true, true)] {
+        let options = CloneOptions {
+            url: if stop { "stop" } else { "fail" }.into(),
+            path: dir.path().join(format!("target {existing} {stop}")),
+            submodules: false,
+            shallow: false,
+        };
+        if existing {
+            std::fs::create_dir(&options.path).unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let mut stopped_at = None;
+        let result = setup::clone(
+            &options,
+            &mut |line| {
+                if line.text == "waiting" {
+                    stopped_at = Some(Instant::now());
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+            &cancel,
+        );
+        if stop {
+            assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+            assert!(stopped_at.expect("clone was waiting").elapsed() < Duration::from_secs(8));
+        } else {
+            assert!(
+                matches!(result, Err(Error::Command { code: Some(128), .. })),
+                "{result:?}"
+            );
+        }
+        if existing {
+            assert_eq!(std::fs::read_dir(&options.path).unwrap().count(), 0);
+        } else {
+            assert!(!options.path.exists());
+        }
+        assert_eq!(std::fs::read(&neighbor).unwrap(), b"mine");
+        assert!(!std::fs::read_dir(dir.path()).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".oxbow-clone-")
+        }));
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn failed_clone_keeps_an_unrelated_destination() {
     if !support::in_child(|_| {}) {
         return;
@@ -448,6 +525,46 @@ fi"#,
     };
     assert!(setup::clone(&options, &mut |_| {}, &AtomicBool::new(false)).is_err());
     assert_eq!(std::fs::read(path.join("foreign")).unwrap(), b"private\n");
+}
+
+#[test]
+fn clone_keeps_the_checkout_if_the_destination_is_taken_during_transfer() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "sample", "Root");
+    for existing in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("target");
+        if existing {
+            std::fs::create_dir(&path).unwrap();
+        }
+        let options = CloneOptions {
+            url: fx.path().display().to_string(),
+            path: path.clone(),
+            submodules: false,
+            shallow: false,
+        };
+        let error = setup::clone(
+            &options,
+            &mut |_| {
+                std::fs::create_dir_all(&path).unwrap();
+                std::fs::write(path.join("a"), "foreign").unwrap();
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        assert_eq!(std::fs::read(path.join("a")).unwrap(), b"foreign");
+        assert!(!path.join(".git").exists());
+        let parent = if existing { path.as_path() } else { dir.path() };
+        let checkout = std::fs::read_dir(parent)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .find(|entry| entry.file_name().to_string_lossy().starts_with(".oxbow-clone-"))
+            .unwrap()
+            .path()
+            .join("repo");
+        assert!(error.to_string().contains(&checkout.display().to_string()), "{error}");
+        assert_eq!(std::fs::read(checkout.join("a")).unwrap(), b"sample");
+    }
 }
 
 #[test]

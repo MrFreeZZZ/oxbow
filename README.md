@@ -284,7 +284,7 @@ Install Git and choose a package from the **Download** table in the [latest rele
 
 - **macOS:** Open the `.dmg` for Apple Silicon (`aarch64`) or Intel (`x86_64`) and drag Oxbow to Applications. The app is signed with Developer ID and notarized by Apple. ZIP archives are also available under Assets.
 - **Linux x64:** `.AppImage` or `.deb`.
-- **Windows x64:** `-setup.exe`. The installer ships without an Authenticode signature.
+- **Windows x64:** `-setup.exe`. Oxbow requires Git for Windows 2.34 or later. The installer ships without an Authenticode signature.
 
 In **Settings → General → Updates**, select **Check Now**. On macOS and Windows, or if you use the Linux AppImage, choose **Download Update** to update in the app. For a Linux `.deb` installation, download the new package from the release page.
 

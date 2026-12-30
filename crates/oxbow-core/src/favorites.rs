@@ -616,7 +616,7 @@ impl Repo {
             ));
         }
         tips.sort_unstable();
-        for (_, name, tip) in tips.into_iter().take(256) {
+        for (_, name, tip) in tips {
             check_stop()?;
             let tree = local
                 .find_commit(object_id(&tip)?)

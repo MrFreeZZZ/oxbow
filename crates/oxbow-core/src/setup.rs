@@ -193,44 +193,75 @@ pub fn clone(options: &CloneOptions, on_line: &mut dyn FnMut(OutputLine), cancel
     }
     let mut cmd = crate::ssh::clone_askpass(clone_command(options)?.with_progress());
     let expected = crate::storage::defaults(&neutral_dir(), true)?;
-    let private = if existing {
-        None
+    let staging = if existing {
+        target.as_path()
     } else {
         std::fs::create_dir_all(parent).map_err(Error::git)?;
-        let dir = tempfile::Builder::new()
-            .prefix(".oxbow-clone-")
-            .tempdir_in(parent)
-            .map_err(Error::git)?
-            .keep();
-        *cmd.args.last_mut().expect("clone destination") = dir.join("repo").display().to_string();
-        Some(dir)
+        parent
     };
-    let result = run_streaming_in(&neutral_dir(), &cmd, on_line, cancel);
-    if let Some(dir) = private {
-        let copy = dir.join("repo");
-        if let Err(e) = result {
-            if std::fs::remove_dir(&dir).is_err() {
-                return Err(Error::Git(format!("{e}. Files may remain in {}", dir.display())));
-            }
-            return Err(e);
-        }
-        publish_exclusive(&copy, target).map_err(|e| {
-            Error::Git(format!(
-                "Couldn’t move the clone to {}. The files are in {}. {e}",
-                target.display(),
-                copy.display()
-            ))
-        })?;
-        let _ = std::fs::remove_dir(dir);
-    } else {
-        result?;
+    let private = tempfile::Builder::new()
+        .prefix(".oxbow-clone-")
+        .tempdir_in(staging)
+        .map_err(Error::git)?;
+    let copy = private.path().join("repo");
+    *cmd.args.last_mut().expect("clone destination") = copy.display().to_string();
+    if let Err(e) = run_streaming_in(&neutral_dir(), &cmd, on_line, cancel) {
+        let path = private.path().display().to_string();
+        private
+            .close()
+            .map_err(|cleanup| Error::Git(format!("{e}. Files may remain in {path}. {cleanup}")))?;
+        return Err(e);
     }
+
+    // Once Git has succeeded, preserve the checkout even if publication fails.
+    let dir = private.keep();
+    if existing {
+        publish_into_empty(&copy, target)
+    } else {
+        publish_exclusive(&copy, target)
+    }
+    .map_err(|e| {
+        Error::Git(format!(
+            "Couldn’t move the clone to {}. Remaining files are in {}. {e}",
+            target.display(),
+            copy.display()
+        ))
+    })?;
+    std::fs::remove_dir(&dir).map_err(|e| {
+        Error::Git(format!(
+            "Cloned to {}, but couldn’t remove {}. {e}",
+            target.display(),
+            dir.display()
+        ))
+    })?;
     verify_new(target, expected).map_err(|e| {
         Error::Git(format!(
             "Cloned, but couldn’t open the repository. The files are in {}. {e}",
             target.display()
         ))
     })
+}
+
+// Keep the user's directory and its permissions. Move .git last so an interrupted
+// publication does not expose a repository with an incomplete worktree.
+fn publish_into_empty(copy: &Path, target: &Path) -> std::io::Result<()> {
+    let staging = copy.parent().expect("private clone directory");
+    if target.is_symlink() {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    for entry in std::fs::read_dir(target)? {
+        if Some(entry?.file_name().as_os_str()) != staging.file_name() {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
+    }
+    let entries = std::fs::read_dir(copy)?.collect::<std::io::Result<Vec<_>>>()?;
+    for entry in entries {
+        if entry.file_name() != ".git" {
+            publish_exclusive(&entry.path(), &target.join(entry.file_name()))?;
+        }
+    }
+    publish_exclusive(&copy.join(".git"), &target.join(".git"))?;
+    std::fs::remove_dir(copy)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

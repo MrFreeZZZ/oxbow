@@ -269,7 +269,7 @@ impl Repo {
         {
             return Err(Error::Git("Invalid tag comparison.".into()));
         }
-        if !crate::config::git_at_least(2, 29) {
+        if !crate::config::version_at_least(&crate::config::git_version()?, 2, 29) {
             return Err(Error::Git("Using a remote tag requires Git 2.29 or later.".into()));
         }
         Ok(vec![

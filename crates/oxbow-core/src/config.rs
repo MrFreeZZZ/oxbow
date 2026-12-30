@@ -299,6 +299,11 @@ pub(crate) fn git_build() -> Result<std::sync::Arc<str>> {
     if selected != program() {
         return Err(Error::Changed("Git changed while checking its build options.".into()));
     }
+    // Older Git for Windows can buffer update-ref's prepare reply indefinitely.
+    // Reject it before opening, creating or cloning a repository.
+    if cfg!(windows) {
+        check_windows_git(&build)?;
+    }
     if let Some(selected) = selected
         && let Ok(mut known) = KNOWN.lock()
     {
@@ -308,7 +313,17 @@ pub(crate) fn git_build() -> Result<std::sync::Arc<str>> {
 }
 
 pub(crate) fn git_version() -> Result<String> {
-    let build = git_build()?;
+    build_version(&git_build()?).map(str::to_owned)
+}
+
+fn check_windows_git(build: &str) -> Result<()> {
+    if !version_at_least(build_version(build)?, 2, 34) {
+        return Err(Error::Git("Oxbow requires Git for Windows 2.34 or later.".into()));
+    }
+    Ok(())
+}
+
+fn build_version(build: &str) -> Result<&str> {
     let version = build
         .lines()
         .next()
@@ -323,7 +338,7 @@ pub(crate) fn git_version() -> Result<String> {
     {
         return Err(Error::Git("Git did not report its version.".into()));
     }
-    Ok(version.to_owned())
+    Ok(version)
 }
 
 /// Whether the `git` Oxbow runs is at least `major.minor`; `false` when it does not run.
@@ -1066,6 +1081,17 @@ fn fingerprint(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_requires_git_2_34_before_repository_operations() {
+        for version in ["2.29.2.windows.1", "2.33.0.windows.1", "2.33.1.windows.1"] {
+            let error = check_windows_git(&format!("git version {version}\ncpu: x86_64")).unwrap_err();
+            assert!(error.to_string().contains("Git for Windows 2.34"));
+        }
+        for version in ["2.34.0.windows.1", "2.98.0.windows.1", "3.0.0"] {
+            check_windows_git(&format!("git version {version}\ncpu: x86_64")).unwrap();
+        }
+    }
 
     #[test]
     fn git_versions_cross_the_major_boundary() {

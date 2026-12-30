@@ -4,6 +4,47 @@ use oxbow_core::Repo;
 use support::Fixture;
 
 #[test]
+fn missing_file_can_be_on_the_257th_newest_local_tip() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let mut fx = Fixture::new();
+    let first = fx.commit("lost", "saved", "Original");
+    fx.git(&["branch", "archive"]);
+    fx.git(&["rm", "lost"]);
+    fx.git(&["commit", "-qm", "Remove file"]);
+
+    let mut child = Command::new("git")
+        .current_dir(fx.path())
+        .args(["fast-import", "--quiet"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    for i in 0..256 {
+        writeln!(
+            input,
+            "commit refs/heads/newer-{i}\ncommitter A <a@example.org> {} +0000\ndata 3\nnew\n",
+            1_710_000_000 + i
+        )
+        .unwrap();
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
+
+    let repo = Repo::open(fx.path()).unwrap();
+    let cancel = Arc::new(AtomicBool::new(true));
+    assert!(matches!(
+        oxbow_core::cli::stoppable(&cancel, || repo.favorite_file_branch("lost")),
+        Err(oxbow_core::Error::Cancelled)
+    ));
+    let found = repo.favorite_file_branch("lost").unwrap().unwrap();
+    assert_eq!(found.r#ref, "refs/heads/archive");
+    assert_eq!(found.tip, first);
+}
+
+#[test]
 fn favorite_targets_follow_the_repository_format_and_only_public_history_roots() {
     if !support::git_at_least(2, 45) {
         return;
