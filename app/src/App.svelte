@@ -3272,11 +3272,6 @@
           {/if}
         </div>
         <div class="trail" bind:this={toolbarTrailEl} data-tauri-drag-region>
-          {#if !showConflicts && (view === "history" || view === "file") && trail.places[trail.at - 1]?.view === "favorites"}
-            <button class="toolbar-control" onclick={goBack} data-tooltip="Back to Favorites">
-              <LucideIcon name="arrow-left" size={14} />Favorites
-            </button>
-          {/if}
           {#if error && !updateInMore}<span class="error" role="alert">{error}</span>{/if}
           {#if showStatusLine}
             <StatusLine
