@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import { hash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { appDependencies, generate } from "./third-party-notices.mjs";
+
+const read = path => readFileSync(new URL("../" + path, import.meta.url), "utf8").replaceAll("\r\n", "\n");
+
+const prefix = read("THIRD-PARTY-NOTICES.txt");
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), "oxbow-notices-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return { id: "example@1", dir, license: "MIT", url: "https://example.org/source" };
+}
+
+test("follow normal dependencies through the workspace and skip dev and build tools", () => {
+  const dep = (pkg, ...kinds) => ({ pkg, dep_kinds: kinds.map(kind => ({ kind })) });
+  const nodes = [
+    { id: "app", deps: [dep("core", null), dep("test", "dev"), dep("tool", "build")] },
+    { id: "core", deps: [dep("shared", "dev", null)] },
+    { id: "shared", deps: [dep("transitive", null)] },
+    { id: "transitive", deps: [] },
+  ];
+  const packages = nodes.map(({ id }) => ({ id, name: "oxbow-" + id }));
+  const result = appDependencies({ packages, workspace_members: ["app", "core"], resolve: { nodes } });
+  assert.deepEqual(result.map(p => p.id), ["shared", "transitive"]);
+});
+
+test("regeneration preserves curated notices and groups only identical texts deterministically", t => {
+  const pkg = fixture(t);
+  const other = fixture(t);
+  other.id = "example@2";
+  writeFileSync(join(pkg.dir, "LICENSE"), "Same license\r\n");
+  writeFileSync(join(other.dir, "LICENSE"), "Same license\n");
+  writeFileSync(join(other.dir, "NOTICE"), "Additional credit");
+  mkdirSync(join(pkg.dir, "src", "vendor"), { recursive: true });
+  writeFileSync(join(pkg.dir, "src", "vendor", "LICENSE-UNICODE"), "Vendored data");
+  const result = generate(prefix, [other, pkg]);
+  assert.ok(result.startsWith(prefix));
+  assert.match(result, /example@1, example@2\n\nSame license/);
+  assert.match(result, /example@2\n\nAdditional credit/);
+  assert.match(result, /example@1\n\nVendored data/);
+  assert.equal(generate(prefix, [pkg, other]), result);
+  writeFileSync(join(other.dir, "NOTICE"), "Revised credit");
+  assert.notEqual(generate(prefix, [pkg, other]), result);
+});
+
+test("shared terms keep attribution and extra clauses, including modified license variants", t => {
+  const pkg = fixture(t);
+  const mit = prefix.split("## MIT License\n")[1].split("\n## ")[0].trim();
+  const wrapped = mit.replace(/\s+/g, "\n");
+  writeFileSync(join(pkg.dir, "LICENSE"), "Copyright Alice\n" + wrapped + "\nAdditional terms.");
+  const custom = mit.replace("without restriction", "with special restrictions");
+  writeFileSync(join(pkg.dir, "NOTICE"), "Copyright Bob\n" + custom);
+  const result = generate(prefix, [pkg]).slice(prefix.length);
+  assert.match(result, /Copyright Alice\nSee the MIT License above\.\nAdditional terms\./);
+  assert.ok(result.includes("Copyright Bob\n" + custom));
+  const apache = read("crates/oxbow-core/templates/license/apache-2.0.txt");
+  writeFileSync(join(pkg.dir, "LICENSE"), apache.replace("Copyright [yyyy] [name of copyright owner]", "Copyright Alice"));
+  const changed = generate(prefix, [pkg]).slice(prefix.length);
+  assert.match(changed, /See Apache License 2.0 under Material Theme above\./);
+  assert.match(changed, /Copyright Alice/);
+  assert.doesNotMatch(changed, /END OF TERMS AND CONDITIONS/);
+});
+
+test("incomplete hand-written or packaged license texts fail closed", t => {
+  const pkg = fixture(t);
+  assert.throws(() => generate("", [pkg]), /Missing shared MIT or Apache/);
+  writeFileSync(join(pkg.dir, "LICENSE.spdx"), "MIT");
+  writeFileSync(join(pkg.dir, "NOTICE"), "Author");
+  assert.throws(() => generate(prefix, [pkg]), /missing license text/);
+  writeFileSync(join(pkg.dir, "LICENSE"), " ");
+  assert.throws(() => generate(prefix, [pkg]), /Invalid notice/);
+  assert.throws(() => generate(prefix, [{ ...pkg, license: null }]), /Missing license or source/);
+});
+
+test("the distributed resource includes the reviewed upstream exceptions and runtime notices", () => {
+  const { bundle } = JSON.parse(read("app/src-tauri/tauri.conf.json"));
+  assert.equal(bundle.resources["../../target/notices/THIRD-PARTY-NOTICES.txt"], "THIRD-PARTY-NOTICES.txt");
+  const text = read("target/notices/THIRD-PARTY-NOTICES.txt");
+  assert.doesNotMatch(prefix, /## Dependency sources and notices/);
+  assert.ok(text.startsWith(prefix));
+  const wrapped = text.replace(/\s+/g, " ");
+  const standardMit = prefix.split("## MIT License\n")[1].split("\n## ")[0].trim().replace(/\s+/g, " ");
+  assert.equal(wrapped.split(standardMit).length, 2);
+  assert.equal(wrapped.split("END OF TERMS AND CONDITIONS").length, 2);
+  assert.equal(wrapped.split("Mozilla Public License Version 2.0").length, 2);
+  const [manual, generated] = text.split("## Dependency sources and notices\n");
+  // These upstream texts aren't shipped in the crates. Review changes against the linked originals.
+  const exceptions = manual.slice(manual.indexOf("## objc2 project")).trim();
+  assert.equal(hash("sha256", exceptions), "4b5b877114a0ae328d771a8cdfa9d7a85dec7ae9b1bbeab86bce9c248a4968a7");
+  for (const notice of ["Svelte Contributors", "Tokio Contributors", "Yevhenii Reizner", "UNICODE LICENSE V3",
+    "Mozilla Public License Version 2.0", "Community Data License Agreement", "AWS Libcrypto", "LICENSE-BoringSSL"]) {
+    assert.ok(generated.includes(notice), notice);
+  }
+  for (const name of ["uluru", "cssparser", "dtoa-short", "option-ext", "selectors"]) {
+    assert.ok(generated.includes(`[MPL-2.0]  https://crates.io/api/v1/crates/${name}/`), name);
+  }
+  assert.doesNotMatch(generated, /^tauri-plugin-mcp-bridge@/m);
+});

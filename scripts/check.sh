@@ -8,7 +8,7 @@
 #   scripts/check.sh mockups    component lookup, fixtures and portable Svelte previews
 #   scripts/check.sh core       oxbow-core: cargo fmt, clippy, cargo test -p oxbow-core
 #   scripts/check.sh tauri      app/src-tauri: cargo fmt, clippy, cargo test -p oxbow-app
-#   scripts/check.sh release    distribution and benchmark tests and workflow validation (actionlint)
+#   scripts/check.sh release    distribution, third-party notices, benchmarks and workflow validation
 #   scripts/check.sh all        everything
 # Several groups can be given at once: scripts/check.sh ui core
 set -uo pipefail
@@ -41,7 +41,7 @@ if [ ${#groups[@]} -eq 0 ] || [ "${groups[0]}" = auto ]; then
     grep -qE '^(app/mockups/|scripts/mockups\.mjs)' <<<"$files" && groups+=(mockups)
     grep -qE '^(crates/|Cargo\.|rust-toolchain\.toml|rustfmt\.toml)' <<<"$files" && groups+=(core)
     grep -qE '^(app/src-tauri/|Cargo\.|rust-toolchain\.toml|scripts/tauri-mcp[./])' <<<"$files" && groups+=(tauri)
-    grep -qE '^(app/src-tauri/update-channels\.json|\.github/workflows/|app/e2e/(commitPerf|diffSyntaxPerf)\.mjs|scripts/(check\.sh|diff-syntax-perf\.|commit-perf\.|git-compatibility|release\.|macos-(package|runner)\.|versioning\.|publish-release\.|updater-test\.))' <<<"$files" && groups+=(release)
+    grep -qE '^(THIRD-PARTY-NOTICES\.txt|Cargo\.(toml|lock)|crates/[^/]+/Cargo\.toml|app/(package(-lock)?\.json|src-tauri/(Cargo\.toml|tauri\.conf\.json|update-channels\.json))|\.github/workflows/|app/e2e/(commitPerf|diffSyntaxPerf)\.mjs|scripts/(check\.sh|third-party-notices\.|diff-syntax-perf\.|commit-perf\.|git-compatibility|release\.|macos-(package|runner)\.|versioning\.|publish-release\.|updater-test\.))' <<<"$files" && groups+=(release)
     if [ ${#groups[@]} -eq 0 ]; then
       echo "check: no applicable automatic checks"
       exit 0
@@ -115,8 +115,19 @@ if [ $want_release = 1 ]; then
   run actionlint cat actionlint -no-color
 fi
 
-if [ $want_docs = 1 ] || [ $want_ui = 1 ] || [ $want_mockups = 1 ]; then
+if [ $want_docs = 1 ] || [ $want_ui = 1 ] || [ $want_mockups = 1 ] || [ $want_release = 1 ] || [ $want_tauri = 1 ]; then
   if ensure_node_modules; then
+    if [ $want_release = 1 ] || [ $want_tauri = 1 ]; then
+      # CI has already built the frontend. A standalone local check may start without target/.
+      if [ "${GITHUB_ACTIONS:-}" = true ]; then
+        run notices cat node scripts/third-party-notices.mjs --check
+      else
+        run notices cat node scripts/third-party-notices.mjs --write
+      fi
+    fi
+    if [ $want_release = 1 ]; then
+      run notices-tests node_tests node --test scripts/third-party-notices.test.mjs
+    fi
     if [ $want_docs = 1 ]; then
       run docs-tests node_tests node --test scripts/check-docs.test.mjs
       run docs cat node scripts/check-docs.mjs

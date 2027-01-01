@@ -294,6 +294,6 @@ On macOS Apple Silicon, **Update channel** lets you switch between Release and P
   <img src="docs/images/settings-updates.png" width="940" alt="Updates settings on Apple Silicon with Check Now, automatic checks and the Preview update channel">
 </p>
 
-Third-party credits are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+Oxbow includes `THIRD-PARTY-NOTICES.txt` with [third-party credits](THIRD-PARTY-NOTICES.txt), dependency licenses and links to source archives.
 
 Copyright (c) 2026 Alexander Marin. All rights reserved.

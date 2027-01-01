@@ -4,8 +4,8 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
+    "dev": "node ../scripts/third-party-notices.mjs --write && vite",
+    "build": "node ../scripts/third-party-notices.mjs --write && vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "tauri": "tauri",
     "test": "node --experimental-strip-types --no-warnings --test 'tests/*.test.ts'"
