@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { appDependencies, generate } from "./third-party-notices.mjs";
+import { verifyDebContents } from "./release.mjs";
 
 const read = path => readFileSync(new URL("../" + path, import.meta.url), "utf8").replaceAll("\r\n", "\n");
 
@@ -75,6 +76,44 @@ test("incomplete hand-written or packaged license texts fail closed", t => {
   writeFileSync(join(pkg.dir, "LICENSE"), " ");
   assert.throws(() => generate(prefix, [pkg]), /Invalid notice/);
   assert.throws(() => generate(prefix, [{ ...pkg, license: null }]), /Missing license or source/);
+});
+
+test("the pinned Shiki grammars include their upstream notices", () => {
+  const langs = JSON.parse(read("app/package-lock.json")).packages["node_modules/@shikijs/langs"];
+  assert.ok(prefix.includes("Grammar notices for @shikijs/langs " + langs.version + ":"), "Review tm-grammars NOTICE");
+  for (const name of ["Jason Nutter", "Brian Malehorn", "Aaron Sky", "Sebastian Wiesner", "GraphQL Contributors",
+    "Karuna Murti", "The Nushell Project Developers", "toml.tmbundle", "yaml.tmbundle", "GLSL.tmbundle"]) {
+    assert.ok(prefix.includes(name), name);
+  }
+});
+
+test("DEB verification rejects missing or stale notices and unreviewed binaries", t => {
+  const { dir } = fixture(t);
+  const lib = join(dir, "usr/lib/Oxbow");
+  const plugin = join(lib, "gstreamer-1.0/libgsttauriasset.so");
+  const copyright = join(dir, "usr/share/doc/oxbow/copyright");
+  const resource = join(lib, "THIRD-PARTY-NOTICES.txt");
+  const { bundle } = JSON.parse(read("app/src-tauri/tauri.conf.json"));
+  const source = bundle.linux.deb.files["/usr/share/doc/oxbow/copyright"];
+  const credits = readFileSync(new URL("../app/src-tauri/" + source, import.meta.url), "utf8");
+  const notices = read("target/notices/THIRD-PARTY-NOTICES.txt");
+  assert.ok(credits.includes("gst-plugin-tauri 0.0.2"));
+  assert.ok(credits.includes("gstreamer-base@0.25.4"));
+  assert.ok(notices.includes("Copyright © 1991-2023 Unicode, Inc."));
+  mkdirSync(join(lib, "gstreamer-1.0"), { recursive: true });
+  mkdirSync(join(dir, "usr/share/doc/oxbow"), { recursive: true });
+  assert.throws(() => verifyDebContents(dir), /shared libraries/);
+  writeFileSync(plugin, "unreviewed");
+  writeFileSync(resource, notices);
+  assert.throws(() => verifyDebContents(dir), /ENOENT.*copyright/);
+  writeFileSync(copyright, "stale");
+  assert.throws(() => verifyDebContents(dir), /Stale DEB file/);
+  writeFileSync(copyright, credits);
+  assert.throws(() => verifyDebContents(dir), /GStreamer plugin/);
+  writeFileSync(resource, "stale");
+  assert.throws(() => verifyDebContents(dir), /Stale DEB file/);
+  writeFileSync(join(lib, "new.so.1"), "new");
+  assert.throws(() => verifyDebContents(dir), /shared libraries/);
 });
 
 test("the distributed resource includes the reviewed upstream exceptions and runtime notices", () => {

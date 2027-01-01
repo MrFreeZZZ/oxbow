@@ -206,7 +206,11 @@ if(args[0]==='api'){
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_DIR: f.root, CHANNEL: channel, RELEASE_VERSION: f.info.version, SOURCE_SHA: sha, RELEASE_TAG: f.info.tag, GITHUB_REPOSITORY: "MrFreeZZZ/oxbow" };
   const notes = spawnSync(process.execPath, [join(import.meta.dirname, "release.mjs"), "notes"], { cwd: f.root, env, encoding: "utf8" });
   assert.equal(notes.status, 0, notes.stderr);
-  manifest(f.directory, f.info, env.GITHUB_REPOSITORY, readFileSync(join(f.root, "release-notes.txt"), "utf8"), key);
+  const body = readFileSync(join(f.root, "release-notes.txt"), "utf8");
+  assert.ok(existsSync(new URL("../BUILDING.md", import.meta.url)));
+  assert.ok(body.includes(`[Source code](https://github.com/MrFreeZZZ/oxbow/archive/${sha}.tar.gz)`));
+  assert.ok(body.includes(`[Build instructions](https://github.com/MrFreeZZZ/oxbow/blob/${sha}/BUILDING.md)`));
+  manifest(f.directory, f.info, env.GITHUB_REPOSITORY, body, key);
   const script = resolve(dirname(new URL(import.meta.url).pathname), "publish-release.mjs");
   return { ...f, run: (extra = {}) => spawnSync(process.execPath, [script], { cwd: f.root, env: { ...env, ...extra }, encoding: "utf8" }), state: () => JSON.parse(readFileSync(join(f.root, "state.json"))) };
 }
@@ -232,7 +236,7 @@ test("Release stays a draft and uploads its manifest last", (t) => {
   assert.doesNotMatch(release.body, /macOS installation/);
   assert.doesNotMatch(release.body, /xattr|ad-hoc/);
   assert.ok(release.body.includes("\n\n### Download\n\n"));
-  const links = [...release.body.matchAll(/\[([^\]]+)\]\(([^)]+)\)/g)];
+  const links = [...release.body.split("### Download")[1].matchAll(/\[([^\]]+)\]\(([^)]+)\)/g)];
   assert.equal(links.length, 5);
   const base = `https://github.com/MrFreeZZZ/oxbow/releases/download/${f.info.tag}/`;
   for (const [platform, label, suffix] of [

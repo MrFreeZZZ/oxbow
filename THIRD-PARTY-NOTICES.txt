@@ -24,6 +24,8 @@ SOFTWARE.
 
 Lucide 1.94.0 and the GitHub and GitLab icons from 0.468.0
 https://github.com/lucide-icons/lucide
+https://github.com/lucide-icons/lucide/blob/1.94.0/LICENSE
+https://github.com/lucide-icons/lucide/blob/0.468.0/LICENSE
 
 ISC License
 
@@ -331,22 +333,37 @@ Copyright (c) 2024 Steven Levithan (regex-utilities)
 The bundled MIT-licensed grammars include the following copyright notices:
 
 Copyright (c) 2015 - present Microsoft Corporation (Visual Studio Code grammars)
-Copyright (c) 2018 Prisma Data Services <support@prisma.io> (GraphQL)
+Copyright (c) 2016 Jason Nutter (CODEOWNERS)
+Copyright (c) 2019 Brian Malehorn (Fish)
+Copyright (c) 2018 Aaron Sky (Fish)
+Copyright (c) 2017 Sebastian Wiesner (Fish)
+Copyright (c) GraphQL Contributors (GraphQL)
+Copyright © 2016 Karuna Murti <karuna.murti at gmail dot com> (Haml)
+Copyright (c) 2019 - 2023 The Nushell Project Developers (Nushell)
 Copyright (c) 2016 George Fraser and Copyright (c) 2018 fwcd (Kotlin)
 Copyright (c) 2021-present Johnson Chu (Vue)
 Copyright (c) 2017 Pine Wu (PostCSS)
-Copyright (c) 2015-present MagicStack Inc. (regular expressions)
+Copyright (c) 2015-present MagicStack Inc.  http://magic.io (regular expressions)
 Copyright (c) 2020-Present the Svelte Language Tools contributors (Svelte)
 https://github.com/sveltejs/language-tools/graphs/contributors
 Copyright 2023 Jacob Bandes-Storch (Swift)
 
-Haml grammar source: https://github.com/karuna/haml-vscode
-TOML grammar source and TextMate bundle license: https://github.com/textmate/toml.tmbundle#license
-YAML grammar source: https://github.com/textmate/yaml.tmbundle
-The upstream grammar notices are collected at:
-https://github.com/shikijs/textmate-grammars-themes/blob/main/packages/tm-grammars/NOTICE
+Grammar notices for @shikijs/langs 4.8.3:
+https://registry.npmjs.org/tm-grammars/-/tm-grammars-1.34.0.tgz (package/NOTICE)
 
 See the MIT License above.
+
+TOML and YAML TextMate bundles:
+https://github.com/textmate/toml.tmbundle/tree/e82b64c1e86396220786846201e9aa3f0a2d9ca2#license
+https://github.com/textmate/yaml.tmbundle/tree/e54ceae3b719506dba7e481a77cea4a8b576ae46#license
+
+Permission to copy, use, modify, sell and distribute this
+software is granted. This software is provided "as is" without
+express or implied warranty, and with no claim as to its
+suitability for any purpose.
+
+GLSL grammar source (included by the C++ grammar):
+https://github.com/polym0rph/GLSL.tmbundle/tree/6998d3bbd204e26746a5ca580cda4c650b9057b1
 
 ## Oniguruma
 

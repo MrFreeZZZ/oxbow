@@ -40,6 +40,11 @@
     "targets": "all",
     "category": "DeveloperTool",
     "resources": { "../../target/notices/THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt" },
+    "linux": {
+      "deb": {
+        "files": { "/usr/share/doc/oxbow/copyright": "deb/THIRD-PARTY-NOTICES.txt" }
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

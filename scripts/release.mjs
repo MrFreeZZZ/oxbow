@@ -320,12 +320,40 @@ export function verifyMacPackage(app, info, platform, allowModified = false) {
   }
 }
 
+// Tauri ships this prebuilt plugin outside the application's Cargo graph.
+export function verifyDebContents(root) {
+  const lib = join(root, "usr/lib/Oxbow");
+  const plugin = "gstreamer-1.0/libgsttauriasset.so";
+  const libraries = readdirSync(root, { recursive: true })
+    .map(name => name.replaceAll("\\", "/")).filter(name => /\.so(?:\.|$)/.test(name));
+  requireValue(libraries.length === 1 && libraries[0] === `usr/lib/Oxbow/${plugin}`,
+    "Review the shared libraries shipped in the DEB");
+  for (const [file, source] of [
+    [join(lib, "THIRD-PARTY-NOTICES.txt"), "../target/notices/THIRD-PARTY-NOTICES.txt"],
+    [join(root, "usr/share/doc/oxbow/copyright"), "../app/src-tauri/deb/THIRD-PARTY-NOTICES.txt"],
+  ]) {
+    requireValue(readFileSync(file).equals(readFileSync(new URL(source, import.meta.url))), `Stale DEB file: ${file}`);
+  }
+  const digest = createHash("sha256").update(readFileSync(join(lib, plugin))).digest("hex");
+  requireValue(digest === "7e94585bd146e20022df4fee574f10967840bae9ded3b5099a13b182cdb0d2f8",
+    "Review the DEB notices for the new Tauri GStreamer plugin");
+}
+
 export function verifyBuild(directory, info, platform, allowModified = false) {
   requireValue(allowModified || execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { encoding: "utf8" }).trim() === "", "Distribution checkout contains uncommitted changes");
   requireValue(platforms[info.channel].includes(platform), "Unsupported distribution platform");
   if (platform.startsWith("darwin-")) {
     verifyMacPackage(join(directory, "macos", "Oxbow.app"), info, platform, allowModified);
     return;
+  }
+  if (platform === "linux-x86_64") {
+    const root = mkdtempSync(join(tmpdir(), "oxbow-deb-"));
+    try {
+      execFileSync("dpkg-deb", ["--extract", one(join(directory, "deb"), ".deb"), root]);
+      verifyDebContents(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   }
   const os = process.platform === "win32" ? "windows" : process.platform;
   const arch = { arm64: "aarch64", x64: "x86_64" }[process.arch];
@@ -398,7 +426,9 @@ function main() {
     const description = info.channel === "preview"
       ? "Preview build for macOS Apple Silicon."
       : downloadTable(info, process.env.GITHUB_REPOSITORY);
-    writeFileSync("release-notes.txt", `## Oxbow ${info.version}\n\nBuilt from commit ${info.sha}.\n\n${description}\n`);
+    const repo = `https://github.com/${process.env.GITHUB_REPOSITORY}`;
+    const source = `[Source code](${repo}/archive/${info.sha}.tar.gz) · [Build instructions](${repo}/blob/${info.sha}/BUILDING.md)`;
+    writeFileSync("release-notes.txt", `## Oxbow ${info.version}\n\nBuilt from commit ${info.sha}.\n\n${source}\n\n${description}\n`);
   } else if (command === "manifest") {
     manifest("release-assets", environmentInfo(), process.env.GITHUB_REPOSITORY, readFileSync("release-notes.txt", "utf8"), publicKey(), process.env.OXBOW_PILOT === "true");
   } else throw new Error("Unknown release command");

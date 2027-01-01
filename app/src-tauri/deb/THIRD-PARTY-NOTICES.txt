@@ -1,0 +1,115 @@
+Oxbow
+Copyright (c) 2026 Alexander Marin. All rights reserved.
+Source: https://github.com/MrFreeZZZ/oxbow
+
+Application dependencies and shared license texts:
+  /usr/lib/Oxbow/THIRD-PARTY-NOTICES.txt
+
+Additional component in the Debian package
+  /usr/lib/Oxbow/gstreamer-1.0/libgsttauriasset.so
+
+gst-plugin-tauri 0.0.2
+Copyright (c) 2017 - Present Tauri Apps Contributors
+https://github.com/tauri-apps/tauri-gstreamer-plugin/tree/17eb91d8402ed0286ed0be6a086acad8e10e6c15
+https://github.com/tauri-apps/tauri-gstreamer-plugin/releases/tag/gst-plugin-tauri-v0.0.2
+
+The plugin and the Rust dependencies below use the MIT License reproduced
+in the application notices above. For unicode-ident, the Unicode License
+v3 (Copyright © 1991-2023 Unicode, Inc.) in those notices also applies.
+The plugin source includes Cargo.lock. Source archives for each name@version
+are available at https://crates.io/api/v1/crates/{name}/{version}/download.
+
+atomic_refcell@0.1.14
+Copyright (c) 2022 Bobby Holley
+
+bitflags@2.13.2, num-integer@0.1.47, num-rational@0.4.2, num-traits@0.2.19
+Copyright (c) 2014 The Rust Project Developers
+
+cfg-if@1.0.5
+Copyright (c) 2014 Alex Crichton
+
+either@1.18.0, itertools@0.15.0
+Copyright (c) 2015
+
+futures-channel@0.3.34, futures-core@0.3.34, futures-executor@0.3.34,
+futures-macro@0.3.34, futures-task@0.3.34, futures-util@0.3.34
+Copyright (c) 2016 Alex Crichton
+Copyright (c) 2017 The Tokio Authors
+
+gio-sys@0.22.9, glib-macros@0.22.9, glib-sys@0.22.9, glib@0.22.10,
+gobject-sys@0.22.9, gstreamer-base-sys@0.25.4, gstreamer-base@0.25.4,
+gstreamer-sys@0.25.4, gstreamer@0.25.4, option-operations@0.6.1,
+pastey@0.2.3, pin-project-lite@0.2.17, proc-macro2@1.0.107, quote@1.0.47,
+syn@3.0.6, thiserror-impl@2.0.21, thiserror@2.0.21,
+unicode-ident@1.0.26
+
+glib-macros@0.22.9, glib@0.22.10
+
+The gtk-rs Project is licensed under the MIT license, see the LICENSE file or
+<http://opensource.org/licenses/MIT>.
+
+Copyrights in the gtk-rs Project project are retained by their contributors.
+No copyright assignment is required to contribute to the gtk-rs Project
+project.
+
+For full authorship information, see the version control history.
+
+This project provides interoperability with various GNOME libraries but
+doesn't distribute any parts of them. Distributing compiled libraries and
+executables that link to those libraries may be subject to terms of the GNU
+LGPL or other licenses. For more information check the license of each GNOME
+library.
+
+gstreamer-base-sys@0.25.4, gstreamer-base@0.25.4, gstreamer-sys@0.25.4,
+gstreamer@0.25.4
+
+The gstreamer-rs project is dual-licensed under Apache 2.0 and MIT terms, with
+the exception of the sys crates which are licensed only under the terms of the
+MIT license.
+
+Copyrights in the gstreamer-rs project are retained by their contributors. No
+copyright assignment is required to contribute to the gstreamer-rs project.
+
+Some files include explicit copyright notices and/or license notices. For full
+authorship information, see the version control history.
+
+Except as otherwise noted (below and/or in individual files), gstreamer-rs is
+licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
+<http://www.apache.org/licenses/LICENSE-2.0> or the MIT license <LICENSE-MIT>
+or <http://opensource.org/licenses/MIT>, at your option.
+
+All the sys crates (e.g. gstreamer/sys and gstreamer-base/sys) are licensed
+only under the terms of the MIT license.
+
+This project provides interoperability with various GStreamer libraries but
+doesn't distribute any parts of them. Distributing compiled libraries and
+executables that link to those libraries may be subject to terms of the GNU
+LGPL or other licenses. For more information check the license of each
+GStreamer library.
+
+heck@0.5.0
+Copyright (c) 2015 The Rust Project Developers
+
+kstring@2.0.5
+Copyright (c) Individual contributors
+
+libc@0.2.190
+Copyright (c) The Rust Project Developers
+
+memchr@2.8.3
+Copyright (c) 2015 Andrew Gallant
+
+muldiv@1.0.1
+Copyright (c) 2017 Sebastian Dröge <sebastian@centricular.com>.
+
+percent-encoding@2.3.2
+Copyright (c) 2013-2025 The rust-url developers
+
+slab@0.4.12
+Copyright (c) 2019 Carl Lerche
+
+smallvec@1.16.2
+Copyright (c) 2018 The Servo Project Developers
+
+static_assertions@1.1.0
+Copyright (c) 2017 Nikolai Vazquez
