@@ -195,9 +195,25 @@ ${groups.join("\n\n--------------------\n\n")}
 `;
 }
 
-if (import.meta.main) {
+export function verifyGlslExclusion(dist) {
+  // C++ still references source.glsl. Only the empty registration from omitShikiGlsl is expected.
+  let placeholder = false;
+  for (const file of readdirSync(dist, { recursive: true })) {
+    if (!/\.m?js$/.test(file)) continue;
+    const code = read(join(dist, file));
+    if (/\b(?:keyword|storage|support|invalid)\.[\w.-]+\.glsl\b/.test(code)) {
+      throw new Error("Unexpected Shiki GLSL rules in " + file);
+    }
+    if (/scopeName["']?\s*:\s*["'`]source\.glsl["'`]\s*,\s*["']?patterns["']?\s*:\s*\[\s*\]/.test(code)) placeholder = true;
+  }
+  if (!placeholder) throw new Error("Missing empty GLSL scope in the built frontend. Check omitShikiGlsl.");
+}
+
+if (import.meta.main && process.argv[2] === "--check-bundle") {
+  verifyGlslExclusion(join(root, "app/dist"));
+} else if (import.meta.main) {
   const mode = process.argv[2];
-  if (!["--write", "--check"].includes(mode)) throw new Error("Use --write or --check");
+  if (!["--write", "--check"].includes(mode)) throw new Error("Use --write, --check or --check-bundle");
   const next = generate(read(manual), [...rustPackages(), ...frontendPackages()]);
   if (!existsSync(output) || read(output) !== next) {
     if (mode === "--check") throw new Error("Missing or stale bundled notices. Run node scripts/third-party-notices.mjs --write");

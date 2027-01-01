@@ -362,9 +362,6 @@ software is granted. This software is provided "as is" without
 express or implied warranty, and with no claim as to its
 suitability for any purpose.
 
-GLSL grammar source (included by the C++ grammar):
-https://github.com/polym0rph/GLSL.tmbundle/tree/6998d3bbd204e26746a5ca580cda4c650b9057b1
-
 ## Oniguruma
 
 https://github.com/kkos/oniguruma

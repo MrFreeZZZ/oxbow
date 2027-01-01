@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { appDependencies, generate } from "./third-party-notices.mjs";
+import { appDependencies, generate, verifyGlslExclusion } from "./third-party-notices.mjs";
 import { verifyDebContents } from "./release.mjs";
 
 const read = path => readFileSync(new URL("../" + path, import.meta.url), "utf8").replaceAll("\r\n", "\n");
@@ -82,9 +82,24 @@ test("the pinned Shiki grammars include their upstream notices", () => {
   const langs = JSON.parse(read("app/package-lock.json")).packages["node_modules/@shikijs/langs"];
   assert.ok(prefix.includes("Grammar notices for @shikijs/langs " + langs.version + ":"), "Review tm-grammars NOTICE");
   for (const name of ["Jason Nutter", "Brian Malehorn", "Aaron Sky", "Sebastian Wiesner", "GraphQL Contributors",
-    "Karuna Murti", "The Nushell Project Developers", "toml.tmbundle", "yaml.tmbundle", "GLSL.tmbundle"]) {
+    "Karuna Murti", "The Nushell Project Developers", "toml.tmbundle", "yaml.tmbundle"]) {
     assert.ok(prefix.includes(name), name);
   }
+});
+
+test("the built worker must register an empty GLSL scope and ship no GLSL rules", t => {
+  const { dir } = fixture(t);
+  const assets = join(dir, "assets");
+  mkdirSync(assets);
+  assert.throws(() => verifyGlslExclusion(dir), /empty GLSL scope/);
+  const cpp = join(assets, "cpp-hash.js");
+  writeFileSync(cpp, 'export default [{include:"source.glsl",name:"meta.string.quoted.double.raw.glsl.cpp"}]');
+  assert.throws(() => verifyGlslExclusion(dir), /empty GLSL scope/);
+  writeFileSync(cpp, 'export default [{name:`glsl`,scopeName:`source.glsl`,patterns:[]}]');
+  verifyGlslExclusion(dir);
+  // A second chunk can import the original even when the C++ placeholder is present.
+  writeFileSync(join(assets, "other.mjs"), read("app/node_modules/@shikijs/langs/dist/glsl.mjs"));
+  assert.throws(() => verifyGlslExclusion(dir), /GLSL rules.*other\.mjs/);
 });
 
 test("DEB verification rejects missing or stale notices and unreviewed binaries", t => {
@@ -120,6 +135,7 @@ test("the distributed resource includes the reviewed upstream exceptions and run
   const { bundle } = JSON.parse(read("app/src-tauri/tauri.conf.json"));
   assert.equal(bundle.resources["../../target/notices/THIRD-PARTY-NOTICES.txt"], "THIRD-PARTY-NOTICES.txt");
   const text = read("target/notices/THIRD-PARTY-NOTICES.txt");
+  assert.doesNotMatch(text, /GLSL grammar source|GLSL\.tmbundle/i);
   assert.doesNotMatch(prefix, /## Dependency sources and notices/);
   assert.ok(text.startsWith(prefix));
   const wrapped = text.replace(/\s+/g, " ");
