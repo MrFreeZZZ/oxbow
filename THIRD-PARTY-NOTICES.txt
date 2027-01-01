@@ -381,8 +381,8 @@ SUCH DAMAGE.
 
 ## Material Icon Theme
 
-File and folder SVG icons and path associations are from Material Icon Theme 5.41.0.
-https://github.com/material-extensions/vscode-material-icon-theme/tree/v5.41.0
+File and folder SVG icons and path associations are from Material Icon Theme 5.42.0.
+https://github.com/material-extensions/vscode-material-icon-theme/tree/v5.42.0
 
 The MIT License (MIT)
 Copyright (c) 2025 Material Extensions
@@ -408,7 +408,7 @@ Copyright (c) 2016 Artyom Pavlov
 Copyright (c) 2009-2013 Mozilla Foundation
 Copyright (c) 2006-2009 Graydon Hoare
 
-uuid 1.30.0, https://github.com/uuid-rs/uuid
+uuid 1.30.1, https://github.com/uuid-rs/uuid
 Copyright (c) 2014 The Rust Project Developers
 Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
 

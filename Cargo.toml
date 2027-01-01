@@ -12,4 +12,4 @@ publish = false
 oxbow-core = { path = "crates/oxbow-core" }
 gix = { version = "0.91.0", features = ["sha256"] }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
-thiserror = "2.0.27"
+thiserror = "2.0.30"

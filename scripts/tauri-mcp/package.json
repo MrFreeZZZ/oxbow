@@ -3,5 +3,12 @@
   "private": true,
   "devDependencies": {
     "@hypothesi/tauri-mcp-server": "0.13.3"
+  },
+  "overrides": {
+    "@hypothesi/tauri-mcp-server@0.13.3": {
+      "@modelcontextprotocol/sdk": "1.32.3",
+      "ws": "8.23.4",
+      "zod-to-json-schema": "3.25.2"
+    }
   }
 }

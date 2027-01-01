@@ -12,7 +12,7 @@ getrandom = "0.4.4"
 gix = { workspace = true }
 serde = { workspace = true }
 smallvec = "2.0.0"
-serde_json = { version = "1.0.157", features = ["raw_value"] }
+serde_json = { version = "1.0.158", features = ["raw_value"] }
 thiserror = { workspace = true }
 regex = "1.13.2"
 regex-syntax = "0.8.12"

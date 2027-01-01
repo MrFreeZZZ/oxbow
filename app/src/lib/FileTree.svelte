@@ -110,6 +110,7 @@
   </TreeRow>
 {/snippet}
 
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegates arrow keys from focused row buttons) -->
 <div class="file-tree" role="group" aria-label="File tree" bind:this={root} {@attach fromAction(registerHistoryFiles, () => view)} onkeydowncapture={onKey}>
   {#if view}
     <HistoryFileRows {rows} {view} row={treeRow} heightOf={matches ? matchHeight : undefined} />
